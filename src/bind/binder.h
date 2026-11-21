@@ -191,6 +191,25 @@ inline bool is_inert(std::string_view s) {
 }
 
 inline std::string quoted(std::string_view s) { return "\"" + std::string(s) + "\""; }
+// `s` quoted with its control characters and backslashes escaped (\t, \n,
+// \r, \\, else \xHH), for a message quoting a text whose blanks are its
+// subject (W-CATEGORY-TRAILING-BLANKS): a diagnostic is one line of the
+// TAB-separated report (test/data/bind_baseline.txt), which a raw TAB or LF
+// would break.
+inline std::string quoted_escaped(std::string_view s) {
+  static constexpr char kHex[] = "0123456789ABCDEF";
+  std::string out = "\"";
+  for (const char ch : s) {
+    const auto c = static_cast<unsigned char>(ch);
+    if (c == '\t') out += "\\t";
+    else if (c == '\n') out += "\\n";
+    else if (c == '\r') out += "\\r";
+    else if (c == '\\') out += "\\\\";
+    else if (c < 0x20 || c == 0x7F) out += std::string("\\x") + kHex[c >> 4] + kHex[c & 0xF];
+    else out += ch;
+  }
+  return out + "\"";
+}
 
 }  // namespace detail
 
@@ -293,6 +312,124 @@ inline bool in_order(const types::Value& v, const std::vector<types::Value>& mem
   return false;
 }
 
+// Whether the field `b` names is an input whose text P6.6 reads without its
+// trailing blanks (core/miningfield.h input_text): its binding is a string
+// field of optype categorical in the model's scope (the MiningField's optype,
+// else the DataField's: MiningSchema.html, optype: "The attribute value
+// overrides the corresponding value in the DataField"), and the binding it
+// reads, through MiningFields, is a DataField. A document value compared with
+// such an input (a Value of the field, a SimplePredicate value, a
+// CategoricalPredictor value, ...) is a categorical value, which "must not
+// have trailing blanks" (DataDictionary.html): design item P6.6b reads it
+// without them, as the input is read, and the binder warns
+// (W-CATEGORY-TRAILING-BLANKS). A DerivedField's or OutputField's value is
+// no input: nothing trims it, so nothing is trimmed against it.
+//
+// In a segment (any model nested in another) the input reaches the model
+// through the MiningFields of every enclosing model, each of which reads it
+// by its own optype (MiningSchema.html, optype: "The attribute value
+// overrides the corresponding value in the DataField"): once one of them
+// reads it as a categorical string its trailing blanks are gone, and a
+// segment whose own MiningField makes it a categorical string reads it
+// without them too (InternalModel::scope_under, core/internal_model.h). So
+// the field is such an input when any MiningField on `b`'s chain, from the
+// model's down to the top-level model's, gives it the optype categorical;
+// the DataField's own optype counts only where no MiningField of a
+// top-level model is on the chain (the TransformationDictionary's scope, or
+// a Load-mode pass-through, which is its source's binding and so has the
+// DataField's type).
+inline bool is_top_level_mining_field(const Binding* b) {
+  // MiningField -> MiningSchema -> model element -> PMML (the document element)
+  const pugi::xml_node model = b->declaration.parent().parent();
+  return model && model.parent() && model.parent().parent().type() == pugi::node_document;
+}
+inline bool is_categorical_string_input(const Binding* b) {
+  if (!b || b->type.type != TypeId::String) return false;
+  bool categorical = false;
+  const Binding* last = nullptr;  // the last MiningField binding walked
+  for (const Binding* n = b; n; n = n->source) {
+    if (!n->source) {  // the binding the chain reads: a DataField for an input
+      if (n->origin != Origin::DataField) return false;
+      if (!last || !is_top_level_mining_field(last)) categorical = categorical || n->type.optype == OpType::Categorical;
+      return categorical;
+    }
+    categorical = categorical || n->type.optype == OpType::Categorical;
+    last = n;
+  }
+  return false;
+}
+
+// Whether the field `b` names is a categorical string whose compared
+// document values P6.6b reads without their trailing blanks: an input that
+// is_categorical_string_input accepts, or (decided 2026-11-21, (h)) a
+// DerivedField declared with optype categorical and dataType string, through
+// any MiningFields that read it (a segment's of a parent model's
+// LocalTransformations field). A DerivedField's value is computed, not read
+// from an input, so it keeps its text (only the document texts it can be
+// as written, a Discretize binValue, a MapValues output cell, a Constant,
+// through `if` branches, are read without their blanks:
+// categorical_value_owner, derived_category_text); its declaration's optype
+// decides, a MiningField that reads it with another optype does not (the
+// texts its value is made of are read by that declaration).
+inline bool is_categorical_string_value(const Binding* b) {
+  if (is_categorical_string_input(b)) return true;
+  if (!b) return false;
+  const Binding* root = b;
+  while (root->source) root = root->source;
+  return root->origin == Origin::DerivedField && root->type.type == TypeId::String &&
+         root->type.optype == OpType::Categorical;
+}
+
+// Whether the DerivedField element `derived` is declared a categorical
+// string (decided 2026-11-21, (h); is_categorical_string_value).
+inline bool is_categorical_string_derived(pugi::xml_node derived) {
+  return std::strcmp(derived.name(), "DerivedField") == 0 &&
+         std::string_view(derived.attribute("optype").value()) == "categorical" &&
+         std::string_view(derived.attribute("dataType").value()) == "string";
+}
+
+// The DerivedField declared a categorical string (is_categorical_string_derived)
+// whose value the expression element `element` can be as it is written, or an
+// empty node (decided 2026-11-21, (h); design item P6.6b, third attempt). That
+// is `element` itself the DerivedField's expression, or the THEN or ELSE
+// argument of an `if` Apply that is (recursively): Functions.html, if: "if the
+// condition evaluates to true the second argument is returned, otherwise the
+// third", so a string Constant, a Discretize's or a MapValues' texts, a
+// FieldRef's or that Apply's mapMissingTo or defaultValue there are values
+// of the field, which "must not have trailing blanks" (DataDictionary.html),
+// and are read without them, as the values compared with the field are. The
+// condition (the first argument) and the arguments of any other function
+// are not values of the field: a function computes its value from them
+// (concat(c, " ") keeps its blank), so they keep their text.
+inline pugi::xml_node categorical_value_owner(pugi::xml_node element) {
+  for (pugi::xml_node n = element; n && n.type() == pugi::node_element;) {
+    const pugi::xml_node p = n.parent();
+    if (std::strcmp(p.name(), "DerivedField") == 0) return is_categorical_string_derived(p) ? p : pugi::xml_node();
+    if (std::strcmp(p.name(), "Apply") != 0 || std::string_view(p.attribute("function").value()) != "if") return {};
+    std::size_t position = 0;  // of `n` among the if's arguments (Extension is none)
+    for (pugi::xml_node a = p.first_child(); a && a != n; a = a.next_sibling())
+      if (a.type() == pugi::node_element && std::strcmp(a.name(), "Extension") != 0) ++position;
+    if (position == 0) return {};
+    n = p;
+  }
+  return {};
+}
+
+// The TransformationDictionary DerivedField that `from` is in, or an empty
+// node (design item P6.6b). Its body is bound once, in the document scope,
+// where a field reference reads the DataField; but each model evaluates it
+// over its own MiningFields (FieldScope.html: "When they are instantiated
+// inside a model element, DerivedFields from the TransformationDictionary
+// can only reference: MiningFields from the MiningSchema of that model
+// element"), so a category value in it is read by the optype of that
+// model's MiningField (Binder::view_of).
+inline pugi::xml_node td_derived_field(pugi::xml_node from) {
+  for (pugi::xml_node n = from; n && n.type() == pugi::node_element; n = n.parent())
+    if (std::strcmp(n.name(), "DerivedField") == 0 && std::strcmp(n.parent().name(), "TransformationDictionary") == 0)
+      return n;
+  return {};
+}
+
 // D47 (design item P6.9, decided 2026-11-20 after P6.4): an ordering of an
 // ordinal string field with Values against a document string (a Constant, a
 // SimplePredicate's value) that is none of them is a load error. The order
@@ -390,6 +527,39 @@ class Binder {
   // resolve() sees them while it binds the segments in order (FieldScope.html:
   // "All other fields in PMML must be defined before they are referenced").
   const Binding* lookup(pugi::xml_node from, std::string_view name) const { return lookup(from, name, nullptr); }
+
+  // Design item P6.6b: the binding through which the reference `name` from
+  // `from`, in a TransformationDictionary DerivedField, reads its input when
+  // the model element `model` evaluates that DerivedField: the model's
+  // MiningField of the DataField the reference names (MiningSchema.html,
+  // optype: "The attribute value overrides the corresponding value in the
+  // DataField"; FieldScope.html: a TD DerivedField instantiated inside a
+  // model element references "MiningFields from the MiningSchema of that
+  // model element"), else lookup()'s binding: the DataField itself when the
+  // model has no MiningField of it (nothing overrides its optype there) or
+  // `model` is empty (the TD's own scope), and what the reference names when
+  // it is no DataField (a DerivedField's value is no input).
+  const Binding* view_of(pugi::xml_node from, std::string_view name, pugi::xml_node model) const {
+    const Binding* b = lookup(from, name);
+    if (!b || !model || b->origin != Origin::DataField) return b;
+    const Binding* m = lookup(model, name);
+    if (!m) return b;
+    const Binding* root = m;
+    while (root->source) root = root->source;
+    return root == b ? m : b;
+  }
+
+  // Design item P6.6b: the binding the MiningField `name` of the model
+  // element `model` holds (in Load mode a pass-through holds its source's),
+  // or nullptr when the model has no MiningField of that name. The model
+  // element must have been bound.
+  const Binding* mining_binding(pugi::xml_node model, std::string_view name) const {
+    const auto it = element_scopes_.find(model.internal_object());
+    if (it == element_scopes_.end())
+      throw std::logic_error(std::string("Binder::mining_binding: model element ") + model.name() + " was not bound");
+    const auto m = it->second->mining.find(name);
+    return m == it->second->mining.end() ? nullptr : m->second;
+  }
 
   // The static type of the value the engine reads for `name` from `from`
   // (load_scope.h expression_type): the type of lookup()'s binding, except
@@ -632,6 +802,21 @@ class Binder {
   // widens, directly or through the MiningFields of enclosing models
   // (value_type).
   std::unordered_set<const Binding*> widened_sources_;
+  // The DataField Values with trailing blanks already warned of
+  // (W-CATEGORY-TRAILING-BLANKS, mining_category_blanks): once per Value, not
+  // once per model that reads the field as a categorical string.
+  std::unordered_set<const void*> blank_values_warned_;
+  std::unordered_map<const Binding*, bool> blank_value_fields_;  // mining_category_blanks
+  // TransformationDictionary values with trailing blanks compared with a
+  // DataField (category_blanks), warned of after the models are bound.
+  struct TdCategoryBlank {
+    Ctx ctx;
+    pugi::xml_node node;
+    const Binding* field;
+    std::string text;
+    std::string what;
+  };
+  std::vector<TdCategoryBlank> td_category_blanks_;
 
   // The pre-pass that fills widened_sources_ (bind_pmml), run after the
   // DataDictionary and the TransformationDictionary's names are declared and
@@ -1048,6 +1233,7 @@ class Binder {
       }
       note_unsupported(doc_ctx, child, "not a PMML child the binder knows");
     }
+    flush_td_category_blanks();
     flush_unsupported(*document_);
   }
 
@@ -1590,6 +1776,7 @@ class Binder {
         error(code::kValueMalformed, ctx, node,
               "text " + detail::quoted(text) + " is not a value of type " + std::string(type_name(*type)) +
                   (attr(node, "dataType") ? std::string() : std::string(" (inherited from the parameter, S2)")));
+      derived_value_blanks(ctx, node, node, type, text, "Constant");
       return {type};
     }
     switch (infer_constant(text)) {
@@ -1606,6 +1793,7 @@ class Binder {
       case ConstantKind::String:
         break;
     }
+    if (!missing_value) derived_value_blanks(ctx, node, node, TypeId::String, text, "Constant");
     return {TypeId::String};
   }
 
@@ -1623,6 +1811,7 @@ class Binder {
     if (const auto mm = attr(node, "mapMissingTo")) {
       const StaticType vt = document_value(ctx, node, b->type.type, *mm, "mapMissingTo", b);
       if (vt && t.type && *vt != *t.type) t.type = least_restrictive(t.type, vt).type;
+      derived_value_blanks(ctx, node, node, vt, *mm, "FieldRef@mapMissingTo");
     }
     return t;
   }
@@ -1677,6 +1866,7 @@ class Binder {
     // input field f is v" (B10): v is a value of f, read by §3.4.
     if (const auto v = attr(node, "value")) {
       if (b) document_value(ctx, node, b->type.type, *v, "value", b);
+      category_blanks(ctx, node, b, *v, "NormDiscrete@value");
     } else {
       error(code::kRequired, ctx, node, "attribute value is required (pmml-4-4.xsd)");
     }
@@ -1696,12 +1886,19 @@ class Binder {
     // one that applies to its position (typing.h untyped_value_type).
     const StaticType type =
         attr(node, "dataType") ? declared_type(ctx, node, false) : untyped_value_type(node, ctx.enclosing);
-    if (const auto mm = attr(node, "mapMissingTo")) strict_value(ctx, node, type, *mm, "mapMissingTo");
-    if (const auto dv = attr(node, "defaultValue")) strict_value(ctx, node, type, *dv, "defaultValue");
+    if (const auto mm = attr(node, "mapMissingTo")) {
+      strict_value(ctx, node, type, *mm, "mapMissingTo");
+      derived_value_blanks(ctx, node, node, type, *mm, "Discretize@mapMissingTo");
+    }
+    if (const auto dv = attr(node, "defaultValue")) {
+      strict_value(ctx, node, type, *dv, "defaultValue");
+      derived_value_blanks(ctx, node, node, type, *dv, "Discretize@defaultValue");
+    }
     for (pugi::xml_node bin : node.children("DiscretizeBin")) {
-      if (const auto bv = attr(bin, "binValue"))
+      if (const auto bv = attr(bin, "binValue")) {
         strict_value(ctx, bin, type, *bv, "binValue");
-      else
+        derived_value_blanks(ctx, node, bin, type, *bv, "DiscretizeBin@binValue");
+      } else
         error(code::kRequired, ctx, bin, "attribute binValue is required (pmml-4-4.xsd)");
       const pugi::xml_node interval = bin.child("Interval");
       if (interval)
@@ -1717,8 +1914,14 @@ class Binder {
         attr(node, "dataType") ? declared_type(ctx, node, false) : untyped_value_type(node, ctx.enclosing);
     const auto output = attr(node, "outputColumn");
     if (!output) error(code::kRequired, ctx, node, "attribute outputColumn is required (pmml-4-4.xsd)");
-    if (const auto mm = attr(node, "mapMissingTo")) strict_value(ctx, node, type, *mm, "mapMissingTo");
-    if (const auto dv = attr(node, "defaultValue")) strict_value(ctx, node, type, *dv, "defaultValue");
+    if (const auto mm = attr(node, "mapMissingTo")) {
+      strict_value(ctx, node, type, *mm, "mapMissingTo");
+      derived_value_blanks(ctx, node, node, type, *mm, "MapValues@mapMissingTo");
+    }
+    if (const auto dv = attr(node, "defaultValue")) {
+      strict_value(ctx, node, type, *dv, "defaultValue");
+      derived_value_blanks(ctx, node, node, type, *dv, "MapValues@defaultValue");
+    }
     struct Column {
       std::string column;
       const Binding* field;
@@ -1763,6 +1966,7 @@ class Binder {
         types::Value v;
         const StaticType vt = document_value(ctx, cell, keys[k].field ? keys[k].field->type.type : std::nullopt,
                                              xml::text(cell), "cell <" + keys[k].column + ">", keys[k].field, &v);
+        category_blanks(ctx, cell, keys[k].field, xml::text(cell), "MapValues key cell <" + keys[k].column + ">");
         if (!vt) {
           usable = false;
           complete = false;
@@ -1771,8 +1975,11 @@ class Binder {
         if (key_types[k] && *vt != *key_types[k]) key_types[k] = least_restrictive(key_types[k], vt).type;
         r.key.push_back(v);
       }
-      if (const pugi::xml_node out = row.child(std::string(*output).c_str()))
-        strict_value(ctx, out, type, xml::text(out), "cell <" + std::string(*output) + ">");
+      if (const pugi::xml_node out = row.child(std::string(*output).c_str())) {
+        const std::string text = xml::text(out);
+        strict_value(ctx, out, type, text, "cell <" + std::string(*output) + ">");
+        derived_value_blanks(ctx, node, out, type, text, "MapValues output cell <" + std::string(*output) + ">");
+      }
       if (usable && r.key.size() == keys.size()) rows.push_back(std::move(r));
     }
     if (!complete) return {type};
@@ -1995,6 +2202,26 @@ class Binder {
       for (std::size_t i = 1; i < n; i++) check_comparable(ctx, node, ordering, types[0], types[i], what);
       if (ordering && n == 2 && same_kind(types[0].type, types[1].type))
         check_ordinal_constants(ctx, node, args, types, what);
+      // Decided 2026-11-21 after P6.13 (g): a string Constant compared with a
+      // FieldRef to a categorical string input is read without its trailing
+      // blanks (bind/load_scope.h compared_constant_text).
+      for (std::size_t i = 0; i < n; i++) {
+        if (std::string_view(args[i].name()) != "Constant" || types[i].type != TypeId::String) continue;
+        const std::string text = xml::text(args[i], xml::Blanks::Keep);  // P6.20 (B72), as bind_constant
+        if (!lexical::has_trailing_blank(text)) continue;
+        // The FieldRef the engine reads it against: the first to a
+        // categorical string input, else the first to a DataField from a TD
+        // body (deferred to the models' views, category_blanks).
+        const Binding* against = nullptr;
+        for (std::size_t j = 0; j < n && !against; j++)
+          if (j != i && std::string_view(args[j].name()) == "FieldRef" && is_categorical_string_value(types[j].field))
+            against = types[j].field;
+        for (std::size_t j = 0; j < n && !against; j++)
+          if (j != i && std::string_view(args[j].name()) == "FieldRef" && types[j].field &&
+              types[j].field->origin == Origin::DataField && td_derived_field(args[j]))
+            against = types[j].field;
+        if (against) category_blanks(ctx, args[i], against, text, "Apply " + detail::quoted(name) + " Constant");
+      }
     }
     // Result (§4.1, typing.h apply_result_type, shared with the engine's load).
     std::vector<StaticType> arg_types(n);
@@ -2012,8 +2239,14 @@ class Binder {
                 "explicitly defining the expected output dataType\", Q7; D7, P6.21)");
     // §3.4: "mapMissingTo, defaultValue (xs:string) parsed as the Apply's
     // result type".
-    if (const auto mm = attr(node, "mapMissingTo")) strict_value(ctx, node, result, *mm, "mapMissingTo");
-    if (const auto dv = attr(node, "defaultValue")) strict_value(ctx, node, result, *dv, "defaultValue");
+    if (const auto mm = attr(node, "mapMissingTo")) {
+      strict_value(ctx, node, result, *mm, "mapMissingTo");
+      derived_value_blanks(ctx, node, node, result, *mm, "Apply@mapMissingTo");
+    }
+    if (const auto dv = attr(node, "defaultValue")) {
+      strict_value(ctx, node, result, *dv, "defaultValue");
+      derived_value_blanks(ctx, node, node, result, *dv, "Apply@defaultValue");
+    }
     return {result};
   }
 
@@ -2145,6 +2378,7 @@ class Binder {
     if (!b) return;
     // §3.4: "value read by the rule above"; the comparison then follows §2.7.
     document_value(ctx, node, b->type.type, *value, "value", b);
+    category_blanks(ctx, node, b, *value, "SimplePredicate@value");
     if (detail::one_of(*op, {"lessThan", "lessOrEqual", "greaterThan", "greaterOrEqual"})) {
       check_order_operand(ctx, node, b, "operator " + detail::quoted(*op));
       // D47 (P6.9, P6.12): the value must have a place in the field's
@@ -2189,6 +2423,7 @@ class Binder {
       types::Value v;
       const StaticType vt =
           document_value(ctx, array, b->type.type, member, "Array member " + std::to_string(index), b, &v);
+      category_blanks(ctx, array, b, member, "SimpleSetPredicate Array member " + std::to_string(index));
       if (!vt) continue;
       const auto* d = std::get_if<types::Double>(&v);
       const auto* fl = std::get_if<types::Float>(&v);
@@ -2371,6 +2606,7 @@ class Binder {
           // Load mode keeps no FrameLayout of its own (the engine's slots are
           // the Indexer's until P7): a pass-through is its source.
           m.mining.emplace(key, const_cast<Binding*>(source));
+          mining_category_blanks(fctx, mf, source, source);
           index++;
           continue;
         }
@@ -2379,6 +2615,7 @@ class Binder {
         b.state = Binding::State::Typed;
         b.target_usage = usage && (*usage == "target" || *usage == "predicted");
         m.mining.emplace(key, &b);
+        mining_category_blanks(fctx, mf, &b, source);
         if (source) layout_.slots[b.slot].alias_of = source->slot;
         continue;
       }
@@ -2446,6 +2683,7 @@ class Binder {
         // the DataField", and the model's ordinal comparisons read it
         // (bind::ordinal_declaration, P6.3).
         m.mining.emplace(key, const_cast<Binding*>(source));
+        mining_category_blanks(fctx, mf, source, source);
         index++;
         continue;
       }
@@ -2454,6 +2692,7 @@ class Binder {
       b.state = Binding::State::Typed;
       b.target_usage = target_usage;
       m.mining.emplace(key, &b);
+      mining_category_blanks(fctx, mf, &b, source);
       // §3.2 "Aliasing": no treatment attributes -> an alias of the parent's
       // slot.
       const bool treats = (present & (kMissingReplacement | kInvalidReplacement | kLow | kHigh)) ||
@@ -2933,6 +3172,115 @@ class Binder {
     document_value(ctx, node, field->type.type, *v, attribute, field);
   }
 
+  // Design item P6.6b (decided 2026-11-20 after P6.7 (d)): a document value
+  // compared with the input of a categorical string field (a Value of it, a
+  // predicate's value, a CategoricalPredictor's, a MapValues key cell, ...)
+  // that ends in XML blanks. DataDictionary.html: "Trailing blanks in
+  // categorical input values are not significant, and categorical values in
+  // PMML must not have trailing blanks." The input is read without them
+  // (P6.6, D49), so the engine reads the value without them too and the
+  // document keeps matching; the document breaks the rule, so a warning.
+  void category_blanks(const Ctx& ctx, pugi::xml_node node, const Binding* field, std::string_view text,
+                       const std::string& what) {
+    if (!lexical::has_trailing_blank(text) || !field) return;
+    // A TransformationDictionary body is read in each model that evaluates
+    // it, by that model's MiningField (view_of; the engine's
+    // TransformationDictionary::read_categories_in): warned of once the
+    // models are bound, when one of them reads the field as a categorical
+    // string (flush_td_category_blanks).
+    if (field->origin == Origin::DataField && td_derived_field(node)) {
+      td_category_blanks_.push_back(TdCategoryBlank{ctx, node, field, std::string(text), what});
+      return;
+    }
+    if (!is_categorical_string_value(field)) return;
+    warn_category_blanks(ctx, node, field->name, text, what);
+  }
+
+  // The TD values category_blanks deferred: warned of when a model element
+  // of the document evaluates the TD DerivedField with a MiningField that
+  // reads the field as a categorical string, or, for a model without a
+  // MiningField of it (or a document without models), the DataField does.
+  void flush_td_category_blanks() {
+    for (const TdCategoryBlank& t : td_category_blanks_) {
+      bool trimmed = false;
+      bool any_model = false;
+      for (const Scope& s : scopes_) {
+        if (s.kind != Scope::Kind::Model) continue;
+        any_model = true;
+        if (is_categorical_string_value(view_of(t.node, t.field->name, s.element))) {
+          trimmed = true;
+          break;
+        }
+      }
+      if (!any_model) trimmed = is_categorical_string_value(t.field);
+      if (trimmed) warn_category_blanks(t.ctx, t.node, t.field->name, t.text, t.what);
+    }
+    td_category_blanks_.clear();
+  }
+  // Decided 2026-11-21, (h): a string value of `element` (a Constant, a
+  // Discretize, a MapValues, a FieldRef's or an `if` Apply's mapMissingTo or
+  // defaultValue) that a DerivedField declared categorical string can be as
+  // written (categorical_value_owner: its expression, or a THEN or ELSE of
+  // an `if` that is) is read without its trailing blanks (load_scope.h
+  // derived_category_text, compared_constant_text).
+  void derived_value_blanks(const Ctx& ctx, pugi::xml_node element, pugi::xml_node node, StaticType type,
+                            std::string_view text, const std::string& what) {
+    if (type != TypeId::String || !lexical::has_trailing_blank(text)) return;
+    const pugi::xml_node derived = categorical_value_owner(element);
+    if (!derived) return;
+    warn_category_blanks(ctx, node, derived_label(derived), text, what);
+  }
+  // The name of the DerivedField `derived`, or for an unnamed one (a
+  // BayesInput's) what it is the DerivedField of, for messages.
+  static std::string derived_label(pugi::xml_node derived) {
+    if (const auto name = attr(derived, "name")) return std::string(*name);
+    return std::string("the DerivedField of ") + derived.parent().name() + " " +
+           derived.parent().attribute("fieldName").value();
+  }
+  void warn_category_blanks(const Ctx& ctx, pugi::xml_node node, std::string_view field, std::string_view text,
+                            const std::string& what) {
+    warning(code::kCategoryTrailingBlanks, ctx, node,
+            what + "=" + detail::quoted_escaped(text) + " of categorical string field " + detail::quoted(field) +
+                " has trailing blanks (DataDictionary.html: \"categorical values in PMML must not have trailing "
+                "blanks\"); it is read as " +
+                detail::quoted_escaped(lexical::without_trailing_blanks(text)) +
+                ", as the input is, unless its table already has that key (P6.6b, D62)");
+  }
+
+  // P6.6b for a MiningField `mf` that holds the binding `held` (its own, or
+  // in Load mode a pass-through's source) and reads `source`: when its model
+  // reads the field as a categorical string (is_categorical_string_input over
+  // `held`, the one test the engine's MiningField makes through
+  // load_scope.h mining_categorical_input), the engine reads the DataField's
+  // Values and the MiningField's two replacements without their trailing
+  // blanks (core/miningfield.h), so each one that has them is warned of; a
+  // DataField Value once, whichever model reads it first.
+  void mining_category_blanks(const Ctx& ctx, pugi::xml_node mf, const Binding* held, const Binding* source) {
+    if (!source || !is_categorical_string_input(held)) return;
+    const Binding* root = source;
+    while (root->source) root = root->source;
+    if (root->origin != Origin::DataField) return;
+    // Whether the DataField has a Value with trailing blanks, found once per
+    // DataField (a forest has a MiningField of it in every segment).
+    auto [known, fresh] = blank_value_fields_.try_emplace(root, false);
+    if (fresh)
+      for (pugi::xml_node v : root->declaration.children("Value"))
+        if (const auto value = attr(v, "value"); value && lexical::has_trailing_blank(*value)) known->second = true;
+    if (known->second) {
+      for (pugi::xml_node v : root->declaration.children("Value")) {
+        const auto value = attr(v, "value");
+        if (!value || !lexical::has_trailing_blank(*value)) continue;
+        if (!blank_values_warned_.insert(v.internal_object()).second) continue;
+        Ctx vctx = ctx;  // located at the DataField, in the model that reads it so
+        vctx.set_where(root->declaration);
+        warn_category_blanks(vctx, v, root->name, *value, "Value@value");
+      }
+    }
+    for (const char* rep : {"missingValueReplacement", "invalidValueReplacement"})
+      if (const auto text = attr(mf, rep); text && lexical::has_trailing_blank(*text))
+        warn_category_blanks(ctx, mf, root->name, *text, std::string("MiningField@") + rep);
+  }
+
   const Binding* resolve_attr(Ctx& ctx, pugi::xml_node node, const char* attribute, bool required = true) {
     const auto v = attr(node, attribute);
     if (!v) {
@@ -2994,6 +3342,7 @@ class Binder {
     if (n == "CategoricalPredictor") {
       const Binding* b = resolve_attr(ctx, node, "name");
       field_value(ctx, node, b, "value");
+      if (const auto v = attr(node, "value")) category_blanks(ctx, node, b, *v, "CategoricalPredictor@value");
       number_attr(ctx, node, "coefficient", true);
       return visit_children(ctx, node);
     }
@@ -3024,6 +3373,7 @@ class Binder {
     if (n == "BayesInput" || n == "BayesOutput") {
       const Binding* b = resolve_attr(ctx, node, "fieldName");
       StaticType input_type = b ? b->type.type : std::nullopt;
+      bool derived = false;  // the PairCounts values are the inline DerivedField's, no input's
       for (pugi::xml_node c : node.children()) {
         if (c.type() != pugi::node_element) continue;
         const std::string_view cn = c.name();
@@ -3031,9 +3381,18 @@ class Binder {
           bind_inline_derived(ctx, c);
           input_type = declared_type(ctx, c, false);
           if (n == "BayesInput") check_bayes_derived(ctx, node, c);
+          derived = true;
         } else if (cn == "PairCounts") {
           // PairCounts@value is a value of the input (after its DerivedField).
-          if (const auto v = attr(c, "value")) document_value(ctx, c, input_type, *v, "PairCounts@value", b);
+          if (const auto v = attr(c, "value")) {
+            document_value(ctx, c, input_type, *v, "PairCounts@value", b);
+            if (!derived && n == "BayesInput") category_blanks(ctx, c, b, *v, "PairCounts@value");
+            // Decided 2026-11-21, (h): the values of a categorical string
+            // DerivedField (load_scope.h derived_category_texts).
+            if (derived && n == "BayesInput" && lexical::has_trailing_blank(*v) &&
+                is_categorical_string_derived(node.child("DerivedField")))
+              warn_category_blanks(ctx, c, derived_label(node.child("DerivedField")), *v, "PairCounts@value");
+          }
           visit_children(ctx, c);
         } else {
           visit_body(ctx, c);
@@ -3071,9 +3430,10 @@ class Binder {
       if (const auto pn = attr(node, "predictorName"))
         for (pugi::xml_node p : ctx.model->element.child("FactorList").children("Predictor"))
           if (attr(p, "name") == pn) factor = true;
-      if (factor)
+      if (factor) {
         field_value(ctx, node, b, "value");
-      else
+        if (const auto v = attr(node, "value")) category_blanks(ctx, node, b, *v, "PPCell@value");
+      } else
         number_attr(ctx, node, "value", true);
       target_value(ctx, node, "targetCategory");
       return visit_children(ctx, node);
@@ -3118,6 +3478,7 @@ class Binder {
       // field's value.
       const Binding* b = resolve_attr(ctx, node, "field", false);
       field_value(ctx, node, b, "category");
+      if (const auto v = attr(node, "category")) category_blanks(ctx, node, b, *v, "Item@category");
       number_attr(ctx, node, "weight");
       return visit_children(ctx, node);
     }
@@ -3170,6 +3531,7 @@ class Binder {
             const auto it = columns.find(cell.name());
             if (it == columns.end() || !it->second) continue;
             document_value(ctx, cell, it->second->type.type, xml::text(cell), "cell <" + it->first + ">", it->second);
+            category_blanks(ctx, cell, it->second, xml::text(cell), "InlineTable cell <" + it->first + ">");
           }
       } else if (cn == "Extension") {
         continue;

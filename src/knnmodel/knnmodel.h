@@ -345,9 +345,15 @@ class NearestNeighborModel : public InternalModel {
         // while a query "10" got the field's string code, and the two never
         // compared equal. JPMML 1.7.7 parses the cell with the field's type.
         Eigen::VectorXd fv(static_cast<Eigen::Index>(feat_cols.size()));
+        // A categorical string input's cell is read without trailing blanks,
+        // as the query's input is (P6.6b, bind/load_scope.h category_text;
+        // the derived path above reads the cells through the MiningSchema).
         for (size_t i = 0; i < feat_cols.size(); i++)
           fv[static_cast<Eigen::Index>(i)] =
-              Value::document(xml_row.get_child(feat_cols[i]).value(), knn_input_types[i]).as_double();
+              Value::document(cpmml::bind::category_text(ti, knn_inputs[i].field_name,
+                                                         xml_row.get_child(feat_cols[i]).value()),
+                              knn_input_types[i])
+                  .as_double();
         // Under a binary measure a string cell is the boolean its text reads
         // as, as the query's value is (B3, D15).
         for (const size_t i : binary_string_inputs)

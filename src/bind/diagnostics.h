@@ -169,6 +169,14 @@ inline constexpr std::string_view kBayesDerived = "W-BAYES-DERIVED";
 // OutputField without the XSD-required dataType (§3.4: "inferred with
 // warning when absent, as today").
 inline constexpr std::string_view kOutputNoDataType = "W-OUTPUT-NO-DATATYPE";
+// A category value of a categorical string input field with trailing blanks
+// (a DataField Value, a SimplePredicate value, a CategoricalPredictor value,
+// ...): DataDictionary.html: "Trailing blanks in categorical input values are
+// not significant, and categorical values in PMML must not have trailing
+// blanks." The engine reads it without them, as it reads the input (P6.6,
+// D49), so the document keeps matching (design item P6.6b, decided
+// 2026-11-20 after P6.7 (d)).
+inline constexpr std::string_view kCategoryTrailingBlanks = "W-CATEGORY-TRAILING-BLANKS";
 
 // The binder does not type this element yet.
 inline constexpr std::string_view kUnsupportedElement = "U-ELEMENT";

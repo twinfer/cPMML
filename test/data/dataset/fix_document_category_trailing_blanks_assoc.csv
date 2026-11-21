@@ -1,0 +1,13 @@
+bread,butter,eggs,jam,milk,rule_id,rule_value_id
+y,"y ",n,n,n,R1,R1
+"y ",n,n,n,y,R2,R2
+n,y,n,y,n,R3,R3
+y,"y  ",n,n,"y	",R1,R1
+"y  ",y,n,"y	",n,N/A,N/A
+y,"y ",n,y,"y  ",R2,R2
+"y ",n,n,n,n,N/A,N/A
+n,n,n,n,n,N/A,N/A
+n,"y  ",y,"y ",n,R3,R3
+"y  ",n,"y ",n,y,R2,R2
+" y"," y"," y"," y"," y",N/A,N/A
+y,y,y,y," y",N/A,N/A

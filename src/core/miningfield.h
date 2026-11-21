@@ -13,6 +13,7 @@
 #include <string_view>
 #include <vector>
 
+#include "bind/load_scope.h"
 #include "fieldusagetype.h"
 #include "invalidvaluetreatmentmethod.h"
 #include "missingvaluetreatmentmethod.h"
@@ -51,6 +52,11 @@ class MiningField : public DataField {
   Value missingvalue_replacement;
   MissingValueTreatmentMethod missingvalue_treatmentmethod;
   bool hasInvalidTreatment = false;
+  // Whether this model reads the field as a categorical string (P6.6,
+  // P6.6b; reads_categories): the binder's answer for this MiningField,
+  // bind::mining_categorical_input, the one function the binder's warnings
+  // and the engine's reading share. Beside the other flags, in their padding.
+  bool categorical_string = false;
   InvalidValueTreatmentMethod invalidvalue_treatmentmethod;
   Value invalidvalue_replacement;  // asValue only
 
@@ -88,6 +94,32 @@ class MiningField : public DataField {
         hasInvalidTreatment(node.exists_attribute("invalidValueTreatment")),
         invalidvalue_treatmentmethod(InvalidValueTreatmentMethod::read(node)) {
     if (node.exists_attribute("optype")) optype = OpType::read(node);
+    // Asked of a string field only: no other is a categorical string input.
+    if (datatype.value == DataType::DataTypeValue::STRING)
+      categorical_string = cpmml::bind::mining_categorical_input(node, name);
+    // Design item P6.6b (decided 2026-11-20 after P6.7 (d)). DataDictionary.html,
+    // Values and Intervals: "Trailing blanks in categorical input values are
+    // not significant, and categorical values in PMML must not have trailing
+    // blanks. Leading blanks are significant." This field reads its input
+    // without them (input_text, P6.6) when this model reads it as a
+    // categorical string (reads_categories, the binder's answer), so the
+    // categorical values it compares that input with are read without them
+    // too, here: the DataField's Values (valid, invalid and missing; no Value
+    // becomes another's text) and the two replacements, which are values of
+    // the field and reach the same predicates (the binder warns,
+    // W-CATEGORY-TRAILING-BLANKS). A DataField that this model reads as
+    // ordinal keeps its Values as written, as its input keeps its blanks.
+    if (reads_categories() && (blank_values || node.exists_attribute("missingValueReplacement"))) {
+      pugi::xml_node pmml = node.xml();  // the document element, PMML
+      while (pmml.parent() && pmml.parent().type() == pugi::node_element) pmml = pmml.parent();
+      const pugi::xml_node data_field_node =
+          pmml.child("DataDictionary").find_child_by_attribute("DataField", "name", name.c_str());
+      if (blank_values && data_field_node) read_values(XmlNode(data_field_node), true);
+      if (hasMissingReplacement)
+        missingvalue_replacement = Value::document(
+            std::string(lexical::without_trailing_blanks(node.required_attribute("missingValueReplacement"))),
+            datatype);
+    }
     // asValue without the value to use has nothing to replace with. JPMML
     // 1.7.7 loads such a document and fails on the first invalid input; the
     // fault is in the document, so it is reported when the document is read.
@@ -95,7 +127,9 @@ class MiningField : public DataField {
       if (!node.exists_attribute("invalidValueReplacement"))
         throw cpmml::ParsingException("MiningField " + name +
                                       ": invalidValueTreatment=\"asValue\" needs invalidValueReplacement");
-      invalidvalue_replacement = Value::document(node.required_attribute("invalidValueReplacement"), datatype);
+      const std::string replacement = node.required_attribute("invalidValueReplacement");
+      invalidvalue_replacement = Value::document(
+          reads_categories() ? std::string(lexical::without_trailing_blanks(replacement)) : replacement, datatype);
     }
     // pmml-4-4.xsd: importance is an optional PROB-NUMBER without a default.
     // No scoring rule reads it, so it is checked and not kept (a member
@@ -118,6 +152,11 @@ class MiningField : public DataField {
     return result;
   }
 
+  // Whether this field's input is a categorical string in this model, read
+  // without its trailing blanks (P6.6), and the categories compared with it
+  // too (P6.6b): categorical_string.
+  inline bool reads_categories() const { return categorical_string; }
+
   inline Value handle_missing() const { return hasMissingReplacement ? missingvalue_replacement : Value(); }
 
   // The text of an input as the field reads it (P6.6). DataDictionary.html:
@@ -137,9 +176,7 @@ class MiningField : public DataField {
   // A view of `raw`, which must outlive it.
   inline std::string_view input_text(const std::string& raw) const {
     std::string_view text(raw);
-    if (text.empty() || !lexical::is_xml_space(text.back()) || datatype.value != DataType::DataTypeValue::STRING ||
-        optype.value != OpType::OpTypeValue::CATEGORICAL)
-      return text;
+    if (text.empty() || !lexical::is_xml_space(text.back()) || !reads_categories()) return text;
     while (!text.empty() && lexical::is_xml_space(text.back())) text.remove_suffix(1);
     return text;
   }

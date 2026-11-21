@@ -547,7 +547,12 @@ class ApplyNode : public Expression {
   static Value result_constant(const XmlNode& node, const std::string& attribute, const DataType& slot) {
     using cpmml::bind::TypeId;
     const TypeId type = cpmml::bind::expression_type(node).value_or(TypeId::Double);
-    return cpmml::bind::slot_constant(node, attribute, node.required_attribute(attribute), type, slot);
+    // Decided 2026-11-21, (h): an `if` whose result a categorical string
+    // DerivedField can be as written reads these without trailing blanks
+    // (bind::derived_category_text, binder.h categorical_value_owner).
+    return cpmml::bind::slot_constant(
+        node, attribute, cpmml::bind::derived_category_text(node, type, node.required_attribute(attribute)), type,
+        slot);
   }
 
   const Signature* sig_ = nullptr;

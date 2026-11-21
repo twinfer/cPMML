@@ -65,6 +65,9 @@ class InternalModel {
   // scope_under(); empty for a top-level model, which evaluates its whole
   // derivedfields_dag in score().
   std::vector<std::string> segment_dag;
+  // The slots of the inputs this segment reads again without their trailing
+  // blanks (P6.6b, scope_under); empty for a top-level model.
+  std::vector<size_t> segment_blanks;
 
   // How the predicted value is written (utils/java_format.h), fixed at load by
   // the target field. A regression prediction is a number of the target's
@@ -320,11 +323,43 @@ class InternalModel {
   // and there on the shared sample, so every other segment read its own
   // LocalTransformations as missing (no prediction), and later modelChain
   // segments read the first one's.
-  void scope_under(const std::vector<std::string>& parent_dag) {
+  //
+  // Design item P6.6b: a segment MiningField that makes its field a
+  // categorical string where the enclosing model's (`parent_schema`) does not
+  // reads its input without trailing blanks (DataDictionary.html: "Trailing
+  // blanks in categorical input values are not significant"; MiningSchema.html,
+  // optype: "The attribute value overrides the corresponding value in the
+  // DataField"), as a top-level MiningField does in MiningSchema::prepare
+  // (P6.6): segment_blanks lists those slots, read again on the segment's
+  // copy, and every DerivedField whose value depends on one of them is
+  // evaluated again in the segment (FieldScope.html: TransformationDictionary
+  // DerivedFields instantiated inside a model element "can only reference:
+  // MiningFields from the MiningSchema of that model element"), the copy of
+  // it this model built in its own view among them
+  // (TransformationDictionary::read_categories_in).
+  void scope_under(const std::vector<std::string>& parent_dag, const MiningSchema& parent_schema) {
+    segment_blanks.clear();
+    std::unordered_set<std::string> reread;  // the fields read again, and what depends on them
+    for (const auto& mf : mining_schema.miningfields) {
+      if (!mf.reads_categories() || mf.field_usage_type.value == FieldUsageType::FieldUsageTypeValue::TARGET) continue;
+      if (parent_schema.contains(mf.name) && parent_schema[mf.name].reads_categories()) continue;
+      segment_blanks.push_back(mf.index);
+      reread.insert(mf.name);
+    }
     const std::unordered_set<std::string> evaluated(parent_dag.cbegin(), parent_dag.cend());
     segment_dag.clear();
-    for (const auto& name : derivedfields_dag)
-      if (local_derivedfields.count(name) || !evaluated.count(name)) segment_dag.push_back(name);
+    for (const auto& name : derivedfields_dag) {
+      bool depends = false;
+      if (!reread.empty())
+        for (const auto& input : transformation_dictionary[name].expression->inputs)
+          if (reread.count(input)) depends = true;
+      if (depends) reread.insert(name);
+      if (depends || local_derivedfields.count(name) || !evaluated.count(name)) segment_dag.push_back(name);
+    }
+    // An empty name first marks the inputs to read again (in_segment_scope,
+    // ChainScope), so that a segment without them takes the path it took
+    // before P6.6b, one test per segment and record.
+    if (!segment_blanks.empty()) segment_dag.insert(segment_dag.begin(), std::string());
   }
 
   // Runs f on the sample as this segment sees it. A model with nothing to
@@ -334,8 +369,27 @@ class InternalModel {
   inline auto in_segment_scope(const Sample& sample, F&& f) const {
     if (segment_dag.empty()) return f(sample);
     Sample local = sample;
-    for (const auto& name : segment_dag) transformation_dictionary[name].prepare(local);
+    auto it = segment_dag.cbegin();
+    if (it->empty()) [[unlikely]] {
+      read_segment_blanks(local);
+      ++it;
+    }
+    for (; it != segment_dag.cend(); ++it) transformation_dictionary[*it].prepare(local);
     return f(static_cast<const Sample&>(local));
+  }
+
+  // The inputs of segment_blanks without their trailing XML blanks (P6.6b,
+  // scope_under; the blank set is P6.6's, MiningField::input_text).
+  // Out of line: no document in the benchmark has such a segment, and the
+  // scoring path of every segment inlines in_segment_scope.
+  [[gnu::noinline]] void read_segment_blanks(Sample& sample) const {
+    for (const size_t index : segment_blanks) {
+      const Value& v = sample[index].value;
+      if (!v.is_string()) continue;
+      const std::string_view text = v.text();
+      const std::string_view kept = lexical::without_trailing_blanks(text);
+      if (kept.size() != text.size()) sample.change_value(index, Value::string(kept));
+    }
   }
 
   // The same for a modelChain step, which writes its target and OutputFields
@@ -345,8 +399,11 @@ class InternalModel {
   class ChainScope {
    public:
     ChainScope(const InternalModel& model, Sample& sample) : model(model), sample(sample) {
-      saved.reserve(model.segment_dag.size());
+      saved.reserve(model.segment_blanks.size() + model.segment_dag.size());
+      for (const size_t index : model.segment_blanks) saved.emplace_back(index, sample[index].value);
+      if (!model.segment_blanks.empty()) model.read_segment_blanks(sample);
       for (const auto& name : model.segment_dag) {
+        if (name.empty()) continue;  // the segment_blanks marker (scope_under)
         const DerivedField& field = model.transformation_dictionary[name];
         saved.emplace_back(field.index, sample[field.index].value);
         field.prepare(sample);
@@ -619,6 +676,9 @@ class InternalModel {
 
   static inline bool add_local_transformations(const XmlNode& node, TransformationDictionary& transformation_dictionary,
                                                const std::shared_ptr<Indexer>& indexer) {
+    // P6.6b: the TD's category values as this model reads its inputs, before
+    // its LocalTransformations (which may shadow a TD field) are added.
+    transformation_dictionary.read_categories_in(node, indexer);
     if (node.exists_child("LocalTransformations")) {
       for (auto const& n : node.get_child("LocalTransformations").get_childs("DerivedField"))
         transformation_dictionary.add_derived_field(DerivedField::declared(n, indexer));

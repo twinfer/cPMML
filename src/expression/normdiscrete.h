@@ -46,7 +46,9 @@ class NormDiscrete : public Expression {
         exist_missingreplacement(node.exists_attribute("mapMissingTo")),
         field_name(node.required_attribute("field")),
         index(indexer->get_or_set(field_name)),
-        value(Value::document(node.required_attribute("value"),
+        // P6.6b: a categorical string input's v without trailing blanks, as
+        // the input is read (bind/load_scope.h category_text).
+        value(Value::document(cpmml::bind::category_text(node, field_name, node.required_attribute("value")),
                               cpmml::bind::scope_resolve(*indexer, node, field_name).datatype)),
         mapmissing_to(exist_missingreplacement ? cpmml::bind::number_constant(node, "mapMissingTo", output_type) : Value()) {
     inputs.insert(field_name);

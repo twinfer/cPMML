@@ -133,8 +133,19 @@ class NaiveBayesModel : public InternalModel {
         // not read (the binder warns, W-BAYES-DERIVED).
         if (bi.exists_child("DerivedField")) di.derived.emplace(bi.get_child("DerivedField"), indexer);
         const DataType& value_type = di.derived ? di.derived->datatype : resolved.datatype;
-        for (const auto& pvc : bi.get_childs("PairCounts")) {
-          const Value input_val = Value::document(pvc.required_attribute("value"), value_type);
+        // P6.6b: a categorical string input's values without trailing blanks,
+        // as the input is read (bind/load_scope.h category_texts); after an
+        // inline DerivedField they are that field's values, read so when it
+        // is declared categorical string (decided 2026-11-21, (h):
+        // bind::derived_category_texts), as its Discretize's binValues are.
+        const auto pair_counts = bi.get_childs("PairCounts");
+        std::vector<std::string> texts;
+        for (const auto& pvc : pair_counts) texts.push_back(pvc.required_attribute("value"));
+        texts = di.derived ? cpmml::bind::derived_category_texts(bi.get_child("DerivedField"), std::move(texts))
+                           : cpmml::bind::category_texts(bi, field, std::move(texts));
+        for (std::size_t i = 0; i < pair_counts.size(); i++) {
+          const auto& pvc = pair_counts[i];
+          const Value input_val = Value::document(texts[i], value_type);
           for (const auto& tvc : pvc.get_child("TargetValueCounts").get_childs("TargetValueCount"))
             di.counts[input_val.as_double()][tvc.required_attribute("value")] = tvc.required_double_attribute("count");
         }

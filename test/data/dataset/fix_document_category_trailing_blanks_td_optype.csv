@@ -1,0 +1,8 @@
+p,t,y,o_nd_p,o_mv_p,o_eq_p,o_in_p,o_nd_t,o_mv_t,o_eq_t,o_in_t
+"a ","a ",11.0,1.0,10.0,true,false,1.0,10.0,true,false
+a,a,11.0,0.0,0.0,false,false,1.0,10.0,true,false
+b,b,20.0,0.0,0.0,false,false,0.0,20.0,false,true
+"b  ","b  ",20.0,0.0,0.0,false,true,0.0,20.0,false,true
+z,z,0.0,0.0,0.0,false,false,0.0,0.0,false,false
+"a ",b,20.0,1.0,10.0,true,false,0.0,20.0,false,true
+b,"a  ",11.0,0.0,0.0,false,false,1.0,10.0,true,false

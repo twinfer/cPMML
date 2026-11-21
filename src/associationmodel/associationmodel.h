@@ -14,6 +14,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "bind/load_scope.h"
 #include "core/compare.h"
 #include "core/datadictionary.h"
 #include "core/enum_parser.h"
@@ -209,7 +210,10 @@ class AssociationModel : public InternalModel {
       item.id           = n.required_attribute("id");
       item.value        = n.required_attribute("value");
       item.field        = n.get_attribute("field", "");
-      item.category     = n.get_attribute("category", "");
+      // P6.6b: the category of a categorical string input without trailing
+      // blanks, as the input is read (bind/load_scope.h category_text).
+      item.category     = item.field.empty() ? n.get_attribute("category", "")
+                                             : cpmml::bind::category_text(n, item.field, n.get_attribute("category", ""));
       item.mapped_value = n.get_attribute("mappedValue", "");
       item.weight       = n.get_double_attribute("weight", 1.0);
       items[item.id]    = std::move(item);

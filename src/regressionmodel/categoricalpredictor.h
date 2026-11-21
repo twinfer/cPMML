@@ -54,10 +54,16 @@ class CategoricalPredictor {
   static std::unordered_map<double, double> get_coefficients(const std::vector<XmlNode>& nodes, const size_t& index,
                                                               const DataType& datatype) {
     std::unordered_map<double, double> result;
-    for (const auto& node : nodes) {
-      const double key =
-          cpmml::ContainerKey::of_constant(Value::document(node.required_attribute("value"), datatype));
-      result[key] = node.required_double_attribute("coefficient");
+    if (nodes.empty()) return result;
+    // P6.6b: a categorical string input's values without trailing blanks, as
+    // the input is read (bind/load_scope.h category_texts).
+    std::vector<std::string> texts;
+    texts.reserve(nodes.size());
+    for (const auto& node : nodes) texts.push_back(node.required_attribute("value"));
+    texts = cpmml::bind::category_texts(nodes.front(), nodes.front().required_attribute("name"), std::move(texts));
+    for (std::size_t i = 0; i < nodes.size(); i++) {
+      const double key = cpmml::ContainerKey::of_constant(Value::document(texts[i], datatype));
+      result[key] = nodes[i].required_double_attribute("coefficient");
     }
 
     return result;

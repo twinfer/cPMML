@@ -108,14 +108,16 @@ class Constant : public Expression {
                                       (declared ? std::string(" (§3.4)")
                                                 : std::string(" (inherited from the parameter of ") +
                                                       node.xml().parent().attribute("function").value() + ", S2)"));
-      if (*type == TypeId::String) return Value::string(text);
+      // Decided 2026-11-21 after P6.13 (g): compared with a categorical
+      // string input, without trailing blanks (bind/load_scope.h).
+      if (*type == TypeId::String) return Value::string(cpmml::bind::compared_constant_text(node.xml(), text));
       // A float is the Float the text reads as (P6.2, B4): 0.1 is
       // 0.10000000149011612 (XML Schema Part 2 §3.2.4).
       return cpmml::bind::engine_value(v);
     }
     using cpmml::bind::ConstantKind;
     const ConstantKind kind = cpmml::bind::infer_constant(text);
-    if (kind == ConstantKind::String) return Value::string(text);
+    if (kind == ConstantKind::String) return Value::string(cpmml::bind::compared_constant_text(node.xml(), text));
     if (kind == ConstantKind::IntegerOverflow)
       throw cpmml::ParsingException(std::string(code::kValueMalformed) + ": untyped Constant integer \"" + text +
                                     "\" is beyond the 64-bit range (§3.4, D4)");

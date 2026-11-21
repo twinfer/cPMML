@@ -47,12 +47,14 @@
  * invalidValueTreatment).
  */
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <limits>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 namespace lexical {
 
@@ -63,6 +65,42 @@ constexpr std::string_view trim(std::string_view text) {
   while (!text.empty() && is_xml_space(text.back())) text.remove_suffix(1);
 
   return text;
+}
+
+// `text` without its trailing XML blanks (design items P6.6 and P6.6b: a
+// categorical string input, and a document's category value compared with
+// one; DataDictionary.html: "Trailing blanks in categorical input values are
+// not significant, and categorical values in PMML must not have trailing
+// blanks").
+constexpr std::string_view without_trailing_blanks(std::string_view text) {
+  while (!text.empty() && is_xml_space(text.back())) text.remove_suffix(1);
+  return text;
+}
+
+constexpr bool has_trailing_blank(std::string_view text) { return !text.empty() && is_xml_space(text.back()); }
+
+// The values of one table of categories (a DataField's Values, a field's
+// CategoricalPredictor values, a BayesInput's PairCounts values), each
+// without its trailing XML blanks (design item P6.6b), except that reading a
+// value without them never makes it another entry's: a value whose shortened
+// text another entry writes as such, or an earlier entry was already given,
+// keeps its text, which no input can equal (a categorical string input has
+// no trailing blank). So a document that writes both "a" and "a " keeps one
+// entry per text, and "a" is the entry both inputs "a" and "a " match.
+inline std::vector<std::string> without_trailing_blanks_distinct(std::vector<std::string> texts) {
+  if (std::none_of(texts.begin(), texts.end(), [](const std::string& t) { return has_trailing_blank(t); }))
+    return texts;
+  const std::vector<std::string> written = texts;
+  std::vector<std::string> given;
+  given.reserve(texts.size());
+  for (std::string& text : texts) {
+    const std::string_view shortened = without_trailing_blanks(text);
+    if (shortened.size() != text.size() && std::find(written.begin(), written.end(), shortened) == written.end() &&
+        std::find(given.begin(), given.end(), shortened) == given.end())
+      text.resize(shortened.size());
+    given.push_back(text);
+  }
+  return texts;
 }
 
 constexpr bool is_digit(const char c) { return c >= '0' && c <= '9'; }

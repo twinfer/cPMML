@@ -57,7 +57,7 @@ class EnsembleModel : public InternalModel {
           child, data_dictionary, InternalModel::transformation_dictionary, predicate_builder, indexer);
       // What this MiningModel's scope has evaluated by the time a segment runs:
       // its whole derivedfields_dag (see InternalModel::scope_under).
-      model->scope_under(InternalModel::derivedfields_dag);
+      model->scope_under(InternalModel::derivedfields_dag, InternalModel::mining_schema);
       ensemble.push_back(Segment(child, predicate_builder, model, ensemble.size() + 1));
       ensemble.back().has_outputs = declares_outputs(*model);
     }

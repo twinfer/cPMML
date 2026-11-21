@@ -7,6 +7,9 @@
 #ifndef CPMML_TRANSFORMATIONDICTIONARY_H
 #define CPMML_TRANSFORMATIONDICTIONARY_H
 
+#include <unordered_set>
+
+#include "bind/load_scope.h"
 #include "derivedfield.h"
 #include "indexer.h"
 #include "xmlnode.h"
@@ -49,6 +52,52 @@ class TransformationDictionary {
   // overwrite the map entry but *append* to the vector, leaving the superseded
   // definition still reachable by index and still evaluated on every score.
   inline void add_derived_field(const DerivedField& derived_field) {
+    local_names.insert(derived_field.name);
+    put(derived_field);
+  }
+
+  // Design item P6.6b. A TransformationDictionary DerivedField whose body
+  // compares a category value that ends in blanks with an input
+  // (bind::category_text, compared_constant_text) was built in the TD's own
+  // scope, where the input is the DataField; `model` (a model element, whose
+  // copy this is) evaluates it over its own MiningFields (FieldScope.html:
+  // "When they are instantiated inside a model element, DerivedFields from
+  // the TransformationDictionary can only reference: MiningFields from the
+  // MiningSchema of that model element"), and its MiningField's optype
+  // "overrides the corresponding value in the DataField" (MiningSchema.html).
+  // So where that model's MiningFields read such a field otherwise (as a
+  // categorical string or not) than the view the copy was built in, the
+  // DerivedField is built again in the model's view (LoadScope::InView), and
+  // each value is compared with the input as this model reads the input (a
+  // segment's copy starts from its parent's). A LocalTransformations field of
+  // the same name is no TD field: left as it is. Load time only, and only for
+  // documents with such values.
+  void read_categories_in(const XmlNode& model, const std::shared_ptr<Indexer>& indexer) {
+    const cpmml::bind::LoadScope* scope = cpmml::bind::LoadScope::current();
+    if (!scope || scope->td_category_reads().empty()) return;
+    const pugi::xml_node element = model.xml();
+    for (const auto& read : scope->td_category_reads()) {
+      const std::string name = read.derived.attribute("name").value();
+      if (local_names.count(name) || !contains(name)) continue;
+      const auto it = category_views.find(name);
+      const pugi::xml_node built = it == category_views.end() ? pugi::xml_node() : it->second;
+      if (built == element || cpmml::bind::reads_alike(read, built, element)) continue;
+      {
+        const cpmml::bind::LoadScope::InView in_view(*scope, element);
+        put(DerivedField::declared(XmlNode(read.derived), indexer));
+      }
+      category_views[name] = element;
+    }
+  }
+
+ private:
+  // The model element each TD DerivedField was built again in (P6.6b,
+  // read_categories_in); absent: built in the TD's own scope.
+  std::unordered_map<std::string, pugi::xml_node> category_views;
+  // The LocalTransformations fields added (add_derived_field).
+  std::unordered_set<std::string> local_names;
+
+  inline void put(const DerivedField& derived_field) {
     const bool shadows = raw_derivedfields.find(derived_field.name) != raw_derivedfields.cend();
     raw_derivedfields[derived_field.name] = derived_field;
 

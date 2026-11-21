@@ -1,0 +1,8 @@
+c,o,y,py,o_eq,o_eqs,o_ne,o_in,o_nin,o_lt,o_td,o_o,o_d,o_cat
+"a ","a ",1.0,1.0,true,true,false,true,true,true,true,true,true,"aa "
+a,a,1.0,1.0,true,true,false,true,true,true,true,false,true,"aa "
+"a  ",b,1.0,1.0,true,true,false,true,true,true,true,false,true,"aa "
+"b ",a,0.0,0.0,false,false,true,false,false,false,false,false,false,"ba "
+b,"b ",0.0,0.0,false,false,true,false,false,false,false,false,false,"ba "
+" a"," a",0.0,0.0,false,false,true,false,true,false,false,false,false," aa "
+"x ","a ",0.0,0.0,false,false,true,true,true,false,false,true,false,"xa "

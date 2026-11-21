@@ -107,27 +107,69 @@ class MapValues : public Expression {
     // its typed value is (two texts of one float are one key).
     std::set<std::vector<double>> seen;
     const bool reads_slot = cpmml::bind::slot_reads_values(node, type, output_type);
-    for (const auto& n : raw_node.get_child("InlineTable").get_childs("row")) {
-      std::vector<double> keys;
+    // Design item P6.6b: a key cell of a categorical string input's column is
+    // read without trailing blanks, as the input is (bind/load_scope.h
+    // category_text). A document that writes both "a" and "a " breaks the
+    // rule twice ("must not have trailing blanks", "it is an error if the
+    // table entries used for matching are not unique"), and it loads today:
+    // so a row whose key, read without the blanks, equals another row's key
+    // (as written, or as an earlier row read it) keeps its key as written,
+    // which no input can equal (the input has no trailing blank), and the
+    // document keeps loading. The binder warns of every such cell
+    // (W-CATEGORY-TRAILING-BLANKS).
+    // trims[c]: column c is a categorical string input's with a key cell
+    // that ends in a blank (the scope is asked only then).
+    std::vector<bool> trims(columns.size(), false);
+    for (const auto& n : raw_node.get_child("InlineTable").get_childs("row"))
+      for (std::size_t c = 0; c < columns.size(); c++)
+        if (!trims[c] && column_types.at(columns[c]) == DataType::DataTypeValue::STRING &&
+            lexical::has_trailing_blank(n.get_child(columns[c]).value()))
+          trims[c] = true;
+    bool any_trim = false;  // a key cell to read without its trailing blanks
+    for (std::size_t c = 0; c < columns.size(); c++) {
+      if (trims[c]) trims[c] = cpmml::bind::categorical_input(node, fieldcolumn_pairs.at(columns[c]));
+      any_trim = any_trim || trims[c];
+    }
+    const auto key_of = [&](const XmlNode& row, bool trim, std::vector<double>* keys) {
       std::vector<double> typed;
-      for (const auto& column : columns) {
-        // Keys must carry the same datatype as the field they are compared
-        // against at lookup time: with an inferred type, a numeric-looking
-        // category like "1" becomes the number 1 while the sample carries the
-        // string-indexed value, and no lookup would ever match.
+      for (std::size_t c = 0; c < columns.size(); c++) {
+        const std::string& column = columns[c];
         const DataType& type = column_types.at(column);
-        const std::string text = n.get_child(column).value();
-        if (cpmml::bind::is_nan_key(text, type))
+        std::string text = row.get_child(column).value();
+        if (trim && trims[c]) text.resize(lexical::without_trailing_blanks(text).size());
+        const double key = cpmml::ContainerKey::of_constant(Value::document(text, type));
+        if (keys) keys->push_back(key);
+        typed.push_back(type == DataType::DataTypeValue::FLOAT ? static_cast<double>(static_cast<float>(key)) : key);
+      }
+      return typed;
+    };
+    std::set<std::vector<double>> written;  // every row's key as written (P6.6b)
+    if (any_trim)
+      for (const auto& n : raw_node.get_child("InlineTable").get_childs("row"))
+        written.insert(key_of(n, false, nullptr));
+    for (const auto& n : raw_node.get_child("InlineTable").get_childs("row")) {
+      for (const auto& column : columns)
+        if (cpmml::bind::is_nan_key(n.get_child(column).value(), column_types.at(column)))
           throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyNaN) + ": MapValues row <" + column +
                                         ">NaN</" + column +
                                         ">: a NaN key matches no input (§2.7, D26: a NaN key is a load error)");
-        keys.push_back(cpmml::ContainerKey::of_constant(Value::document(text, type)));
-        const double key = keys.back();
-        typed.push_back(type == DataType::DataTypeValue::FLOAT ? static_cast<double>(static_cast<float>(key)) : key);
+      // Keys must carry the same datatype as the field they are compared
+      // against at lookup time: with an inferred type, a numeric-looking
+      // category like "1" becomes the number 1 while the sample carries the
+      // string-indexed value, and no lookup would ever match.
+      std::vector<double> keys;
+      std::vector<double> typed = key_of(n, any_trim, &keys);
+      if (any_trim) {
+        std::vector<double> as_written = key_of(n, false, nullptr);
+        if (typed != as_written && (written.count(typed) > 0 || seen.count(typed) > 0)) {
+          keys.clear();
+          typed = key_of(n, false, &keys);
+        }
       }
       if (!seen.insert(typed).second) {
         std::string key;
-        for (const auto& column : columns) key += " <" + column + ">" + n.get_child(column).value() + "</" + column + ">";
+        for (const auto& column : columns)
+          key += " <" + column + ">" + n.get_child(column).value() + "</" + column + ">";
         throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyDuplicate) + ": MapValues row" + key +
                                       ": its key equals an earlier row's once typed (Transformations.html: \"it is "
                                       "an error if the table entries used for matching are not unique\", B42)");

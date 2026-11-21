@@ -20,6 +20,7 @@
 #include "optype.h"
 #include "predicate.h"
 #include "property.h"
+#include "utils/lexical.h"
 #include "value.h"
 #include "xmlnode.h"
 #include "bind/diagnostics.h"
@@ -51,6 +52,10 @@ class DataField {
   // then missing, as a valid <Value value="NaN"/> makes every NaN input valid
   // (`nan_valid`), one rule for both (P6.8, decision (7a)).
   bool nan_missing = false;
+  // Whether a Value of this DataField ends in an XML blank (P6.6b): a
+  // MiningField that reads the field as a categorical string then reads the
+  // Values again without them (MiningField's constructor).
+  bool blank_values = false;
   // Whether a NaN input is a valid value of the field (P6.8, B39), decided
   // here and not by `constraints`, whose comparisons call NaN indeterminate
   // (D9) or, in a member lookup, find it: NaN is one value of the XSD value
@@ -110,18 +115,46 @@ class DataField {
         datatype(DataType::read(node)),
         index(indexer->get_or_set(name, datatype).first),
         optype(OpType::read(node)) {
+    read_values(node, false);
+  }
+
+ protected:
+  // The Values and Intervals of `node`, this field's DataField element.
+  //
+  // Document text (§3.4, design commit P2.2): a valid or invalid
+  // Value@value is a value of the field, read by the K1 rule, which
+  // Value::document(text, datatype) is in the engine's storage (bind/load_scope.h:
+  // an integer field's "4.0" is the double 4, rule 2); a missing marker is
+  // matched as raw text first (§2.8), so it may be anything, and then, when
+  // it is a value of the field's type, by that value (P6.4). Interval
+  // margins are NUMBER (xs:double), whatever the field's type.
+  //
+  // `categories`: every Value is read without its trailing XML blanks, but
+  // that none becomes another's text (lexical::without_trailing_blanks_distinct;
+  // design item P6.6b, decided 2026-11-20 after P6.7 (d)). MiningField asks
+  // for it when the field is a categorical string in its model, the fields
+  // whose input P6.6 reads without them; DataDictionary.html, Values and
+  // Intervals: "Trailing blanks in categorical input values are not
+  // significant, and categorical values in PMML must not have trailing
+  // blanks. Leading blanks are significant." The DataField itself keeps the
+  // Values as written: a target's categories are output, not input (choice
+  // (b) of P6.6b).
+  void read_values(const XmlNode& node, bool categories) {
     auto values = node.get_childs("Value");
+    std::vector<std::string> texts;
+    texts.reserve(values.size());
+    for (const auto& value : values) texts.push_back(value.required_attribute("value"));
+    if (!categories)
+      blank_values =
+          std::any_of(texts.begin(), texts.end(), [](const std::string& t) { return lexical::has_trailing_blank(t); });
+    if (categories) texts = lexical::without_trailing_blanks_distinct(std::move(texts));
+    missing_markers.clear();
+    missing_values.clear();
+    valid_values.clear();
+    constraints = Predicate();
     std::vector<Predicate> tmp_contraints;
     std::vector<Value> allowed_values;
     std::vector<Value> forbidden_values;
-    // Document text (§3.4, design commit P2.2): a valid or invalid
-    // Value@value is a value of the field, read by the K1 rule, which
-    // Value::document(text, datatype) is in the engine's storage (bind/load_scope.h:
-    // an integer field's "4.0" is the double 4, rule 2); a missing marker is
-    // matched as raw text first (§2.8), so it may be anything, and then, when
-    // it is a value of the field's type, by that value (P6.4). Interval
-    // margins are NUMBER (xs:double), whatever the field's type.
-    //
     // A valid or invalid Value that is no value of the field's type
     // (`<Value value="abc"/>` on an integer field) is no value of the field
     // (P6.15). DataDictionary.html: "The dataType reuses names and semantics
@@ -145,18 +178,17 @@ class DataField {
              "\" is not a value of that type (DataDictionary.html: \"The dataType reuses names and semantics of "
              "atomic types in XML Schema\")";
     };
-    for (const auto& value : values) {
-      auto property = Property(value);
+    for (std::size_t i = 0; i < values.size(); i++) {
+      const std::string& text = texts[i];
+      auto property = Property(values[i]);
       switch (property.value) {
         case Property::PropertyValue::VALID: {
-          const std::string text = value.required_attribute("value");
           if (!is_value_of_type(text)) throw cpmml::ParsingException(not_of_type(text));
           allowed_values.push_back(Value::document(text, datatype));
           valid_values.push_back(text);
           break;
         }
         case Property::PropertyValue::MISSING: {
-          const std::string text = value.required_attribute("value");
           missing_markers.insert(text);
           if (datatype.value != DataType::DataTypeValue::STRING) {
             // Not a silent fallback: a marker outside the field's lexical
@@ -173,7 +205,6 @@ class DataField {
           break;
         }
         case Property::PropertyValue::INVALID: {
-          const std::string text = value.required_attribute("value");
           // Not a silent fallback: the binder reports the Value
           // (W-VALUE-NOT-OF-TYPE), and it is dropped because it names no
           // value of the field (above), not because reading it failed.
@@ -224,8 +255,9 @@ class DataField {
     if (tmp_contraints.size() > 0) constraints = Predicate(tmp_contraints, Op::AND);
 
     n_values = n_allowed > 0 ? n_allowed : 1;
-  };
+  }
 
+ public:
   // Whether `value`, a value of the field (not missing), is valid. A missing
   // value is not an invalid one: PMML keeps the two apart, and
   // MiningSchema::prepare never asks for one (the isIn/interval constraint

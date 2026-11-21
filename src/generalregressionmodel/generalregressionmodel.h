@@ -291,7 +291,9 @@ class GeneralRegressionModel : public InternalModel {
       // as a double on every record that reached the cell, and malformed
       // text failed each of them.
       if (is_factor) {
-        pc.level = Value::document(val, field.datatype);
+        // P6.6b: a categorical string input's level without trailing blanks,
+        // as the input is read (bind/load_scope.h category_text).
+        pc.level = Value::document(cpmml::bind::category_text(cell, pred, val), field.datatype);
       } else {
         long exponent = 0;
         if (!lexical::parse_long(val, exponent))

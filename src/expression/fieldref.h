@@ -62,7 +62,11 @@ class FieldRef : public Expression {
     const std::string text = node.required_attribute("mapMissingTo");
     const auto type = cpmml::bind::k1_type(
         text, cpmml::bind::type_id(cpmml::bind::scope_resolve(indexer, node, field).datatype));
-    return cpmml::bind::slot_constant(node, "mapMissingTo", text, type, slot);
+    // Decided 2026-11-21, (h): a FieldRef whose value a categorical string
+    // DerivedField can be as written reads it without trailing blanks
+    // (bind::derived_category_text, binder.h categorical_value_owner).
+    return cpmml::bind::slot_constant(node, "mapMissingTo", cpmml::bind::derived_category_text(node, type, text), type,
+                                      slot);
   }
 
   inline Value eval(const Sample& sample) const override {

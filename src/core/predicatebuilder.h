@@ -86,7 +86,11 @@ class PredicateBuilder {
         // A value outside the Values has no place in that order: a load
         // error (D47, design items P6.9, P6.12; the binder's
         // E-ORDINAL-VALUE-UNKNOWN), a number placed by its value.
-        const Value value = Value::document(node.required_attribute("value"), datatype);
+        // A categorical string input's value is read without trailing blanks,
+        // as the input is (P6.6b, bind/load_scope.h category_text).
+        const Value value = Value::document(
+            cpmml::bind::category_text(node, node.required_attribute("field"), node.required_attribute("value")),
+            datatype);
         std::shared_ptr<const cpmml::compare::OrdinalOrder> ordinal;
         // (The optype test first: most predicates are of no ordinal field.)
         if (op != Op::EQUAL && op != Op::NOT_EQUAL && binding->type.optype == cpmml::bind::OpType::Ordinal)
@@ -116,7 +120,10 @@ class PredicateBuilder {
                                           "\": a NaN member matches no input (§2.7, D26: a NaN key is a load error)");
         std::vector<Value> members;
         members.reserve(values.size());
-        for (const auto& v : values) members.push_back(Value::document(v, datatype));
+        // P6.6b: as the SimplePredicate's value.
+        for (const auto& v : values)
+          members.push_back(
+              Value::document(cpmml::bind::category_text(node, node.required_attribute("field"), v), datatype));
         return Predicate::simple_set(index, op, members, values.size() > SET_THRESHOLD);
       }
       case PredicateType::PredicateTypeValue::COMPOUND: {

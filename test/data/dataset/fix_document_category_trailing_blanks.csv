@@ -1,0 +1,15 @@
+c,m,o,y,pv,o_c,o_cmiss,o_nd,o_map,o_m,o_o
+"a ","NA ","lo ",17.0,17.0,a,false,1.0,A,R,"lo "
+a,NA,lo,1.0,1.0,a,false,1.0,A,R,N/A
+"a	",x,hi,33.0,33.0,a,false,1.0,A,x,hi
+"b	","NA  ","hi ",2.0,2.0,b,false,0.0,B,R,N/A
+b,"x ",hi,34.0,34.0,b,false,0.0,B,x,hi
+" c"," NA",lo,4.0,4.0," c",false,0.0,C," NA",N/A
+" c  ",NA,"lo ",20.0,20.0," c",false,0.0,C,R,"lo "
+c,x,hi,32.0,32.0,N/A,true,N/A,M,x,hi
+"z ",x,hi,32.0,32.0,N/A,true,N/A,M,x,hi
+z,x,hi,32.0,32.0,N/A,true,N/A,M,x,hi
+"NA  ",x,hi,32.0,32.0,N/A,true,N/A,M,x,hi
+NA,x,hi,32.0,32.0,N/A,true,N/A,M,x,hi
+" a",x,hi,32.0,32.0,N/A,true,N/A,M,x,hi
+"a b ",x,hi,32.0,32.0,N/A,true,N/A,M,x,hi

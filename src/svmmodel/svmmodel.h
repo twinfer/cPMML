@@ -288,8 +288,12 @@ class SupportVectorMachineModel : public InternalModel {
             {cpmml::bind::scope_resolve(*indexer, child, child.required_attribute("field")).index, false, Value()});
       } else if (kind == "CategoricalPredictor") {
         const auto field = cpmml::bind::scope_resolve(*indexer, child, child.required_attribute("name"));
-        vector_fields.push_back(
-            {field.index, true, Value::document(child.required_attribute("value"), field.datatype)});
+        // P6.6b: a categorical string input's value without trailing blanks
+        // (bind/load_scope.h category_text).
+        vector_fields.push_back({field.index, true,
+                                 Value::document(cpmml::bind::category_text(child, child.required_attribute("name"),
+                                                                            child.required_attribute("value")),
+                                                 field.datatype)});
       } else if (kind != "Extension" && !kind.empty()) {
         throw cpmml::ParsingException("SupportVectorMachineModel: unexpected element " + kind + " in VectorFields");
       }

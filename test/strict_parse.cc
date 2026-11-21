@@ -3038,6 +3038,83 @@ static void text_content() {
                   "E-VALUE-MALFORMED"));
 }
 
+// Design item P6.6b: a document category value of a categorical string input
+// with trailing XML blanks is read without them, as the input is (the
+// fixtures fix_document_category_trailing_blanks* cover spaces and tabs; a
+// fixture's CSV cannot carry LF or CR, and an attribute can carry them only
+// as character references, XML 1.0 §3.3.3). A no-break space is no XML blank:
+// kept. An ordinal field keeps its Values as written.
+static void document_category_blanks() {
+  const cpmml::Model model = load(R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="c" optype="categorical" dataType="string">
+      <Value value="a&#10;"/><Value value="b&#13;&#10;"/><Value value="n&#xA0;"/><Value value="NA&#9;&#10;" property="missing"/>
+    </DataField>
+    <DataField name="o" optype="ordinal" dataType="string"><Value value="lo&#10;"/></DataField>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>
+  <TransformationDictionary>
+    <DerivedField name="d" optype="categorical" dataType="string"><FieldRef field="c"/></DerivedField>
+  </TransformationDictionary>
+  <RegressionModel functionName="regression">
+    <MiningSchema>
+      <MiningField name="c" missingValueReplacement="b"/><MiningField name="o" invalidValueTreatment="asMissing"/>
+      <MiningField name="y" usageType="target"/>
+    </MiningSchema>
+    <Output>
+      <OutputField name="o_nd" optype="continuous" dataType="double" feature="transformedValue"><NormDiscrete field="d" value="a "/></OutputField>
+      <OutputField name="o_ndc" optype="continuous" dataType="double" feature="transformedValue"><NormDiscrete field="c" value="a "/></OutputField>
+      <OutputField name="o_eq" optype="continuous" dataType="double" feature="transformedValue"><Apply function="if"><Apply function="equal"><FieldRef field="c"/><Constant>a&#13;&#10;</Constant></Apply><Constant>1</Constant><Constant>0</Constant></Apply></OutputField>
+      <OutputField name="o_eqo" optype="continuous" dataType="double" feature="transformedValue"><Apply function="if"><Apply function="equal"><FieldRef field="o"/><Constant>lo&#10;</Constant></Apply><Constant>1</Constant><Constant>0</Constant></Apply></OutputField>
+    </Output>
+    <RegressionTable intercept="0">
+      <CategoricalPredictor name="c" value="a&#13;" coefficient="1"/><CategoricalPredictor name="c" value="b &#10;" coefficient="2"/>
+      <CategoricalPredictor name="c" value="n&#xA0;" coefficient="4"/>
+      <CategoricalPredictor name="o" value="lo&#10;" coefficient="10"/>
+    </RegressionTable>
+  </RegressionModel>
+</PMML>)");
+  const auto score = [&](const std::string& c, const std::string& o) {
+    cpmml::Input in;
+    in["c"] = c;
+    in["o"] = o;
+    return model.evaluate(in).as_double();
+  };
+  CHECK(score("a", "x") == 1);
+  CHECK(score("a\r\n", "x") == 1);
+  CHECK(score("b", "x") == 2);
+  CHECK(score("b \n", "x") == 2);
+  CHECK(score("NA", "x") == 2);  // the marker NA, replaced by b
+  CHECK(score("NA\t", "x") == 2);
+  CHECK(score("n\xc2\xa0", "x") == 4);  // NBSP kept on both sides
+  CHECK(throws<cpmml::InvalidValueException>([&] { score("n", "x"); }));
+  CHECK(score("a", "lo\n") == 11);  // ordinal: kept as written
+  CHECK(score("a", "lo") == 1);     // "lo" is no Value of o: asMissing
+  // Decided 2026-11-21 (h): d, a DerivedField declared categorical string,
+  // is a categorical string field, so a value compared with it is read
+  // without its trailing blanks as against an input (the second P6.6b
+  // attempt kept it): d = FieldRef(c) is "a" for the input "a ", and
+  // NormDiscrete d "a " is 1, as over c.
+  cpmml::Input in;
+  in["c"] = std::string("a ");
+  in["o"] = std::string("x");
+  const auto out = model.evaluate(in).num_outputs();
+  CHECK(out.at("o_nd") == 1);
+  CHECK(out.at("o_ndc") == 1);
+  // Decided 2026-11-21 after P6.13 (g): a Constant compared with the
+  // categorical string input c is read without its trailing blanks (CR LF
+  // here, which a fixture cannot carry); compared with the ordinal o, kept
+  // (o's input "lo\n" is its Value as written, so only the Constant as
+  // written equals it).
+  CHECK(out.at("o_eq") == 1);
+  in["o"] = std::string("lo\n");
+  CHECK(model.evaluate(in).num_outputs().at("o_eqo") == 1);
+  in["o"] = std::string("x");
+  in["c"] = std::string("a");
+  CHECK(model.evaluate(in).num_outputs().at("o_eq") == 1);
+}
+
 int main() {
   bound_predicates();
   boolean_mixed();
@@ -3060,6 +3137,7 @@ int main() {
   surrogate_errors();
   writer_round_trip();
   trailing_blanks();
+  document_category_blanks();
   ordinal_value_unknown();
   ordinal_numeric_order();
   document_empty_cells();
