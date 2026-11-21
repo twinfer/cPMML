@@ -150,15 +150,24 @@ class AnomalyDetectionEvaluator : public InternalEvaluator {
    * leaves an invalid value for the inner MiningField to judge again, and a
    * value clamped by asExtremeValues is what the inner model sees.
    *
-   * Per field, with MiningField's own readers and treatments (those of
-   * MiningSchema::prepare): absent, empty or a DataDictionary missing marker
-   * is missing; text that is not a value of the dataType, or a NaN, goes to
-   * invalidValueTreatment; so does a value outside the DataField's Values or
-   * Intervals, whether or not the attribute is written (its default is
-   * returnInvalid, InvalidValueException, as for every other model); only a
-   * valid value takes the outlier treatment (MiningSchema::prepare's order
-   * since P6.14, B66). MiningSchema::prepare itself is not called: it writes
-   * a Sample, and the inner model reads text.
+   * Per field, with MiningField's own readers and treatments, in the order
+   * of MiningSchema::prepare_field: a categorical string loses its trailing
+   * blanks (P6.6), also in the text passed on; an absent field or a
+   * DataDictionary missing marker, by text or by value in the field's type
+   * (P6.4), is missing and takes missingValueReplacement; "" is read like any
+   * text (P6.8, B37), the empty string of a string field; text that is no
+   * value of the dataType ("" of any other type included) fails the record
+   * under returnInvalid and asIs (MiningField::handle_malformed) and takes
+   * asMissing or asValue; a NaN of a float or double field is a value (P6.8,
+   * B39); a value outside the DataField's Values or Intervals takes
+   * invalidValueTreatment, whether or not the attribute is written (its
+   * default, returnInvalid, throws InvalidValueException here at once), and
+   * asIs passes it on as given; only a valid value takes the outlier
+   * treatment (P6.14, B66). Neither MiningSchema::prepare nor prepare_field
+   * is called: they write the field's value into a Sample slot, keep an asIs
+   * value as a Value, and do not fail a default-returnInvalid record
+   * themselves, while here the inner model reads text and an untouched input
+   * must reach it as given.
    *
    * The inner model reads the record as text again, so a value the outer
    * schema changed is written back as text (java_format.h; a string as

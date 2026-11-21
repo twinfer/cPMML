@@ -1,0 +1,8 @@
+transaction,item,recommendation
+1,NaN,3
+2,NaN,3
+2,2,
+3,2,NaN
+4," NaN ",3
+5,nan,INVALID
+6,3,N/A

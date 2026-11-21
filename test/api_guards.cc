@@ -524,6 +524,96 @@ static void anomaly_outer_mining_field_defaults_to_return_invalid() {
   std::remove(path.c_str());
 }
 
+// A transactional AssociationModel (P6.19, B71): the basket path applies the
+// MiningSchema as InternalModel::score does. isScorable="false" refuses the
+// record (EvaluationException); an absent item field is missing and takes
+// the item MiningField's missingValueReplacement ("Coke", so the rule
+// Coke -> Cracker fires); a value of another MiningField outside its Values
+// fails the record under the default returnInvalid. A basket is a
+// vector<string>, so the evaluator takes the basket path only when some
+// input is one: the absent-item case passes the basket under another name.
+static const char* ASSOCIATION_BASKET_PMML_TEMPLATE = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML version="4.4" xmlns="http://www.dmg.org/PMML-4_4">
+  <DataDictionary numberOfFields="3">
+    <DataField name="transaction" optype="categorical" dataType="string"/>
+    <DataField name="item" optype="categorical" dataType="string"/>
+    <DataField name="store" optype="categorical" dataType="string"><Value value="A"/><Value value="B"/></DataField>
+  </DataDictionary>
+  <AssociationModel functionName="associationRules" numberOfTransactions="4" numberOfItems="3" minimumSupport="0.1" minimumConfidence="0.1" numberOfItemsets="3" numberOfRules="2"%SCORABLE%>
+    <MiningSchema>
+      <MiningField name="transaction" usageType="group"/>
+      <MiningField name="item" usageType="active" missingValueReplacement="Coke"/>
+      <MiningField name="store" usageType="supplementary"/>
+    </MiningSchema>
+    <Output>
+      <OutputField name="recommendation" feature="consequent" algorithm="recommendation" rank="1" dataType="string" optype="categorical"/>
+    </Output>
+    <Item id="1" value="Cracker"/>
+    <Item id="2" value="Coke"/>
+    <Item id="3" value="Water"/>
+    <Itemset id="1"><ItemRef itemRef="1"/></Itemset>
+    <Itemset id="2"><ItemRef itemRef="2"/></Itemset>
+    <Itemset id="3"><ItemRef itemRef="3"/></Itemset>
+    <AssociationRule id="r1" support="0.5" confidence="0.9" antecedent="1" consequent="3"/>
+    <AssociationRule id="r2" support="0.5" confidence="0.8" antecedent="2" consequent="1"/>
+  </AssociationModel>
+</PMML>
+)";
+
+static void association_basket_applies_the_mining_schema() {
+  const std::string path = "association_basket.pmml";
+  const auto write = [&](const std::string& scorable) {
+    std::string doc = ASSOCIATION_BASKET_PMML_TEMPLATE;
+    doc.replace(doc.find("%SCORABLE%"), 10, scorable);
+    FILE* out = std::fopen(path.c_str(), "w");
+    if (out == nullptr) return false;
+    std::fputs(doc.c_str(), out);
+    std::fclose(out);
+    return true;
+  };
+  const auto basket = [](std::vector<std::string> items) { return cpmml::FieldValue(std::move(items)); };
+
+  if (!write("")) {
+    std::cerr << "FAIL could not write " << path << "\n";
+    ++failures;
+    return;
+  }
+  try {
+    cpmml::Model model(path, false);
+    CHECK(model.evaluate(cpmml::Input{{"item", basket({"Cracker"})}}).as_string() == "Water");
+    CHECK(model.evaluate(cpmml::Input{{"item", basket({"Cracker"})}, {"store", "A"}}).as_string() == "Water");
+    // The absent item field takes its replacement, Coke.
+    CHECK(model.evaluate(cpmml::Input{{"other", basket({"Cracker"})}}).as_string() == "Cracker");
+    bool invalid = false;
+    try {
+      model.evaluate(cpmml::Input{{"item", basket({"Cracker"})}, {"store", "C"}});
+    } catch (const cpmml::InvalidValueException&) {
+      invalid = true;
+    }
+    CHECK(invalid);
+  } catch (const cpmml::Exception& e) {
+    std::cerr << "FAIL " << path << ": " << e.what() << "\n";
+    ++failures;
+  }
+
+  if (!write(" isScorable=\"false\"")) {
+    std::cerr << "FAIL could not write " << path << "\n";
+    ++failures;
+    return;
+  }
+  bool evaluation_error = false;
+  try {
+    cpmml::Model model(path, false);
+    model.evaluate(cpmml::Input{{"item", basket({"Cracker"})}});
+  } catch (const cpmml::EvaluationException&) {
+    evaluation_error = true;
+  } catch (const cpmml::Exception&) {
+  }
+  CHECK(evaluation_error);
+
+  std::remove(path.c_str());
+}
+
 int main() {
   default_result_is_answerable();
   default_model_throws();
@@ -535,6 +625,7 @@ int main() {
   unrecognised_enum_tokens_are_rejected();
   scoring_failures_are_evaluation_errors();
   anomaly_outer_mining_field_defaults_to_return_invalid();
+  association_basket_applies_the_mining_schema();
 
   if (failures > 0) {
     std::cerr << failures << " assertion(s) failed\n";

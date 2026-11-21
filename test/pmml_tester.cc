@@ -438,28 +438,67 @@ static int run_transactional(cpmml::Model& model, CSVReader& reader,
   std::vector<Transaction> transactions;
   std::unordered_map<std::string, size_t> tx_index;
 
+  // An item cell is one element of its transaction's basket, as the cells of
+  // the scoring mode are read (P6.19): a quoted empty cell is the empty
+  // string; an empty or N/A cell is a missing value, which a basket (a
+  // vector<string>) cannot hold, so the row adds no element to it (a
+  // transaction of such rows alone is the empty basket). The expected cell
+  // of a transaction's first row is the transaction's.
   while (!row.empty()) {
     const std::string& tx_id = row.at("transaction");
     const std::string& expected = row.at(out_col);
+    const std::string& item = row.at(item_col);
+    const bool element = item != "N/A" && (!item.empty() || reader.quoted_empty(item_col));
 
     auto it = tx_index.find(tx_id);
     if (it == tx_index.end()) {
       tx_index[tx_id] = transactions.size();
-      transactions.push_back({{row.at(item_col)}, expected});
-    } else {
-      transactions[it->second].items.push_back(row.at(item_col));
+      transactions.push_back({{}, expected});
+      it = tx_index.find(tx_id);
     }
+    if (element) transactions[it->second].items.push_back(item);
     row = reader.read();
   }
 
   // Score each transaction
+  const auto items_text = [](const std::vector<std::string>& items) {
+    std::string text;
+    for (const auto& i : items) {
+      if (!text.empty()) text += ",";
+      text += i;
+    }
+    return text;
+  };
+  // Expected cells as in the scoring mode: empty asserts nothing, "N/A" no
+  // prediction, "INVALID" an invalid result (InvalidValueException; P6.19).
   for (const auto& tx : transactions) {
     if (tx.expected.empty()) continue;
 
     cpmml::Input input;
     input[item_col] = tx.items;
 
+    if (tx.expected == "INVALID") {
+      try {
+        const cpmml::Result result = model.evaluate(input);
+        std::cerr << "predicted: " << (result.as_string().empty() ? "no prediction" : result.as_string())
+                  << "  expected: an invalid result (InvalidValueException)  items: [" << items_text(tx.items) << "]"
+                  << std::endl;
+        return -1;
+      } catch (const cpmml::InvalidValueException&) {
+      }
+      continue;
+    }
+
     cpmml::Result result = model.evaluate(input);
+
+    if (tx.expected == "N/A") {
+      if (!result.as_string().empty()) {
+        std::cerr << "predicted: " << result.as_string() << "  expected: no prediction  items: ["
+                  << items_text(tx.items) << "]" << std::endl;
+        return -1;
+      }
+      continue;
+    }
 
     bool ok = (result.as_string() == tx.expected);
 
@@ -480,13 +519,8 @@ static int run_transactional(cpmml::Model& model, CSVReader& reader,
     }
 
     if (!ok) {
-      std::string items_str;
-      for (const auto& i : tx.items) {
-        if (!items_str.empty()) items_str += ",";
-        items_str += i;
-      }
       std::cerr << "predicted: " << result.as_string() << "  expected: " << tx.expected
-                << "  items: [" << items_str << "]" << std::endl;
+                << "  items: [" << items_text(tx.items) << "]" << std::endl;
       return -1;
     }
   }

@@ -319,6 +319,13 @@ class CPMML_API Model {
    * cpmml::Result result = model.evaluate(basket);
    * @endcode
    *
+   * Each element of a basket is a value of the item field and is read as
+   * any input is: a missing marker takes the MiningField's
+   * missingValueReplacement or adds no item, an element that is no valid
+   * value of the field takes its invalidValueTreatment (by default the
+   * record is not scored), and items match by value in the field's dataType.
+   * Changed in this release: elements used to be matched as raw text.
+   *
    * For time series models, pass horizon (and optional regressors):
    * @code{.cpp}
    * cpmml::Input args = {{"horizon", 12}};

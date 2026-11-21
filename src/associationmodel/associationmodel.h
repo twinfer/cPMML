@@ -7,6 +7,7 @@
 #define CPMML_ASSOCIATIONMODEL_H
 
 #include <algorithm>
+#include <cmath>
 #include <ranges>
 #include <string>
 #include <unordered_map>
@@ -81,6 +82,11 @@ class AssociationModel : public InternalModel {
   std::unordered_map<std::string, Item>                              items;    // item id → Item
   std::unordered_map<std::string, std::unordered_set<std::string>>  itemsets; // itemset id → set<item id>
   std::vector<AssociationRule>                                       rules;
+  // The Items by value in the item field's type (transactional schema;
+  // build_basket_index, P6.19). A NaN key would be found by no lookup
+  // (NaN != NaN), so the Items whose value is NaN are kept apart.
+  std::unordered_map<double, std::vector<std::string>>              basket_index;
+  std::vector<std::string>                                          basket_nan_items;
 
   // -------------------------------------------------------------------------
   // Constructors
@@ -116,6 +122,7 @@ class AssociationModel : public InternalModel {
         item_field_name = mf.name;
       }
     }
+    build_basket_index();
   }
 
   // -------------------------------------------------------------------------
@@ -137,15 +144,20 @@ class AssociationModel : public InternalModel {
       return InternalModel::score(sample);
     }
 
-    // Transactional: extract collection from the item field, build active items
-    // from the collection values, then score. MiningSchema preparation uses
-    // only the string fields (group field is skipped).
+    // Transactional: the item field's input is a collection, the basket; the
+    // other fields go through MiningSchema::prepare as for any model, the
+    // basket's elements through the item field's MiningField one by one
+    // (basket_items).
+    if (!is_scorable)
+      throw cpmml::EvaluationException("The model is defined as non-scorable (isScorable=false)");
     const cpmml::StringScope strings_scope(cpmml::StringScope::Scoring{}, *strings);
     Sample internal_sample = base_sample;
     std::unordered_map<std::string, std::string> flat;
     std::vector<std::string> basket;
+    bool basket_given = false;
     for (const auto& [k, v] : sample) {
       if (k == item_field_name) {
+        basket_given = true;
         if (std::holds_alternative<std::vector<std::string>>(v)) {
           basket = std::get<std::vector<std::string>>(v);
         } else {
@@ -156,13 +168,19 @@ class AssociationModel : public InternalModel {
         flat[k] = std::get<std::string>(v);
       }
     }
-    mining_schema.prepare(internal_sample, flat);
+    // The item field is absent from `flat`: prepare gives its slot the
+    // field's missing value, which nothing reads (the basket is matched
+    // below). The field prepare returns fails the record, as in
+    // InternalModel::score (P6.14; it was ignored here).
+    const MiningField* invalid = mining_schema.prepare(internal_sample, flat);
 
     if (!transformation_dictionary.empty)
       for (const auto& derivedfield_name : derivedfields_dag)
         transformation_dictionary[derivedfield_name].prepare(internal_sample);
 
-    auto active = build_active_items_from_basket(basket);
+    if (invalid) invalid_input(*invalid, flat);
+
+    auto active = basket_items(basket_given ? &basket : nullptr);
     auto result = score_from_active(active);
     result->raw_score = result->score;
     finish(*result);
@@ -258,17 +276,114 @@ class AssociationModel : public InternalModel {
     return active;
   }
 
-  // Build active items from an explicit basket (transactional schema).
-  // Each string in the basket is matched against Item::value.
-  std::unordered_set<std::string> build_active_items_from_basket(
-      const std::vector<std::string>& basket) const {
-    std::unordered_set<std::string> basket_set(basket.begin(), basket.end());
+  // The items of a basket (transactional schema; P6.19, B71): `basket` is
+  // the item field's input, nullptr when the field is absent.
+  //
+  // AssociationRules.html: an AssociationModel "typically has two variables:
+  // one for grouping records together into transactions (usageType="group")
+  // and another that uniquely identifies each record (usageType="active")";
+  // Item@value is "The value of the item as in the input data". Each element
+  // of the basket is one record's value of that active field, so it is an
+  // input of the model like any other and goes through the item field's
+  // MiningField by the per-field step of every input
+  // (MiningSchema::prepare_field). MiningSchema.html: "All data entering a
+  // model must pass through the MiningSchema", whose MiningFields "define the
+  // usage of each field (active, supplementary, target, ...) as well as
+  // policies for treating missing, invalid or outlier values". So, per
+  // element:
+  //  - a categorical string loses its trailing blanks (P6.6; DataDictionary
+  //    .html "Trailing blanks in categorical input values are not
+  //    significant");
+  //  - a DataDictionary missing marker (by text, or by value in the field's
+  //    type, P6.4) is missing: "If such a value occurs in the input data, a
+  //    PMML consumer must treat it as a missing value"; it takes
+  //    missingValueReplacement ("a missing input value is automatically
+  //    replaced by the given value. That is, the model itself works as if the
+  //    given value was found in the original input"), else the element is no
+  //    item;
+  //  - text that is no value of the field's dataType ("" included for a
+  //    non-string field, P6.8, B37; "1.0" for an integer, D42) and a value
+  //    outside the field's Values or Intervals is invalid and takes
+  //    invalidValueTreatment ("This field specifies how invalid input values
+  //    are handled"): under returnInvalid, by default or explicit, the record
+  //    fails ("the model should return a value indicating an invalid
+  //    result"); asMissing as a missing element; asValue the
+  //    invalidValueReplacement; asIs the value as given ("use the input
+  //    without modification");
+  //  - a valid value takes the outlier treatment.
+  // An absent item field is missing (DataDictionary.html "Input value is
+  // missing, for example, if a database column contains a null value"): the
+  // basket is the replacement alone, else empty. The empty string of a
+  // string field is a value, matched like any other.
+  //
+  // The value each element ends as is matched against the Items by value in
+  // the field's type (compare::same_value's identity through ContainerKey,
+  // basket_index), not by text: "1" and "01" are the item 1 of an integer
+  // field. A NaN element is the Item whose value is NaN (basket_nan_items):
+  // the design settles the identity of NaN on XML Schema Part 2 Second
+  // Edition, 3.2.5 double, "for schema purposes NaN = NaN" (§8.5, D55,
+  // decided 2026-11-20 after P6.7 (a)).
+  //
+  // Out of line, as build_basket_index is: inlined into score and the
+  // constructor, the two moved the code of the other models in the library
+  // enough to fail the §6.4 gate (eval geomean 1.012 and 1.013 over the 36
+  // benchmark models, none of which scores a basket); out of line it passes.
+  [[gnu::noinline]] std::unordered_set<std::string> basket_items(const std::vector<std::string>* basket) const {
     std::unordered_set<std::string> active;
-    for (const auto& [id, item] : items) {
-      if (basket_set.contains(item.value))
-        active.insert(id);
+    if (item_field_name.empty() || !mining_schema.contains(item_field_name)) return active;
+    const MiningField& field = mining_schema.at(item_field_name);
+    const auto add = [&](const Value& value) {
+      if (value.is_missing()) return;
+      const double key = cpmml::ContainerKey::of(value);
+      if (std::isnan(key)) {
+        active.insert(basket_nan_items.begin(), basket_nan_items.end());
+        return;
+      }
+      const auto found = basket_index.find(key);
+      if (found != basket_index.end()) active.insert(found->second.begin(), found->second.end());
+    };
+    Value value;
+    if (basket == nullptr) {
+      MiningSchema::prepare_field(field, value, nullptr);
+      add(value);
+      return active;
+    }
+    for (const std::string& element : *basket) {
+      value = Value();
+      if (MiningSchema::prepare_field(field, value, &element))
+        invalid_input(field, {{item_field_name, element}});
+      add(value);
     }
     return active;
+  }
+
+  // The Items by their value read as a value of the item field (P6.19):
+  // ContainerKey of the value, to the ids of the Items that have it. Item
+  // values "must be unique, or if they are not unique then attributes field
+  // and category must distiguish them" (AssociationRules.html), so a key may
+  // name several Items. The value of a categorical string item field is its
+  // text without trailing blanks, as an input is read (MiningField::
+  // input_text; decided 2026-11-21 after P6.13, (g)). An Item value that is
+  // no value of the field's type (`abc` on an integer item field) is the
+  // value of no input, so it is left out: every input that could equal its
+  // text is malformed and fails its record or takes invalidValueTreatment.
+  // An Item whose value is NaN goes to basket_nan_items (see basket_items).
+  [[gnu::noinline]] void build_basket_index() {
+    if (!is_transactional || item_field_name.empty() || !mining_schema.contains(item_field_name)) return;
+    const MiningField& field = mining_schema.at(item_field_name);
+    for (const auto& [id, item] : items) {
+      Value value;
+      try {
+        value = Value::document(field.input_text(item.value), field.datatype);
+      } catch (const cpmml::ParsingException&) {
+        continue;
+      }
+      const double key = cpmml::ContainerKey::of_constant(value);
+      if (std::isnan(key))
+        basket_nan_items.push_back(id);
+      else
+        basket_index[key].push_back(id);
+    }
   }
 
   // Human-readable string for an itemset (comma-joined item values, sorted).

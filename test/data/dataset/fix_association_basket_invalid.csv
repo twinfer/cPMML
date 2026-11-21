@@ -1,0 +1,11 @@
+transaction,item,recommendation
+1,Coke,Cracker
+2,Pear,INVALID
+3,Cracker,INVALID
+3,Pear,
+4,"",INVALID
+5,?,N/A
+6,?,Water
+6,Cracker,
+7,"Coke ",Cracker
+8,Water,N/A
