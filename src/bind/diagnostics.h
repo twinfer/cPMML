@@ -151,8 +151,12 @@ inline constexpr std::string_view kScopeFlat = "W-SCOPE-FLAT";
 // dataType (`<Value value="abc"/>` on an integer field): no value of the
 // field, so it takes no place in an ordinal field's order (design item
 // P6.12, D51). A warning, not E-VALUE-MALFORMED, because such documents load
-// today (the engine reads these Values only for the order); a DataField's
-// is a load error.
+// today (the engine reads these Values only for the order). A DataField's
+// invalid Value that is no value of its type (P6.15) is no value of the
+// field either: it makes no input invalid (an input of that text is
+// malformed for the type); a DataField's valid one is a load error
+// (E-VALUE-MALFORMED), since the valid Values "completely define" the field's
+// valid values.
 inline constexpr std::string_view kValueNotOfType = "W-VALUE-NOT-OF-TYPE";
 // OutputField without the XSD-required dataType (§3.4: "inferred with
 // warning when absent, as today").

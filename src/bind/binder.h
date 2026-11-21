@@ -1127,6 +1127,23 @@ class Binder {
                     "P6.12, D51)");
         continue;
       }
+      // A DataField's invalid Value that is no value of its type is no value
+      // of the field: it takes nothing out of the valid values, and an input
+      // of that text is malformed for the type, so invalid anyway (P6.15,
+      // core/datafield.h); the document loads, with a warning (JPMML 1.7.7
+      // loads it alike). A valid one stays E-VALUE-MALFORMED (document_value):
+      // "the set of Value elements completely defines the set of valid
+      // values", which a value outside the type cannot be one of.
+      if (allow_property && property && *property == "invalid" && b.type.type &&
+          read_document_text(*b.type.type, *value, parse_ctx_).rule == TextRule::Malformed) {
+        warning(code::kValueNotOfType, ctx, v,
+                "Value@value=" + detail::quoted(*value) + " (property=\"invalid\") of " +
+                    std::string(type_name(*b.type.type)) + " field " + detail::quoted(b.name) +
+                    " is not a value of that type: it is no value of the field and makes no input invalid (an input "
+                    "of that text is malformed for the type; DataDictionary.html: \"The dataType reuses names and "
+                    "semantics of atomic types in XML Schema\"; P6.15)");
+        continue;
+      }
       if (!property || *property == "valid") any_valid = true;
       document_value(ctx, v, b.type.type, *value, "Value@value", &b);
     }

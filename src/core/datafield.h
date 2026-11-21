@@ -22,6 +22,7 @@
 #include "property.h"
 #include "value.h"
 #include "xmlnode.h"
+#include "bind/diagnostics.h"
 
 /**
  * @class DataField
@@ -120,13 +121,40 @@ class DataField {
     // matched as raw text first (§2.8), so it may be anything, and then, when
     // it is a value of the field's type, by that value (P6.4). Interval
     // margins are NUMBER (xs:double), whatever the field's type.
+    //
+    // A valid or invalid Value that is no value of the field's type
+    // (`<Value value="abc"/>` on an integer field) is no value of the field
+    // (P6.15). DataDictionary.html: "The dataType reuses names and semantics
+    // of atomic types in XML Schema", so the field's values are values of
+    // that type. For a valid one it is a load error naming the field, the
+    // Value and the declared type: "If a categorical or ordinal field
+    // contains at least one Value element where the value of property is
+    // valid, then the set of Value elements completely defines the set of
+    // valid values", and a valid value outside the type is a contradiction
+    // the document cannot be scored by (JPMML 1.7.7 refuses it too: a number
+    // at load, a boolean at the first record compared with it). For an
+    // invalid one it is dropped, with the binder's W-VALUE-NOT-OF-TYPE: the
+    // complement set it would take out ("The range of valid values can
+    // either be defined by specifying the set itself or by specifying
+    // complement set") holds no such value, and an input of that text is no
+    // value of the type, so it is malformed (MiningField::parse_input), an
+    // invalid value whatever the Value says (JPMML 1.7.7 loads it alike).
+    const auto not_of_type = [&](const std::string& text) {
+      return std::string(cpmml::bind::code::kValueMalformed) + ": Value in DataField \"" + name +
+             "\": Value@value=\"" + text + "\" of " + to_lower(datatype.to_string()) + " field \"" + name +
+             "\" is not a value of that type (DataDictionary.html: \"The dataType reuses names and semantics of "
+             "atomic types in XML Schema\")";
+    };
     for (const auto& value : values) {
       auto property = Property(value);
       switch (property.value) {
-        case Property::PropertyValue::VALID:
-          allowed_values.push_back(Value::document(value.required_attribute("value"), datatype));
-          valid_values.push_back(value.required_attribute("value"));
+        case Property::PropertyValue::VALID: {
+          const std::string text = value.required_attribute("value");
+          if (!is_value_of_type(text)) throw cpmml::ParsingException(not_of_type(text));
+          allowed_values.push_back(Value::document(text, datatype));
+          valid_values.push_back(text);
           break;
+        }
         case Property::PropertyValue::MISSING: {
           const std::string text = value.required_attribute("value");
           missing_markers.insert(text);
@@ -144,9 +172,15 @@ class DataField {
           }
           break;
         }
-        case Property::PropertyValue::INVALID:
-          forbidden_values.push_back(Value::document(value.required_attribute("value"), datatype));
+        case Property::PropertyValue::INVALID: {
+          const std::string text = value.required_attribute("value");
+          // Not a silent fallback: the binder reports the Value
+          // (W-VALUE-NOT-OF-TYPE), and it is dropped because it names no
+          // value of the field (above), not because reading it failed.
+          if (!is_value_of_type(text)) break;
+          forbidden_values.push_back(Value::document(text, datatype));
           break;
+        }
       }
     }
     using Op = PredicateOpType::PredicateOpTypeValue;
@@ -202,6 +236,31 @@ class DataField {
     if (is_nan(value)) [[unlikely]]
       return nan_valid;
     return constraints(value);
+  }
+
+  // Whether the document text `text` is a value of the field's dataType as
+  // Value::document reads it (the K1 rule, §3.4: an integer field's text may
+  // be an xs:double literal, rule 2), so that Value::document(text, datatype)
+  // does not throw.
+  bool is_value_of_type(std::string_view text) const {
+    switch (datatype.value) {
+      case DataType::DataTypeValue::STRING:
+        return true;
+      case DataType::DataTypeValue::BOOLEAN: {
+        bool parsed = false;
+        return lexical::parse_boolean(text, parsed);
+      }
+      case DataType::DataTypeValue::FLOAT: {
+        float parsed = 0;
+        return cpmml::types::detail::read_float(text, parsed);
+      }
+      case DataType::DataTypeValue::INTEGER:
+      case DataType::DataTypeValue::DOUBLE: {
+        double parsed = 0.0;
+        return lexical::parse_double(text, parsed);
+      }
+    }
+    throw std::logic_error("DataField::is_value_of_type: unknown DataType");
   }
 
   // A double or float NaN (an input reads one since P6.8, B39).

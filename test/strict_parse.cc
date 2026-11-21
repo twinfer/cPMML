@@ -2830,6 +2830,91 @@ static void nan_value_lists() {
   }
 }
 
+// ---- P6.15: a DataField Value that is no value of its dataType -------------
+//
+// DataDictionary.html: "The dataType reuses names and semantics of atomic
+// types in XML Schema". A valid Value outside the type is a load error
+// naming the field, the Value and the declared type ("If a categorical or
+// ordinal field contains at least one Value element where the value of
+// property is valid, then the set of Value elements completely defines the
+// set of valid values"; D56); before P6.15 an integer field's said "is not a
+// valid double". An invalid one is no value of the field and the document
+// loads (the binder warns, W-VALUE-NOT-OF-TYPE): it makes no input invalid,
+// and an input of its text is malformed, invalid anyway (B68). A missing
+// marker of that text is a marker of text, as before (§2.8).
+static void datafield_value_not_of_type() {
+  const auto document = [](const std::string& type, const std::string& optype, const std::string& values,
+                           const std::string& mining = "") {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype=")" +
+           optype + R"(" dataType=")" + type + R"(">)" + values + R"(</DataField>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>
+  <RegressionModel functionName="regression">
+    <MiningSchema><MiningField name="x")" +
+           mining + R"(/><MiningField name="y" usageType="target"/></MiningSchema>
+    <Output><OutputField name="t" dataType="string" feature="transformedValue"><FieldRef field="x"/></OutputField></Output>
+    <RegressionTable intercept="1"/>
+  </RegressionModel>
+</PMML>)";
+  };
+  const auto message = [](const std::string& type, const std::string& text) {
+    return "E-VALUE-MALFORMED: Value in DataField \"x\": Value@value=\"" + text + "\" of " + type +
+           " field \"x\" is not a value of that type (DataDictionary.html: \"The dataType reuses names and semantics "
+           "of atomic types in XML Schema\")";
+  };
+  CHECK(load_error(document("integer", "ordinal", R"(<Value value="3"/><Value value="abc"/><Value value="2"/>)")) ==
+        message("integer", "abc"));
+  CHECK(load_error(document("integer", "categorical", R"(<Value value="abc"/>)")) == message("integer", "abc"));
+  CHECK(load_error(document("double", "categorical", R"(<Value value="1.5"/><Value value="abc"/>)")) ==
+        message("double", "abc"));
+  CHECK(load_error(document("float", "ordinal", R"(<Value value="1.5"/><Value value="1,5"/>)")) ==
+        message("float", "1,5"));
+  CHECK(load_error(document("boolean", "categorical", R"(<Value value="true"/><Value value="TRUE"/>)")) ==
+        message("boolean", "TRUE"));
+  // A Value that is a double literal on an integer field is one (§3.4 rule 2,
+  // D22), as before.
+  CHECK(load_error(document("integer", "categorical", R"(<Value value="4.0"/>)")).empty());
+  // The other readers of document text in a field's type name it too: a
+  // MiningField replacement on an integer field.
+  CHECK(contains(load_error(document("integer", "continuous", "", R"( missingValueReplacement="abc")")),
+                 "\"abc\" is not a valid integer"));
+  const auto out = [](const cpmml::Model& model, const std::string& x) {
+    cpmml::Input in;
+    in["x"] = x;
+    const auto o = model.evaluate(in).str_outputs();
+    const auto it = o.find("t");
+    return it == o.end() ? std::string("none") : it->second;
+  };
+  // Invalid Values abc (no integer) and 4: the document loads; 4 is invalid,
+  // abc is malformed, so invalid; 3 is valid.
+  {
+    const std::string d = document("integer", "categorical",
+                                   R"(<Value value="abc" property="invalid"/><Value value="4" property="invalid"/>)",
+                                   R"( invalidValueTreatment="asMissing")");
+    CHECK(load_error(d).empty());
+    const cpmml::Model model = load(d);
+    CHECK(out(model, "3") == "3" && out(model, "4") == "none" && out(model, "abc") == "none");
+    const cpmml::Model strict =
+        load(document("integer", "categorical", R"(<Value value="abc" property="invalid"/>)"));
+    CHECK(out(strict, "7") == "7");
+    CHECK(throws<cpmml::InvalidValueException>([&] { out(strict, "abc"); }));
+  }
+  // The invalid Value alone takes no value out: every boolean is valid.
+  {
+    const cpmml::Model model = load(document("boolean", "categorical", R"(<Value value="maybe" property="invalid"/>)"));
+    CHECK(out(model, "true") == "true" && out(model, "false") == "false" && out(model, "0") == "false");
+    CHECK(throws<cpmml::InvalidValueException>([&] { out(model, "maybe"); }));
+  }
+  // A missing marker abc on an integer field matches its text (§2.8).
+  {
+    const cpmml::Model model = load(document("integer", "continuous", R"(<Value value="abc" property="missing"/>)"));
+    CHECK(out(model, "abc") == "none" && out(model, "5") == "5");
+  }
+}
+
 int main() {
   bound_predicates();
   boolean_mixed();
@@ -2856,6 +2941,7 @@ int main() {
   ordinal_numeric_order();
   document_empty_cells();
   nan_value_lists();
+  datafield_value_not_of_type();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;

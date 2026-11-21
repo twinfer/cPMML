@@ -1,6 +1,6 @@
 # Binder report-mode baseline (test/bind_report.cc, docs/design/typed-core.md §3.7).
 # Regenerate with: bind_report.exe <source-dir> --update
-# documents: 507
+# documents: 508
 # E-REQUIRED: 1
 # E-SCOPE-UNRESOLVED: 1
 # E-TYPE-PARAM: 5
@@ -16,7 +16,7 @@
 # W-SCOPE-IMPLICIT: 8
 # W-SLOT-WIDENED: 5
 # W-TEXT-WIDENED: 37
-# W-VALUE-NOT-OF-TYPE: 3
+# W-VALUE-NOT-OF-TYPE: 6
 benchmark/data/model/AuditTree.xml:88	W-NAME-SHADOWS-MININGFIELD	1	TreeModel "RPart_Model"	OutputField "as.factor(TARGET_Adjusted)": OutputField name "as.factor(TARGET_Adjusted)" is already a MiningField of this model (FieldScope.html: names "must be unique from any other names in their scope"; accepted, decided 2026-11-18)
 benchmark/data/model/HousingGBTRegressor.xml:55	U-ELEMENT	1	MiningModel	ModelStats: not typed by the binder (statistics and verification data, not used in scoring); 1 occurrence
 benchmark/data/model/HousingGBTRegressor.xml:172	W-CAST-LOSSY	1	MiningModel	DerivedField "float(standard_scaler(longitude))": declares float over an expression of type double: the value is rounded to float (§2.6)
@@ -187,6 +187,9 @@ test/data/model/fix_compare_mining_optype.zip:15	W-ORDER-CATEGORICAL	1	TreeModel
 test/data/model/fix_compare_mining_optype.zip:20	W-ORDER-CATEGORICAL	1	TreeModel	SimplePredicate "p": operator "lessThan" orders categorical field "p" (DataDictionary.html: "Categorical field values can only be tested for equality"; accepted, Q6)
 test/data/model/fix_compare_typed_probes.zip:42	W-ORDER-CATEGORICAL	1	RegressionModel	Apply "lessThan" in OutputField "c_s_lt_b": Apply "lessThan" orders categorical field "s" (DataDictionary.html: "Categorical field values can only be tested for equality"; accepted, Q6)
 test/data/model/fix_compare_typed_probes.zip:43	W-ORDER-CATEGORICAL	1	RegressionModel	Apply "greaterOrEqual" in OutputField "c_s_ge_b": Apply "greaterOrEqual" orders categorical field "s" (DataDictionary.html: "Categorical field values can only be tested for equality"; accepted, Q6)
+test/data/model/fix_datafield_invalid_value_not_of_type.zip:5	W-VALUE-NOT-OF-TYPE	1		Value in DataField "i": Value@value="abc" (property="invalid") of integer field "i" is not a value of that type: it is no value of the field and makes no input invalid (an input of that text is malformed for the type; DataDictionary.html: "The dataType reuses names and semantics of atomic types in XML Schema"; P6.15)
+test/data/model/fix_datafield_invalid_value_not_of_type.zip:6	W-VALUE-NOT-OF-TYPE	1		Value in DataField "b": Value@value="maybe" (property="invalid") of boolean field "b" is not a value of that type: it is no value of the field and makes no input invalid (an input of that text is malformed for the type; DataDictionary.html: "The dataType reuses names and semantics of atomic types in XML Schema"; P6.15)
+test/data/model/fix_datafield_invalid_value_not_of_type.zip:7	W-VALUE-NOT-OF-TYPE	1		Value in DataField "d": Value@value="abc" (property="invalid") of double field "d" is not a value of that type: it is no value of the field and makes no input invalid (an input of that text is malformed for the type; DataDictionary.html: "The dataType reuses names and semantics of atomic types in XML Schema"; P6.15)
 test/data/model/fix_derived_cast_novalue.zip:12	W-CAST-NARROWING	1		DerivedField "ti": declares integer over an expression of type double: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_derived_cast_novalue.zip:13	W-CAST-NARROWING	1		DerivedField "tb": declares boolean over an expression of type double: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_derived_cast_novalue.zip:14	W-CAST-NARROWING	1		DerivedField "tsd": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)

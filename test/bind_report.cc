@@ -580,6 +580,28 @@ void rule_cases() {
            kout(call("lessThan", ref("k") + constant("1", "integer"))),
            {"W-VALUE-NOT-OF-TYPE", "E-ORDINAL-VALUE-UNKNOWN"});
   }
+  // P6.15 (B68, D56): a DataField's invalid Value that is no value of its
+  // type is no value of the field (the document loads, with a warning); a
+  // valid one stays a load error ("the set of Value elements completely
+  // defines the set of valid values"); a missing marker is text (§2.8).
+  expect("datafield-invalid-value-not-of-type",
+         "DataDictionary.html: the complement set holds no value outside the type (P6.15, B68; warning)",
+         pmml(kNum + field("iv", "integer", "categorical", "<Value value=\"abc\" property=\"invalid\"/>"),
+              regression(kMining + mf("iv"))),
+         {"W-VALUE-NOT-OF-TYPE"});
+  expect("datafield-invalid-value-boolean", "XSD boolean lexical space {true, false, 1, 0} (P6.15, B68)",
+         pmml(kNum + field("bv", "boolean", "categorical", "<Value value=\"maybe\" property=\"invalid\"/>"),
+              regression(kMining + mf("bv"))),
+         {"W-VALUE-NOT-OF-TYPE"});
+  expect("datafield-valid-value-not-of-type",
+         "DataDictionary.html: \"the set of Value elements completely defines the set of valid values\" (D56)",
+         pmml(kNum + field("iv", "integer", "ordinal", "<Value value=\"3\"/><Value value=\"abc\"/>"),
+              regression(kMining + mf("iv"))),
+         {"E-VALUE-MALFORMED"});
+  expect("datafield-missing-value-not-of-type", "§2.8: a missing marker is matched as text first",
+         pmml(kNum + field("iv", "integer", "continuous", "<Value value=\"abc\" property=\"missing\"/>"),
+              regression(kMining + mf("iv"))),
+         {});
   expect("set-nan", "§2.7, D26: a NaN key matches nothing",
          pmml(kNum, tree(kTree,
                          "<SimpleSetPredicate field=\"x\" booleanOperator=\"isIn\"><Array type=\"real\">1 "

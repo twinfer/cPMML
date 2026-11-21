@@ -473,8 +473,16 @@ inline Value Value::document(std::string_view text, const DataType& datatype) {
         throw cpmml::ParsingException("\"" + std::string(text) + "\" is not a valid float");
       return Value(cpmml::types::Float{parsed});
     }
-    case DataType::DataTypeValue::INTEGER:
-      return Value::integer_slot(::to_double(text));
+    case DataType::DataTypeValue::INTEGER: {
+      // The K1 rule (§3.4): an integer's document text is an xs:integer, else
+      // an xs:double literal (rule 2, D22: "4.0" is the double 4). Text that
+      // is neither is no value of the declared type, and the message names
+      // that type, integer (P6.15: it said "not a valid double").
+      double parsed = 0.0;
+      if (!lexical::parse_double(text, parsed))
+        throw cpmml::ParsingException("\"" + std::string(text) + "\" is not a valid integer");
+      return Value::integer_slot(parsed);
+    }
     case DataType::DataTypeValue::DOUBLE:
       return Value(::to_double(text));
   }
