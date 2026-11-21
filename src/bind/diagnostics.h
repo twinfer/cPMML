@@ -158,6 +158,14 @@ inline constexpr std::string_view kScopeFlat = "W-SCOPE-FLAT";
 // (E-VALUE-MALFORMED), since the valid Values "completely define" the field's
 // valid values.
 inline constexpr std::string_view kValueNotOfType = "W-VALUE-NOT-OF-TYPE";
+// A BayesInput's DerivedField child that NaiveBayes.html does not allow
+// (design item P6.16, D57): one beside TargetValueStats only ("Element
+// DerivedField can only be used in conjunction with PairCounts"; not read),
+// one whose expression is not a Discretize ("only the Discretize mapping for
+// DerivedField may be invoked here"), or a Discretize of another field than
+// the BayesInput's (both evaluated as written). A warning: such documents load
+// today.
+inline constexpr std::string_view kBayesDerived = "W-BAYES-DERIVED";
 // OutputField without the XSD-required dataType (§3.4: "inferred with
 // warning when absent, as today").
 inline constexpr std::string_view kOutputNoDataType = "W-OUTPUT-NO-DATATYPE";

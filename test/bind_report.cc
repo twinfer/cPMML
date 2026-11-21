@@ -602,6 +602,43 @@ void rule_cases() {
          pmml(kNum + field("iv", "integer", "continuous", "<Value value=\"abc\" property=\"missing\"/>"),
               regression(kMining + mf("iv"))),
          {});
+  // A BayesInput's DerivedField (P6.16, D57). NaiveBayes.html: "BayesInput
+  // may also be used to define how continuous values are encoded as discrete
+  // bins. (Discretization is achieved using DerivedField; only the Discretize
+  // mapping for DerivedField may be invoked here)"; "Element DerivedField can
+  // only be used in conjunction with PairCounts".
+  {
+    const auto nb = [](const std::string& field, const std::string& body) {
+      return pmml(kNum, "<NaiveBayesModel functionName=\"classification\" threshold=\"0.001\">\n<MiningSchema>" +
+                            mf("x") + mf("i") + mf("s") + mf("c", "usageType=\"target\"") +
+                            "</MiningSchema>\n<BayesInputs><BayesInput fieldName=\"" + field + "\">" + body +
+                            "</BayesInput></BayesInputs>\n<BayesOutput fieldName=\"c\"><TargetValueCounts>"
+                            "<TargetValueCount value=\"a\" count=\"1\"/></TargetValueCounts></BayesOutput>\n"
+                            "</NaiveBayesModel>\n");
+    };
+    const auto discretize = [](const std::string& f) {
+      return "<DerivedField optype=\"categorical\" dataType=\"string\"><Discretize field=\"" + f +
+             "\"><DiscretizeBin binValue=\"lo\"><Interval closure=\"openOpen\" rightMargin=\"1\"/>"
+             "</DiscretizeBin></Discretize></DerivedField>";
+    };
+    const std::string pairs =
+        "<PairCounts value=\"lo\"><TargetValueCounts><TargetValueCount value=\"a\" count=\"1\"/>"
+        "</TargetValueCounts></PairCounts>";
+    expect("bayes-derived-discretize", "NaiveBayes.html: a Discretize DerivedField with PairCounts (P6.16)",
+           nb("x", discretize("x") + pairs), {});
+    expect("bayes-derived-not-discretize",
+           "NaiveBayes.html: \"only the Discretize mapping for DerivedField may be invoked here\" (D57)",
+           nb("s", "<DerivedField optype=\"categorical\" dataType=\"string\">" + call("uppercase", ref("s")) +
+                       "</DerivedField>" + pairs),
+           {"W-BAYES-DERIVED"});
+    expect("bayes-derived-other-field", "NaiveBayes.html: the DerivedField encodes the BayesInput's field (D57)",
+           nb("x", discretize("i") + pairs), {"W-BAYES-DERIVED"});
+    expect("bayes-derived-target-value-stats",
+           "NaiveBayes.html: \"Element DerivedField can only be used in conjunction with PairCounts\"",
+           nb("x", discretize("x") + "<TargetValueStats><TargetValueStat value=\"a\"><GaussianDistribution mean=\"0\" "
+                                     "variance=\"1\"/></TargetValueStat></TargetValueStats>"),
+           {"W-BAYES-DERIVED"});
+  }
   expect("set-nan", "§2.7, D26: a NaN key matches nothing",
          pmml(kNum, tree(kTree,
                          "<SimpleSetPredicate field=\"x\" booleanOperator=\"isIn\"><Array type=\"real\">1 "

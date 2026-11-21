@@ -1461,6 +1461,45 @@ class Binder {
     return found;
   }
 
+  // A BayesInput's DerivedField child that is not the one NaiveBayes.html
+  // describes (design item P6.16, W-BAYES-DERIVED): "BayesInput may also be
+  // used to define how continuous values are encoded as discrete bins.
+  // (Discretization is achieved using DerivedField; only the Discretize
+  // mapping for DerivedField may be invoked here)" and "Element DerivedField
+  // can only be used in conjunction with PairCounts". Such documents load
+  // today, so a warning names what the engine does with them.
+  void check_bayes_derived(const Ctx& outer, pugi::xml_node bi, pugi::xml_node df) {
+    Ctx ctx = outer;
+    ctx.set_where(bi);
+    if (!bi.child("PairCounts")) {
+      warning(code::kBayesDerived, ctx, df,
+              "not read: the BayesInput has no PairCounts (NaiveBayes.html: \"Element DerivedField can only be used "
+              "in conjunction with PairCounts\")");
+      return;
+    }
+    pugi::xml_node expr;
+    for (pugi::xml_node c : df.children())
+      if (c.type() == pugi::node_element && detail::is_expression(c.name())) {
+        expr = c;
+        break;
+      }
+    if (!expr) return;  // E-REQUIRED (expression_child)
+    const std::string_view en = expr.name();
+    if (en != "Discretize") {
+      warning(code::kBayesDerived, ctx, df,
+              "a " + std::string(en) +
+                  ", not a Discretize (NaiveBayes.html: \"only the Discretize mapping for DerivedField may be "
+                  "invoked here\"); evaluated as written (D57)");
+      return;
+    }
+    const std::string field(attr(bi, "fieldName").value_or(""));
+    const std::string discretized(attr(expr, "field").value_or(""));
+    if (discretized != field)
+      warning(code::kBayesDerived, ctx, df,
+              "its Discretize is of field \"" + discretized + "\", not of the BayesInput's field \"" + field +
+                  "\"; evaluated as written (D57)");
+  }
+
   // An inline DerivedField (NeuralInput, NeuralOutput, BayesInput): no name in
   // scope, but the same typing.
   void bind_inline_derived(const Ctx& outer, pugi::xml_node df) {
@@ -2975,6 +3014,7 @@ class Binder {
         if (cn == "DerivedField") {
           bind_inline_derived(ctx, c);
           input_type = declared_type(ctx, c, false);
+          if (n == "BayesInput") check_bayes_derived(ctx, node, c);
         } else if (cn == "PairCounts") {
           // PairCounts@value is a value of the input (after its DerivedField).
           if (const auto v = attr(c, "value")) document_value(ctx, c, input_type, *v, "PairCounts@value", b);

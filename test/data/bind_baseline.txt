@@ -1,10 +1,11 @@
 # Binder report-mode baseline (test/bind_report.cc, docs/design/typed-core.md §3.7).
 # Regenerate with: bind_report.exe <source-dir> --update
-# documents: 508
+# documents: 511
 # E-REQUIRED: 1
 # E-SCOPE-UNRESOLVED: 1
 # E-TYPE-PARAM: 5
 # U-ELEMENT: 25
+# W-BAYES-DERIVED: 3
 # W-CAST-LOSSY: 115
 # W-CAST-NARROWING: 69
 # W-FORWARD-REF: 10
@@ -253,6 +254,9 @@ test/data/model/fix_mapmissing_string_slot_numeric.zip:28	W-CAST-NARROWING	1	Reg
 test/data/model/fix_mapmissing_string_slot_numeric.zip:29	W-CAST-NARROWING	1	RegressionModel	OutputField "os4n": declares integer over its expression of type string: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_miningfield_replacement_widening.zip:9	W-SLOT-WIDENED	1	RegressionModel	MiningField "x1": missingValueReplacement="2.5" is not an integer: the slot of integer field "x1" is widened to double (§3.4, N3, D22)
 test/data/model/fix_miningfield_replacement_widening.zip:9	W-SLOT-WIDENED	1	RegressionModel	MiningField "x2": an asExtremeValues bound is not an integer: the slot of integer field "x2" is widened to double (§3.4, N3, D22)
+test/data/model/fix_nb_bayesinput_derived_not_discretize.zip:36	W-BAYES-DERIVED	1	NaiveBayesModel "nb"	DerivedField in BayesInput "c": a MapValues, not a Discretize (NaiveBayes.html: "only the Discretize mapping for DerivedField may be invoked here"); evaluated as written (D57)
+test/data/model/fix_nb_bayesinput_derived_not_discretize.zip:65	W-BAYES-DERIVED	1	NaiveBayesModel "nb"	DerivedField in BayesInput "v": its Discretize is of field "age", not of the BayesInput's field "v"; evaluated as written (D57)
+test/data/model/fix_nb_bayesinput_discretize.zip:101	W-BAYES-DERIVED	1	NaiveBayesModel "nb"	DerivedField in BayesInput "n": not read: the BayesInput has no PairCounts (NaiveBayes.html: "Element DerivedField can only be used in conjunction with PairCounts")
 test/data/model/fix_nested_string_in_number_slot.zip:13	W-CAST-NARROWING	1		DerivedField "u_up": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_nested_string_in_number_slot.zip:21	W-CAST-NARROWING	1		DerivedField "u_trim": declares integer over an expression of type string: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_nested_string_in_number_slot.zip:29	W-CAST-NARROWING	1		DerivedField "u_sub0": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)

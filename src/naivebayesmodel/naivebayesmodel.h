@@ -9,12 +9,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "bind/load_scope.h"
 #include "core/datadictionary.h"
+#include "core/derivedfield.h"
 #include "core/internal_model.h"
 #include "core/transformationdictionary.h"
 #include "core/xmlnode.h"
@@ -35,6 +37,15 @@ class NaiveBayesModel : public InternalModel {
   // One discrete input value's likelihood per class
   struct DiscreteInput {
     size_t field_index;
+    // The BayesInput's DerivedField child, when it has one (design item P6.16):
+    // NaiveBayes.html "BayesInput may also be used to define how continuous
+    // values are encoded as discrete bins. (Discretization is achieved using
+    // DerivedField; only the Discretize mapping for DerivedField may be
+    // invoked here)", so the PairCounts values are values of the DerivedField
+    // (pmml-4-4.xsd: `<xs:element ref="DerivedField" minOccurs="0"
+    // maxOccurs="1"/>` before the PairCounts), read in its dataType, and its
+    // value for the record is the one matched against them.
+    std::optional<DerivedField> derived;
     // input_value (as double via Value encoding) → class → count
     std::unordered_map<double, std::unordered_map<std::string, double>> counts;
     // Σ counts over every input value, per class, aligned to `classes`. It is a
@@ -117,8 +128,13 @@ class NaiveBayesModel : public InternalModel {
       if (bi.exists_child("PairCounts")) {
         DiscreteInput di;
         di.field_index = idx;
+        // NaiveBayes.html: "Element DerivedField can only be used in
+        // conjunction with PairCounts"; beside TargetValueStats alone it is
+        // not read (the binder warns, W-BAYES-DERIVED).
+        if (bi.exists_child("DerivedField")) di.derived.emplace(bi.get_child("DerivedField"), indexer);
+        const DataType& value_type = di.derived ? di.derived->datatype : resolved.datatype;
         for (const auto& pvc : bi.get_childs("PairCounts")) {
-          const Value input_val = Value::document(pvc.required_attribute("value"), resolved.datatype);
+          const Value input_val = Value::document(pvc.required_attribute("value"), value_type);
           for (const auto& tvc : pvc.get_child("TargetValueCounts").get_childs("TargetValueCount"))
             di.counts[input_val.as_double()][tvc.required_attribute("value")] = tvc.required_double_attribute("count");
         }
@@ -158,8 +174,23 @@ class NaiveBayesModel : public InternalModel {
     // not a pseudo-count added to the totals.
     for (const auto& di : discrete_inputs) {
       const Value& xv = sample[di.field_index].value;
-      if (xv.is_missing()) continue;  // missing input: skip the feature entirely
-      const double x = xv.as_double();
+      // NaiveBayes.html: "When scoring, missing values are simply ignored.
+      // That is, the conditional-probability factor associated with a missing
+      // predictor field is omitted." The predictor field is the BayesInput's
+      // fieldName, so a missing one omits the factor even when its
+      // DerivedField would map it (Discretize@mapMissingTo; JPMML 1.7.7
+      // agrees).
+      if (xv.is_missing()) continue;
+      double x;
+      if (di.derived) {
+        // The DerivedField's value is the one the PairCounts list (P6.16); a
+        // missing one (no bin and no defaultValue) is a missing factor too.
+        const Value dv = di.derived->value(sample);
+        if (dv.is_missing()) continue;
+        x = dv.as_double();
+      } else {
+        x = xv.as_double();
+      }
       const auto it = di.counts.find(x);
       for (size_t i = 0; i < classes.size(); i++) {
         double cnt = 0.0;

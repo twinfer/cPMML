@@ -60,7 +60,12 @@ class DerivedField {
     return DerivedField(node, indexer);
   }
 
-  inline void prepare(Sample& sample) const {
+  inline void prepare(Sample& sample) const { sample.change_value(index, value(sample)); }
+
+  // The field's value for the record, its expression cast to the declared
+  // type, without writing it to its slot: an inline DerivedField whose value
+  // is read once, where it is computed (a BayesInput's, design item P6.16).
+  inline Value value(const Sample& sample) const {
     Value v = expression->eval(sample);
     if (!v.is_missing()) {
       // Q2 (decided (b)): "a narrowing cast that fails at run time is an
@@ -76,7 +81,7 @@ class DerivedField {
       if (datatype.value == DataType::DataTypeValue::FLOAT && !std::holds_alternative<cpmml::types::Float>(v.typed()))
         v.set_float(cpmml::types::narrow_to_float(v.as_double()));
     }
-    sample.change_value(index, v);
+    return v;
   }
 
   [[noreturn]] [[gnu::cold]] [[gnu::noinline]] void raise_invalid(const Value& v) const {
