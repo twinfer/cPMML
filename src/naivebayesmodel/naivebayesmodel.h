@@ -30,7 +30,8 @@
  *
  * Scoring: log-space posterior = log(prior) + Σ log(likelihood)
  * Supports discrete inputs (count tables) and continuous inputs
- * (GaussianDistribution). Zero counts are replaced with `threshold`.
+ * (GaussianDistribution, PoissonDistribution). Zero counts, and continuous
+ * probabilities below it, are replaced with `threshold`.
  */
 class NaiveBayesModel : public InternalModel {
  public:
@@ -54,11 +55,24 @@ class NaiveBayesModel : public InternalModel {
     std::vector<double> class_totals;
   };
 
-  // One continuous input (Gaussian per class)
-  struct GaussianInput {
+  // One continuous input: a TargetValueStats, one distribution per class.
+  // NaiveBayes.html, TargetValueStats: "As defined in
+  // CONTINUOUS-DISTRIBUTION-TYPES, different distribution types can be used to
+  // represent such measures. For Bayes models, these are restricted to
+  // Gaussian and Poisson distributions" (design item P6.23); each
+  // TargetValueStat has its own (pmml-4-4.xsd: `<xs:group
+  // ref="CONTINUOUS-DISTRIBUTION-TYPES" minOccurs="1"/>` in TargetValueStat).
+  struct ContinuousInput {
+    enum class Kind { None, Gaussian, Poisson };
+    struct Stat {
+      // None: the class has no TargetValueStat, its factor is omitted (as
+      // before P6.23; JPMML 1.7.7 agrees).
+      Kind kind = Kind::None;
+      double mean = 0.0;
+      double variance = 0.0;  // Gaussian only
+    };
     size_t field_index;
-    // class → (mean, variance)
-    std::unordered_map<std::string, std::pair<double, double>> params;
+    std::vector<Stat> stats;  // aligned to `classes`
   };
 
   // --- Members ---
@@ -67,7 +81,7 @@ class NaiveBayesModel : public InternalModel {
   std::vector<std::string> classes;
   std::unordered_map<std::string, double> log_priors;  // log(count/total)
   std::vector<DiscreteInput> discrete_inputs;
-  std::vector<GaussianInput> gaussian_inputs;
+  std::vector<ContinuousInput> continuous_inputs;
 
   // --- Constructors ---
 
@@ -160,19 +174,92 @@ class NaiveBayesModel : public InternalModel {
       }
 
       // Continuous: TargetValueStats → TargetValueStat → GaussianDistribution
+      // or PoissonDistribution
       if (bi.exists_child("TargetValueStats")) {
-        GaussianInput gi;
-        gi.field_index = idx;
+        ContinuousInput ci;
+        ci.field_index = idx;
+        ci.stats.assign(classes.size(), {});
         for (const auto& tvs : bi.get_child("TargetValueStats").get_childs("TargetValueStat")) {
           const std::string cls = tvs.required_attribute("value");
-          if (tvs.exists_child("GaussianDistribution")) {
-            const XmlNode gd = tvs.get_child("GaussianDistribution");
-            gi.params[cls] = {gd.required_double_attribute("mean"), gd.required_double_attribute("variance")};
-          }
+          const ContinuousInput::Stat stat = parse_stat(tvs, field, cls);
+          // A TargetValueStat of no class of the BayesOutput is not read (as
+          // before P6.23); a repeated class keeps the last one.
+          const auto c = std::find(classes.begin(), classes.end(), cls);
+          if (c != classes.end()) ci.stats[c - classes.begin()] = stat;
         }
-        gaussian_inputs.push_back(std::move(gi));
+        continuous_inputs.push_back(std::move(ci));
       }
     }
+  }
+
+  // The distribution of one TargetValueStat. Anything but a Gaussian or a
+  // Poisson (UniformDistribution, AnyDistribution, none) is a load error: the
+  // spec restricts Bayes models to those two, and before P6.23 every other
+  // kind (Poisson included) was silently left out of the posterior.
+  static ContinuousInput::Stat parse_stat(const XmlNode& tvs, const std::string& field, const std::string& cls) {
+    const std::string where = "NaiveBayesModel: BayesInput \"" + field + "\" TargetValueStat \"" + cls + "\"";
+    // pmml-4-4.xsd: TargetValueStat is Extension* followed by exactly one
+    // CONTINUOUS-DISTRIBUTION-TYPES element, so any element after the
+    // distribution (a second distribution, an Extension) is a load error,
+    // never ignored.
+    std::optional<XmlNode> dist;
+    for (const auto child : tvs.xml().children()) {
+      if (child.type() != pugi::node_element) continue;
+      const std::string name = child.name();
+      if (!dist) {
+        if (name != "Extension") dist.emplace(child);
+        continue;
+      }
+      throw cpmml::ParsingException(where + " has " + name + " after its " + dist->name() +
+                                    "; a TargetValueStat holds exactly one distribution");
+    }
+    if (!dist)
+      throw cpmml::ParsingException(where + " has no distribution (GaussianDistribution or PoissonDistribution)");
+    ContinuousInput::Stat stat;
+    const std::string kind = dist->name();
+    if (kind == "GaussianDistribution") {
+      stat.kind = ContinuousInput::Kind::Gaussian;
+      stat.mean = dist->required_double_attribute("mean");
+      stat.variance = dist->required_double_attribute("variance");
+    } else if (kind == "PoissonDistribution") {
+      stat.kind = ContinuousInput::Kind::Poisson;
+      stat.mean = dist->required_double_attribute("mean");
+      // NaiveBayes.html: "a Poisson distribution with mean μ"; a Poisson
+      // distribution's mean is a positive real number, and its pmf μ^x
+      // exp(-μ) / x! has no other meaning (JPMML 1.7.7 refuses μ <= 0 too, per
+      // record: NotStrictlyPositiveException).
+      if (!(stat.mean > 0.0) || !std::isfinite(stat.mean))
+        throw cpmml::ParsingException(where + ": PoissonDistribution mean \"" + dist->required_attribute("mean") +
+                                      "\" is not a finite positive number");
+    } else {
+      throw cpmml::ParsingException(where + ": " + kind +
+                                    " is not allowed; NaiveBayes.html restricts TargetValueStat to "
+                                    "GaussianDistribution and PoissonDistribution");
+    }
+    return stat;
+  }
+
+  // NaiveBayes.html: "a poisson distribution with mean μ implies: P(Ij* | Ti)
+  // = μij^Ij* exp(-μij) / Ij*!". A Poisson variable takes the whole numbers 0,
+  // 1, 2, ... only, so the probability of any other value (negative, with a
+  // fraction, INF, NaN) is 0, and the threshold is used (D63; JPMML 1.7.7
+  // fails the record on a fraction or INF, TypeCheckException).
+  static double poisson_probability(double x, double mean) {
+    if (!(x >= 0.0) || !std::isfinite(x) || x != std::floor(x)) return 0.0;
+    // log x! through tgamma up to 170 (170! is the largest factorial a double
+    // holds; not std::lgamma, whose POSIX version writes the global signgam, a
+    // data race when records are scored in parallel), above it Stirling's
+    // series, x log x - x + log(2πx)/2 + 1/(12x) - 1/(360x^3) + 1/(1260x^5),
+    // whose next term, 1/(1680x^7), is below 1e-18 there; x log μ - x log x
+    // is then x log(μ/x), so that no term overflows for any finite x.
+    if (x <= 170.0) return std::exp(x * std::log(mean) - mean - std::log(std::tgamma(x + 1.0)));
+    const double x2 = x * x;
+    const double tail =
+        0.5 * std::log(2.0 * M_PI * x) + 1.0 / (12.0 * x) - 1.0 / (360.0 * x * x2) + 1.0 / (1260.0 * x2 * x2 * x);
+    // log(μ/x) as log1p((μ - x)/x) and (x - μ) kept apart from it: the
+    // rounding of μ/x, or of a partial sum the size of x, would otherwise grow
+    // with x (a relative error near 1e-10 in the posterior at x = 1e6).
+    return std::exp(x * std::log1p((mean - x) / x) + (x - mean) - tail);
   }
 
   std::vector<double> compute_log_posteriors(const Sample& sample) const {
@@ -215,18 +302,29 @@ class NaiveBayesModel : public InternalModel {
       }
     }
 
-    // Gaussian likelihoods
-    for (const auto& gi : gaussian_inputs) {
-      if (sample[gi.field_index].value.is_missing()) continue;
-      const double x = sample[gi.field_index].value.as_double();
+    // Continuous likelihoods. NaiveBayes.html: "the same threshold parameter
+    // is used as the probability of the continuous variable when the
+    // calculated probability of the distribution falls below that value."
+    for (const auto& ci : continuous_inputs) {
+      if (sample[ci.field_index].value.is_missing()) continue;
+      const double x = sample[ci.field_index].value.as_double();
       for (size_t i = 0; i < classes.size(); i++) {
-        const auto it = gi.params.find(classes[i]);
-        if (it == gi.params.end()) continue;
-        const double mean = it->second.first;
-        const double var = it->second.second > 0 ? it->second.second : threshold;
-        // Gaussian pdf, clipped at threshold to avoid log(0)
-        const double pdf = (1.0 / std::sqrt(2.0 * M_PI * var)) * std::exp(-(x - mean) * (x - mean) / (2.0 * var));
-        log_posts[i] += std::log(std::max(pdf, threshold));
+        const ContinuousInput::Stat& st = ci.stats[i];
+        double p = 0.0;
+        switch (st.kind) {
+          case ContinuousInput::Kind::None:
+            continue;
+          case ContinuousInput::Kind::Gaussian: {
+            const double mean = st.mean;
+            const double var = st.variance > 0 ? st.variance : threshold;
+            p = (1.0 / std::sqrt(2.0 * M_PI * var)) * std::exp(-(x - mean) * (x - mean) / (2.0 * var));
+            break;
+          }
+          case ContinuousInput::Kind::Poisson:
+            p = poisson_probability(x, st.mean);
+            break;
+        }
+        log_posts[i] += std::log(std::max(p, threshold));
       }
     }
 

@@ -3115,6 +3115,96 @@ static void document_category_blanks() {
   CHECK(model.evaluate(in).num_outputs().at("o_eq") == 1);
 }
 
+// P6.23: a NaiveBayesModel TargetValueStat's distribution. NaiveBayes.html,
+// TargetValueStats: "For Bayes models, these are restricted to Gaussian and
+// Poisson distributions"; any other (UniformDistribution, AnyDistribution) or
+// none (pmml-4-4.xsd: CONTINUOUS-DISTRIBUTION-TYPES minOccurs="1") is a load
+// error naming it, never an input left out of the posterior, and so is a
+// Poisson mean that is not a positive number ("a Poisson distribution with
+// mean μ").
+static std::string bayes_stats(const std::string& stat_a,
+                               const std::string& stat_b = R"(<PoissonDistribution mean="6"/>)") {
+  return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="k" optype="continuous" dataType="integer"/>
+    <DataField name="y" optype="categorical" dataType="string"><Value value="A"/><Value value="B"/></DataField>
+  </DataDictionary>
+  <NaiveBayesModel functionName="classification" threshold="0.001">
+    <MiningSchema><MiningField name="k"/><MiningField name="y" usageType="target"/></MiningSchema>
+    <BayesInputs><BayesInput fieldName="k"><TargetValueStats>
+      <TargetValueStat value="A">)" +
+         stat_a + R"(</TargetValueStat>
+      <TargetValueStat value="B">)" +
+         stat_b + R"(</TargetValueStat>
+    </TargetValueStats></BayesInput></BayesInputs>
+    <BayesOutput fieldName="y"><TargetValueCounts><TargetValueCount value="A" count="10"/><TargetValueCount value="B" count="30"/></TargetValueCounts></BayesOutput>
+  </NaiveBayesModel>
+</PMML>)";
+}
+
+static void naivebayes_distributions() {
+  CHECK(load_error(bayes_stats(R"(<PoissonDistribution mean="2"/>)")).empty());
+  CHECK(load_error(bayes_stats(R"(<GaussianDistribution mean="2" variance="4"/>)")).empty());
+  CHECK(load_error(bayes_stats(R"(<Extension name="e" value="x"/><PoissonDistribution mean="2"/>)")).empty());
+  const std::string uniform = load_error(bayes_stats(R"(<UniformDistribution lower="0" upper="4"/>)"));
+  CHECK(contains(uniform, "TargetValueStat \"A\"") && contains(uniform, "UniformDistribution is not allowed"));
+  CHECK(contains(load_error(bayes_stats(R"(<AnyDistribution mean="2" variance="4"/>)")),
+                 "AnyDistribution is not allowed"));
+  CHECK(contains(load_error(bayes_stats("")), "has no distribution"));
+  CHECK(contains(load_error(bayes_stats(R"(<Extension name="e" value="x"/>)")), "has no distribution"));
+  // pmml-4-4.xsd: Extension* then exactly one CONTINUOUS-DISTRIBUTION-TYPES
+  // element, so nothing may follow the distribution: neither an unsupported
+  // kind (JPMML 1.7.7: MisplacedElementException), nor a second distribution
+  // (JPMML 1.7.7 scores with the last one), nor an Extension.
+  const std::string after = load_error(
+      bayes_stats(R"(<GaussianDistribution mean="2" variance="4"/><UniformDistribution lower="0" upper="4"/>)"));
+  CHECK(contains(after, "TargetValueStat \"A\"") &&
+        contains(after, "UniformDistribution after its GaussianDistribution"));
+  CHECK(contains(load_error(bayes_stats(R"(<PoissonDistribution mean="2"/><PoissonDistribution mean="9"/>)")),
+                 "PoissonDistribution after its PoissonDistribution"));
+  CHECK(contains(load_error(bayes_stats(R"(<PoissonDistribution mean="2"/><Extension name="e" value="x"/>)")),
+                 "Extension after its PoissonDistribution"));
+  for (const char* mean : {"0", "-2", "INF", "NaN"})
+    CHECK(contains(load_error(bayes_stats(std::string(R"(<PoissonDistribution mean=")") + mean + R"("/>)")),
+                   "is not a finite positive number"));
+  // Scored: k = 1 under Poisson(2) and Poisson(6), priors 10 and 30 (JPMML
+  // 1.7.7: 0.8584864497582141; base: the prior 0.25, the input left out).
+  const std::string path = write_document(bayes_stats(R"(<PoissonDistribution mean="2"/>)"));
+  cpmml::Model model(path, false);
+  std::remove(path.c_str());
+  cpmml::Input in;
+  in["k"] = std::string("1");
+  const auto probs = model.evaluate(in).distribution();
+  CHECK(std::fabs(probs.at("A") - 0.8584864497582141) < 1e-12);
+  // Counts above 170 (Stirling's series) against a Gaussian of the other
+  // class, so that log x! does not cancel out, to a tolerance pmml_tester's
+  // relative 1e-3 does not reach (JPMML 1.7.7, fix_nb_poisson rows n = 310,
+  // 330).
+  const std::string big = write_document(
+      bayes_stats(R"(<GaussianDistribution mean="300" variance="900"/>)", R"(<PoissonDistribution mean="310"/>)"));
+  cpmml::Model big_model(big, false);
+  std::remove(big.c_str());
+  for (const auto& [k, p_a] : {std::pair<const char*, double>{"310", 0.1561957826929602}, {"330", 0.1872022060759391}}) {
+    in["k"] = std::string(k);
+    CHECK(std::fabs(big_model.evaluate(in).distribution().at("A") - p_a) < 1e-12);
+  }
+  // Counts near 1e6 (Poisson(1e6) and Poisson(1.001e6), a threshold the
+  // densities stay above): Stirling's series without rounding that grows with
+  // x, to a relative 1e-12 (JPMML 1.7.7; a 60-digit reference agrees to 4e-14;
+  // x (log(μ/x) + 1) - μ - tail missed it by 1.1e-10).
+  std::string huge = bayes_stats(R"(<PoissonDistribution mean="1e6"/>)", R"(<PoissonDistribution mean="1.001e6"/>)");
+  huge.replace(huge.find(R"(threshold="0.001")"), 17, R"(threshold="1e-300")");
+  const std::string huge_path = write_document(huge);
+  cpmml::Model huge_model(huge_path, false);
+  std::remove(huge_path.c_str());
+  for (const auto& [k, p_a] :
+       {std::pair<const char*, double>{"999000", 0.5988209881223777}, {"1002000", 0.06927072686173513}}) {
+    in["k"] = std::string(k);
+    CHECK(std::fabs(huge_model.evaluate(in).distribution().at("A") - p_a) < 1e-12 * p_a);
+  }
+}
+
 int main() {
   bound_predicates();
   boolean_mixed();
@@ -3144,6 +3234,7 @@ int main() {
   nan_value_lists();
   datafield_value_not_of_type();
   text_content();
+  naivebayes_distributions();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;
