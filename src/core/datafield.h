@@ -245,8 +245,23 @@ class DataField {
     }
     if (forbidden_values.size() > 0) tmp_contraints.push_back(Predicate(index, Op::IS_NOT_IN, forbidden_values, false));
 
-    for (const auto& interval : intervals)
-      tmp_contraints.push_back(IntervalBuilder::build(interval, index, DataType::DataTypeValue::DOUBLE));
+    // The Intervals together are one constraint, their union (P6.25, B67):
+    // DataDictionary.html, "A continuous field may have an unlimited number
+    // of intervals defining the range of valid values. If intervals are
+    // present, any data that is outside the intervals will be considered
+    // invalid", so a value inside any one of them is in the valid range.
+    // That constraint is joined with the Values' ones above as before (a
+    // value must also be in the valid Values, if any, and not an invalid
+    // Value). One Interval is its own constraint, as it always was.
+    if (intervals.size() == 1) {
+      tmp_contraints.push_back(IntervalBuilder::build(intervals.front(), index, DataType::DataTypeValue::DOUBLE));
+    } else if (intervals.size() > 1) {
+      std::vector<Predicate> any_interval;
+      any_interval.reserve(intervals.size());
+      for (const auto& interval : intervals)
+        any_interval.push_back(IntervalBuilder::build(interval, index, DataType::DataTypeValue::DOUBLE));
+      tmp_contraints.push_back(Predicate(any_interval, Op::OR));
+    }
 
     // An invalid Value NaN alone leaves no member set; the constraints are
     // then not empty, so that is_valid_value asks `nan_valid`,
