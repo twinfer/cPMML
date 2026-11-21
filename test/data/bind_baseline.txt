@@ -1,6 +1,6 @@
 # Binder report-mode baseline (test/bind_report.cc, docs/design/typed-core.md §3.7).
 # Regenerate with: bind_report.exe <source-dir> --update
-# documents: 503
+# documents: 507
 # E-REQUIRED: 1
 # E-SCOPE-UNRESOLVED: 1
 # E-TYPE-PARAM: 5
@@ -14,7 +14,7 @@
 # W-OUTPUT-NO-DATATYPE: 4
 # W-SCOPE-FLAT: 1
 # W-SCOPE-IMPLICIT: 8
-# W-SLOT-WIDENED: 4
+# W-SLOT-WIDENED: 5
 # W-TEXT-WIDENED: 37
 # W-VALUE-NOT-OF-TYPE: 3
 benchmark/data/model/AuditTree.xml:88	W-NAME-SHADOWS-MININGFIELD	1	TreeModel "RPart_Model"	OutputField "as.factor(TARGET_Adjusted)": OutputField name "as.factor(TARGET_Adjusted)" is already a MiningField of this model (FieldScope.html: names "must be unique from any other names in their scope"; accepted, decided 2026-11-18)
@@ -291,6 +291,7 @@ test/data/model/fix_probability_vote_integer.zip:21	W-TEXT-WIDENED	1	MiningModel
 test/data/model/fix_probability_vote_integer.zip:23	W-TEXT-WIDENED	1	MiningModel	OutputField "p4_0": value="4.0" of integer field "y" is an xs:double literal, read as double (§3.4 rule 2, D22)
 test/data/model/fix_probability_vote_integer.zip:42	W-TEXT-WIDENED	1	MiningModel > Segment "s2" > TreeModel	Node: score="4.0" of integer field "y" is an xs:double literal, read as double (§3.4 rule 2, D22)
 test/data/model/fix_probability_vote_integer.zip:51	W-TEXT-WIDENED	1	MiningModel > Segment "s3" > TreeModel	Node: score="1.0" of integer field "y" is an xs:double literal, read as double (§3.4 rule 2, D22)
+test/data/model/fix_replacement_outside_values_integer.zip:18	W-SLOT-WIDENED	1	RegressionModel "fix_replacement_outside_values_integer"	MiningField "h": missingValueReplacement="2.5" is not an integer: the slot of integer field "h" is widened to double (§3.4, N3, D22)
 test/data/model/fix_string_arith_argument.zip:10	E-TYPE-PARAM	1		Apply "+" in DerivedField "d": argument 1 of + is string, where a number is expected (§2.5)
 test/data/model/fix_string_derived_set.zip:18	W-CAST-NARROWING	1		DerivedField "td": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_string_discretize.zip:10	E-TYPE-PARAM	1		Discretize "s" in DerivedField "d": field "s" is string; Discretize maps numerical input (Transformations.html: "Discretization of numerical input fields")

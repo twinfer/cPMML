@@ -297,12 +297,12 @@ class InternalModel {
   inline bool validate(const std::unordered_map<std::string, std::string>& sample) const {
     const cpmml::StringScope strings_scope(cpmml::StringScope::Scoring{}, *strings);
     Sample internal_sample = base_sample;
-    mining_schema.prepare(internal_sample, sample);
+    const MiningField* invalid = mining_schema.prepare(internal_sample, sample);
     if (!transformation_dictionary.empty)
       for (const auto& derivedfield_name : derivedfields_dag)
         transformation_dictionary[derivedfield_name].prepare(internal_sample);
 
-    return mining_schema.validate(internal_sample);
+    return invalid == nullptr;
   }
 
   // ---- this model as a Segment ---------------------------------------------
@@ -473,12 +473,12 @@ class InternalModel {
       throw cpmml::EvaluationException("The model is defined as non-scorable (isScorable=false)");
     const cpmml::StringScope strings_scope(cpmml::StringScope::Scoring{}, *strings);
     Sample internal_sample = base_sample;
-    mining_schema.prepare(internal_sample, sample);
+    const MiningField* invalid = mining_schema.prepare(internal_sample, sample);
     if (!transformation_dictionary.empty)
       for (const auto& derivedfield_name : derivedfields_dag)
         transformation_dictionary[derivedfield_name].prepare(internal_sample);
 
-    if (!mining_schema.validate(internal_sample)) invalid_input(mining_schema, internal_sample, sample);
+    if (invalid) invalid_input(*invalid, sample);
 
     // Load actual target value if provided in the raw input (needed for
     // feature="residual" output computation).  MiningSchema::prepare skips the
@@ -548,28 +548,25 @@ class InternalModel {
   inline std::string predict(const std::unordered_map<std::string, std::string>& sample) const {
     const cpmml::StringScope strings_scope(cpmml::StringScope::Scoring{}, *strings);
     Sample internal_sample = base_sample;
-    mining_schema.prepare(internal_sample, sample);
+    const MiningField* invalid = mining_schema.prepare(internal_sample, sample);
     if (!transformation_dictionary.empty)
       for (const auto& derivedfield_name : derivedfields_dag)
         transformation_dictionary[derivedfield_name].prepare(internal_sample);
 
-    if (!mining_schema.validate(internal_sample)) invalid_input(mining_schema, internal_sample, sample);
+    if (invalid) invalid_input(*invalid, sample);
 
     return finish(predict_raw(internal_sample));
   };
 
   // B45: the error names the field and its input (it used to print the whole
   // record as "Sample: {...}didn't pass input validation"), as
-  // MiningField::handle_invalid does for returnInvalid. Out of line and cold:
-  // the field is looked for only after validate() has failed, so a valid
-  // record costs what it did before.
+  // MiningField::handle_invalid does for returnInvalid. `field` is the one
+  // MiningSchema::prepare found invalid under the default returnInvalid
+  // (P6.14). Out of line and cold, so a valid record costs nothing here.
   [[noreturn]] [[gnu::cold]] [[gnu::noinline]] static void invalid_input(
-      const MiningSchema& mining_schema, const Sample& internal_sample,
-      const std::unordered_map<std::string, std::string>& sample) {
-    const MiningField* field = mining_schema.first_invalid(internal_sample);
-    if (!field) throw std::logic_error("invalid_input: no MiningField fails validation");
-    const auto it = sample.find(field->name);
-    throw cpmml::InvalidValueException("Invalid value for field: " + field->name +
+      const MiningField& field, const std::unordered_map<std::string, std::string>& sample) {
+    const auto it = sample.find(field.name);
+    throw cpmml::InvalidValueException("Invalid value for field: " + field.name +
                                        (it == sample.end() ? std::string() : " (input \"" + it->second + "\")"));
   }
 

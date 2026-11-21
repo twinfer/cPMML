@@ -1,0 +1,16 @@
+m,v,r,e,w,o,pv,rm,rv,rr,re,rw,ro,olt_,oeq_
+a,a,a,a,a,lo,1.0,a,a,a,a,a,lo,true,false
+q,a,a,a,a,lo,2.0,MIS,a,a,a,a,lo,true,false
+,a,a,a,a,lo,2.0,MIS,a,a,a,a,lo,true,false
+a,q,a,a,a,lo,11.0,a,INV,a,a,a,lo,true,false
+a,x,a,a,a,lo,11.0,a,INV,a,a,a,lo,true,false
+a,a,,a,a,lo,101.0,a,a,RMIS,a,a,lo,true,false
+a,a,NA,a,a,lo,101.0,a,a,RMIS,a,a,lo,true,false
+a,a,q,a,a,lo,INVALID,,,,,,,,
+a,a,a,,a,lo,1001.0,a,a,a,EMIS,a,lo,true,false
+a,a,a,q,a,lo,INVALID,,,,,,,,
+a,a,a,a,q,lo,10001.0,a,a,a,a,x,lo,true,false
+a,a,a,a,,lo,20001.0,a,a,a,a,NA,lo,true,false
+a,a,a,a,NA,mid,20001.0,a,a,a,a,NA,mid,true,false
+a,a,a,a,a,,1.0,a,a,a,a,a,zzz,N/A,true
+a,a,a,a,a,zzz,INVALID,,,,,,,,

@@ -343,6 +343,10 @@ class CPMML_API Model {
    *
    * Inputs are read as evaluate() reads them: "" is no longer a missing
    * value but the empty string, or an invalid value of a non-string field.
+   * The inputs are judged, not the values their MiningField treatments give
+   * them: a missingValueReplacement, invalidValueReplacement or outlier bound
+   * outside the field's Values or Intervals is the value used, and does not
+   * make the record invalid.
    *
    * @param arguments Input fields to validate.
    * @return true if valid, false otherwise.

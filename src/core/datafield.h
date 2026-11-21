@@ -151,7 +151,7 @@ class DataField {
     }
     using Op = PredicateOpType::PredicateOpTypeValue;
     auto intervals = node.get_childs("Interval");
-    // NaN is decided by `nan_valid` (validate, is_valid_value), never by the
+    // NaN is decided by `nan_valid` (is_valid_value), never by the
     // member sets: a NaN member breaks the ordering of their std::set<double>
     // (NaN < x and x < NaN are both false, so NaN is "equivalent" to every
     // key), which made any input a member of a valid list that names NaN and
@@ -184,7 +184,7 @@ class DataField {
       tmp_contraints.push_back(IntervalBuilder::build(interval, index, DataType::DataTypeValue::DOUBLE));
 
     // An invalid Value NaN alone leaves no member set; the constraints are
-    // then not empty, so that validate and is_valid_value ask `nan_valid`,
+    // then not empty, so that is_valid_value asks `nan_valid`,
     // and every other value passes them (Op::TRUE).
     if (!nan_valid && tmp_contraints.empty()) tmp_contraints.push_back(Predicate(PredicateOpType(Op::TRUE)));
     if (tmp_contraints.size() > 0) constraints = Predicate(tmp_contraints, Op::AND);
@@ -192,19 +192,11 @@ class DataField {
     n_values = n_allowed > 0 ? n_allowed : 1;
   };
 
-  // A missing value is not an invalid one: PMML keeps the two apart, and what
-  // happens to a missing input is for missingValueTreatment and the model to
-  // decide. Without this, a field declaring its valid <Value>s or an <Interval>
-  // rejected the whole record, because the isIn/interval constraint answers
-  // UNKNOWN for a missing operand and UNKNOWN does not pass.
-  inline bool validate(const Sample& sample) const {
-    if (constraints.is_empty || sample[index].value.is_missing()) return true;
-    if (is_nan(sample[index].value)) [[unlikely]]
-      return nan_valid;
-    return constraints(sample);
-  }
-
-  // Whether `value`, a value of the field (not missing), is valid.
+  // Whether `value`, a value of the field (not missing), is valid. A missing
+  // value is not an invalid one: PMML keeps the two apart, and
+  // MiningSchema::prepare never asks for one (the isIn/interval constraint
+  // would answer UNKNOWN for it). The record's validity is judged on its
+  // inputs there, once, and not on its slots afterwards (P6.14).
   inline bool is_valid_value(const Value& value) const {
     if (constraints.is_empty) return true;
     if (is_nan(value)) [[unlikely]]

@@ -130,8 +130,9 @@ inline const char* type_name(const TypeId t) {
 // P6.9, P6.12); one computed per record (another field's value, an
 // expression's, a DerivedField's) makes the comparison indeterminate
 // (P6.3), an input kept outside a DataField's Values by
-// invalidValueTreatment="asIs" included (P6.13, D52); any other input
-// outside them is invalid and MiningSchema::validate fails the record first.
+// invalidValueTreatment="asIs" and a MiningField replacement outside them
+// included (P6.13, P6.14, D52); any other input outside them is invalid and
+// MiningSchema::prepare fails the record first.
 class OrdinalOrder {
  public:
   // An ordinal string field's Values (texts).

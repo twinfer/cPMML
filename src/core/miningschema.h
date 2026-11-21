@@ -24,8 +24,8 @@
  * Notice that the link with the values defined in DataDictionary is performed
  * by deriving MiningFields from DataFields.
  *
- * Through the method validate, the presence of all fields needed by the model
- * is checked.
+ * Through the method prepare, each input is read into its slot and given its
+ * MiningField's treatments; it names the field whose input fails the record.
  */
 class MiningSchema {
  public:
@@ -83,10 +83,41 @@ class MiningSchema {
 
   inline const MiningField& at(const std::string& feature_name) const { return raw_miningfields.at(feature_name); }
 
-  void prepare(Sample& sample, const std::unordered_map<std::string, std::string>& input) const {
+  // Reads the record's inputs into their slots and applies each
+  // MiningField's treatments (MiningSchema.html), in this order: a missing
+  // input (absent, or a DataDictionary missing marker by text or by value)
+  // takes missingValueReplacement or stays missing; text that is no value of
+  // the dataType, and a value outside the field's Values or Intervals, takes
+  // invalidValueTreatment; only a valid value takes the outlier treatment
+  // (MiningSchema.html: "Outliers are valid numeric values which are either
+  // greater than the specified highValue or less than the specified
+  // lowValue"; P6.14, B66).
+  //
+  // Validity is a property of the input, judged once, before any treatment:
+  // the value a treatment writes (missingValueReplacement,
+  // invalidValueReplacement, an asExtremeValues bound) is the field's value
+  // and is not judged again, also when it is outside the field's Values or
+  // Intervals (P6.14, B65). MiningSchema.html: missingValueReplacement "If
+  // this attribute is specified then a missing input value is automatically
+  // replaced by the given value"; "If an input value is missing, then a PMML
+  // consumer must replace it with the specified value"; asValue "specifies
+  // that an invalid input value should be replaced with the value specified
+  // by attribute invalidValueReplacement"; asExtremeValues "outlier values
+  // are changed to a specific high or low value defined in MiningField"; and
+  // invalidValueTreatment, the treatment of an invalid value, "specifies how
+  // invalid input values are handled". JPMML 1.7.7 keeps every replacement.
+  //
+  // Returns the first MiningField whose input is invalid under the default
+  // invalidValueTreatment (no attribute: returnInvalid), or nullptr: the
+  // caller fails the record with it once the TransformationDictionary is
+  // evaluated (InternalModel::invalid_input, B45), as MiningSchema::validate
+  // did before P6.14. An explicit invalidValueTreatment="returnInvalid"
+  // throws here (MiningField::handle_invalid), as it always did.
+  const MiningField* prepare(Sample& sample, const std::unordered_map<std::string, std::string>& input) const {
 #ifdef DEBUG
     std::cout << "BEFORE MINING SCHEMA PREPARATION: " << sample << std::endl;
 #endif
+    const MiningField* first_invalid = nullptr;
     for (const auto& miningfield : miningfields) {
       if (miningfield.field_usage_type.value != FieldUsageType::FieldUsageTypeValue::TARGET &&
           miningfield.field_usage_type.value != FieldUsageType::FieldUsageTypeValue::GROUP) {
@@ -127,45 +158,24 @@ class MiningSchema {
           sample.change_value(miningfield.index, miningfield.handle_missing());
           continue;
         }
-        if (miningfield.hasInvalidTreatment || miningfield.hasOutlierTreatment) {
-          Value tmp_value = sample.operator[](miningfield.index).value;
-          if (miningfield.hasInvalidTreatment)
-            if (miningfield.is_invalid(tmp_value))
-              sample.change_value(miningfield.index, miningfield.handle_invalid(tmp_value));
-
-          if (miningfield.hasOutlierTreatment)
-            if (miningfield.is_outlier(tmp_value))
-              sample.change_value(miningfield.index, miningfield.handle_outlier(tmp_value));
+        if (miningfield.is_invalid(slot)) {
+          // Under the default treatment the record fails (returnInvalid);
+          // asIs keeps the value as given (P6.13, B64), which, being no valid
+          // value, is no outlier either (B66).
+          if (!miningfield.hasInvalidTreatment) {
+            if (!first_invalid) first_invalid = &miningfield;
+          } else {
+            slot = miningfield.handle_invalid(slot);
+          }
+          continue;
         }
+        if (miningfield.hasOutlierTreatment && miningfield.is_outlier(slot)) slot = miningfield.handle_outlier(slot);
       }
     }
 #ifdef DEBUG
     std::cout << "AFTER MINING SCHEMA PREPARATION: " << sample << std::endl;
 #endif
-  }
-
-  bool validate(const Sample& sample) const {
-    for (const auto& mining_field : miningfields) {
-      if (mining_field.field_usage_type.value == FieldUsageType::FieldUsageTypeValue::TARGET ||
-          mining_field.field_usage_type.value == FieldUsageType::FieldUsageTypeValue::GROUP) continue;
-      if (!mining_field.passes_validation(sample)) return false;
-    }
-
-    return true;
-  }
-
-  // The first MiningField whose value fails its DataField's valid values or
-  // Intervals, or nullptr: the field the error of an invalid record names
-  // (B45). Called only once validate() has failed, so the per-record path
-  // stays validate()'s.
-  const MiningField* first_invalid(const Sample& sample) const {
-    for (const auto& mining_field : miningfields) {
-      if (mining_field.field_usage_type.value == FieldUsageType::FieldUsageTypeValue::TARGET ||
-          mining_field.field_usage_type.value == FieldUsageType::FieldUsageTypeValue::GROUP) continue;
-      if (!mining_field.passes_validation(sample)) return &mining_field;
-    }
-
-    return nullptr;
+    return first_invalid;
   }
 };
 

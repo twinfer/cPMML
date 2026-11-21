@@ -156,11 +156,9 @@ class AnomalyDetectionEvaluator : public InternalEvaluator {
    * invalidValueTreatment; so does a value outside the DataField's Values or
    * Intervals, whether or not the attribute is written (its default is
    * returnInvalid, InvalidValueException, as for every other model); only a
-   * valid value takes the outlier treatment. MiningSchema::prepare itself is
-   * not called: it treats outliers after an asIs or asMissing invalid
-   * treatment, and it leaves an invalid value with no invalidValueTreatment
-   * attribute to MiningSchema::validate (which keeps an asIs value since
-   * P6.13) -- JPMML does neither here.
+   * valid value takes the outlier treatment (MiningSchema::prepare's order
+   * since P6.14, B66). MiningSchema::prepare itself is not called: it writes
+   * a Sample, and the inner model reads text.
    *
    * The inner model reads the record as text again, so a value the outer
    * schema changed is written back as text (java_format.h; a string as
