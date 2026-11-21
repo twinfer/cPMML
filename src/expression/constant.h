@@ -146,11 +146,13 @@ class Constant : public Expression {
   // therefore read as the binder's reader reads it (LoadScope::lone_blanks):
   // its blanks, line ends normalised (XML 1.0 §2.11), or "" for <Constant/>
   // and <Constant></Constant>. Comments and processing instructions are not
-  // content. (Text split by a comment or CDATA is read up to the first text
-  // node, as before P2.3; not this item's.)
+  // content: text split by them, or by a CDATA section, is all of its
+  // pieces, blanks included (P6.20, B72; utils/xml_text.h).
   static std::string content(const XmlNode& node) {
     const pugi::xml_node n = node.xml();
-    if (n.first_child()) return node.value();
+    if (const cpmml::xml::TextContent* t = cpmml::xml::TextContent::current())
+      if (const cpmml::xml::TextContent::Full* f = t->find(n)) return f->text;
+    if (n.first_child()) return cpmml::xml::text(n, cpmml::xml::Blanks::Keep);
     const cpmml::bind::LoadScope* scope = cpmml::bind::LoadScope::current();
     if (!scope) throw std::logic_error("Constant: built outside a model load");
     return scope->lone_blanks(n);

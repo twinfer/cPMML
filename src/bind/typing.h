@@ -70,6 +70,7 @@
 #include "core/types/parse.h"
 #include "core/types/value.h"
 #include "utils/lexical.h"
+#include "utils/xml_text.h"
 
 namespace cpmml::bind {
 
@@ -544,7 +545,7 @@ inline void for_each_value_text(pugi::xml_node element, F&& f) {
       if (const pugi::xml_attribute a = bin.attribute("binValue")) f(std::string_view(a.value()));
   } else if (const pugi::xml_attribute out = element.attribute("outputColumn")) {
     for (pugi::xml_node row : element.child("InlineTable").children("row"))
-      if (const pugi::xml_node cell = row.child(out.value())) f(std::string_view(cell.text().get()));
+      if (const pugi::xml_node cell = row.child(out.value())) f(std::string_view(xml::text(cell)));
   }
 }
 

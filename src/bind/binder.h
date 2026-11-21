@@ -74,6 +74,7 @@
 #include "core/types/string_pool.h"
 #include "core/types/value.h"
 #include "utils/lexical.h"
+#include "utils/xml_text.h"
 
 namespace cpmml::bind {
 
@@ -350,6 +351,8 @@ class Binder {
       add(Severity::Error, code::kXml, nullptr, pugi::xml_node(), "the document has no PMML element", 0);
       return;
     }
+    texts_ = std::make_unique<xml::TextContent>(text, doc_);
+    const xml::TextContent::Active reading(*texts_);
     bind_pmml(pmml);
   }
 
@@ -362,6 +365,8 @@ class Binder {
       add(Severity::Error, code::kXml, nullptr, pugi::xml_node(), "the document has no PMML element", 0);
       return;
     }
+    texts_ = std::make_unique<xml::TextContent>(text, pmml);
+    const xml::TextContent::Active reading(*texts_);
     bind_pmml(pmml);
   }
 
@@ -372,6 +377,7 @@ class Binder {
   const FrameLayout& layout() const { return layout_; }
   const std::deque<Scope>& scopes() const { return scopes_; }
   const std::vector<ModelBinding>& models() const { return models_; }
+  const xml::TextContent* text_content() const { return texts_.get(); }
 
   // §3.2 for the engine (P2.1): the binding `name` refers to from `from` (a
   // node of the bound document), by the rules of resolve() but without
@@ -580,6 +586,10 @@ class Binder {
   Mode mode_ = Mode::Report;
   pugi::xml_document doc_;
   std::string_view text_;  // Load mode: the engine's text, for line numbers
+  // The text content of the bound document's elements (P6.20, B72), current
+  // while it is bound and while the engine builds the model
+  // (LoadScope::Active); null when there is no PMML element.
+  std::unique_ptr<xml::TextContent> texts_;
   mutable std::vector<std::size_t> newlines_;
   mutable bool newlines_ready_ = false;
   // The scope of every model element (lookup()).
@@ -1542,7 +1552,8 @@ class Binder {
 
   // Transformations.html, Constant (quoted in typing.h).
   Typed bind_constant(Ctx& ctx, pugi::xml_node node, StaticType param_type) {
-    const std::string_view text = node.text().get();
+    const std::string text_content = xml::text(node, xml::Blanks::Keep);  // P6.20 (B72)
+    const std::string_view text = text_content;
     const auto missing = bool_attr(ctx, node, "missing");
     StaticType type;
     bool typed = false;
@@ -1751,7 +1762,7 @@ class Binder {
         }
         types::Value v;
         const StaticType vt = document_value(ctx, cell, keys[k].field ? keys[k].field->type.type : std::nullopt,
-                                             cell.text().get(), "cell <" + keys[k].column + ">", keys[k].field, &v);
+                                             xml::text(cell), "cell <" + keys[k].column + ">", keys[k].field, &v);
         if (!vt) {
           usable = false;
           complete = false;
@@ -1761,7 +1772,7 @@ class Binder {
         r.key.push_back(v);
       }
       if (const pugi::xml_node out = row.child(std::string(*output).c_str()))
-        strict_value(ctx, out, type, out.text().get(), "cell <" + std::string(*output) + ">");
+        strict_value(ctx, out, type, xml::text(out), "cell <" + std::string(*output) + ">");
       if (usable && r.key.size() == keys.size()) rows.push_back(std::move(r));
     }
     if (!complete) return {type};
@@ -1911,7 +1922,7 @@ class Binder {
       if (std::string_view(a.name()) != "Constant") continue;
       bool missing = false;
       if (const auto m = attr(a, "missing"); m && lexical::parse_boolean(*m, missing) && missing) continue;
-      const std::string_view text = a.text().get();
+      const std::string text = xml::text(a, xml::Blanks::Keep);
       bool known = false;
       if (field_type == TypeId::String) {
         known = std::find(order->values.begin(), order->values.end(), text) != order->values.end();
@@ -2168,7 +2179,7 @@ class Binder {
     // §3.4: "Array members read by the rule above"; a NaN member can match
     // nothing (§2.7, D26).
     std::size_t index = 0;
-    for (const std::string& member : split_array(array.text().get())) {
+    for (const std::string& member : split_array(xml::text(array))) {
       index++;
       types::Value v;
       const StaticType vt =
@@ -3153,7 +3164,7 @@ class Binder {
             if (cell.type() != pugi::node_element) continue;
             const auto it = columns.find(cell.name());
             if (it == columns.end() || !it->second) continue;
-            document_value(ctx, cell, it->second->type.type, cell.text().get(), "cell <" + it->first + ">", it->second);
+            document_value(ctx, cell, it->second->type.type, xml::text(cell), "cell <" + it->first + ">", it->second);
           }
       } else if (cn == "Extension") {
         continue;

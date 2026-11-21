@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "utils/utils.h"
+#include "utils/xml_text.h"
 
 /**
  * @class XmlNode
@@ -31,7 +32,9 @@ class XmlNode {
 
   std::string parent_name() const { return node.parent().name(); }
 
-  std::string value() const { return node.child_value(); }
+  // The element's text content: all its character data, not only the first
+  // text node (P6.20, B72; utils/xml_text.h).
+  std::string value() const { return cpmml::xml::text(node); }
 
   bool exists_attribute(const std::string& attribute_name) const {
     return static_cast<bool>(node.attribute(attribute_name.c_str()));

@@ -376,7 +376,8 @@ class ApplyNode : public Expression {
               if (!declared->contains(constant))
                 throw cpmml::ParsingException(cpmml::bind::ordinal_value_message(
                     apply, "Apply \"" + std::string(sig.name) + "\"", "",
-                    declared->type == cpmml::bind::TypeId::String ? std::string(constant.text()) : c.text().get(),
+                    declared->type == cpmml::bind::TypeId::String ? std::string(constant.text())
+                                                                  : cpmml::xml::text(c, cpmml::xml::Blanks::Keep),
                     argument.attribute("field").value(), declared->values));
             }
             bound.ordinal = std::make_shared<const compare::OrdinalOrder>(std::move(declared->members));

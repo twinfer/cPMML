@@ -150,9 +150,15 @@ class LoadScope {
   // Makes `scope` current for the lifetime of the guard (model construction).
   class Active {
    public:
-    explicit Active(const LoadScope& scope) : scope_(scope), previous_(current()) { current() = &scope; }
+    explicit Active(const LoadScope& scope)
+        : scope_(scope), previous_(current()), previous_texts_(xml::TextContent::current()) {
+      current() = &scope;
+      // The engine reads element text as the binder does (P6.20, B72).
+      if (const xml::TextContent* t = scope.binder_.text_content()) xml::TextContent::current() = t;
+    }
     ~Active() {
       scope_.blanks_doc_.reset();  // the text it was parsed from is the loader's, gone after the build
+      xml::TextContent::current() = previous_texts_;
       current() = previous_;
     }
     Active(const Active&) = delete;
@@ -161,6 +167,7 @@ class LoadScope {
    private:
     const LoadScope& scope_;
     const LoadScope* previous_;
+    const xml::TextContent* previous_texts_;
   };
 
  private:
@@ -680,7 +687,7 @@ inline StaticType expression_type(pugi::xml_node node) {
       if (const StaticType inherited =
               inherited_constant_type(parent.attribute("function").value(), argument_position(node)))
         return inherited;
-    switch (infer_constant(node.text().get())) {
+    switch (infer_constant(xml::text(node, xml::Blanks::Keep))) {
       case ConstantKind::Integer:
       case ConstantKind::IntegerOverflow:  // a load error of the Constant's own reader (D4)
         return TypeId::Integer;

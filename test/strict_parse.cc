@@ -25,6 +25,9 @@
  *      not UNKNOWN; it ends the record as it would outside the surrogate.
  *   8. The condition of `if` is boolean (typed-core P4.3c, B53): a number or
  *      string condition fails the load.
+ *   9. An element's text is all its character data (typed-core P6.20, B72):
+ *      text split by a comment or a PI, or partly in a CDATA section, is
+ *      read whole, by the engine and by the binder alike.
  *
  * Exit status is the number of failed checks.
  *******************************************************************************/
@@ -46,9 +49,11 @@
 #include "cPMML.h"
 #include "core/datadictionary.h"  // first: predicate.h does not compile as the first of its cycle
 #include "core/fastpredicate.h"
+#include "bind/binder.h"
 #include "core/xmlnode.h"
 #include "utils/lexical.h"
 #include "utils/utils.h"
+#include "utils/xml_text.h"
 
 static int failures = 0;
 
@@ -2917,6 +2922,122 @@ static void datafield_value_not_of_type() {
   }
 }
 
+// P6.20 (B72). XML 1.0 §3.1: "content ::= CharData? ((element | Reference |
+// CDSect | PI | Comment) CharData?)*"; §2.5 comments and §2.6 PIs "are not
+// part of the document's character data"; §2.7 a CDATA section's content is
+// character data. The base build read the first text node only (pugixml
+// child_value()/text()): "1<!-- c -->2" was 1. JPMML 1.7.7 reads the whole
+// text (probed: 12, "a |" for "a<!-- c --> " concat "|", " a |" for
+// " <![CDATA[a]]> ", NumberFormatException "1 2" for a double
+// "1<!-- c --> <!-- c -->2").
+static void text_content() {
+  using cpmml::xml::Blanks;
+  using cpmml::xml::TextContent;
+  // The reader alone, on a document parsed with the engine's flags.
+  const auto read = [](const std::string& body, Blanks blanks, bool full) {
+    const std::string text = "<?xml version=\"1.0\"?><R><E>" + body + "</E></R>";
+    pugi::xml_document doc;
+    if (!doc.load_buffer(text.data(), text.size())) return std::string("PARSE");
+    if (!full) return cpmml::xml::text(doc.child("R").child("E"), blanks);
+    const TextContent t(text, doc);
+    const TextContent::Active active(t);
+    return cpmml::xml::text(doc.child("R").child("E"), blanks);
+  };
+  for (const bool full : {false, true}) {
+    CHECK(read("12", Blanks::Drop, full) == "12");
+    CHECK(read("1<!-- c -->2", Blanks::Drop, full) == "12");
+    CHECK(read("1<?pi x?>2", Blanks::Drop, full) == "12");
+    CHECK(read("<![CDATA[1]]>2", Blanks::Drop, full) == "12");
+    CHECK(read("a<![CDATA[ <b> ]]>c", Blanks::Drop, full) == "a <b> c");
+    CHECK(read("1<!-- c -->2<!-- c -->3", Blanks::Drop, full) == "123");
+    CHECK(read("", Blanks::Drop, full).empty());
+    CHECK(read("<!-- c -->", Blanks::Keep, full).empty());
+  }
+  // A piece that is only blanks, next to a comment, a PI or a CDATA
+  // section, is dropped by the parse (the engine's flags); TextContent
+  // gives it back.
+  CHECK(read("1<!-- c --> <!-- c -->2", Blanks::Drop, false) == "12");
+  CHECK(read("1<!-- c --> <!-- c -->2", Blanks::Drop, true) == "1 2");
+  CHECK(read("a<!-- c --> ", Blanks::Drop, true) == "a ");
+  CHECK(read(" <?pi x?>a", Blanks::Drop, true) == " a");
+  CHECK(read(" <![CDATA[a]]> ", Blanks::Drop, true) == " a ");
+  // Blank-only content reads as it does unsplit: none for a reader
+  // (`<x>  </x>`, D54), the blanks for a Constant (P2.3); a CDATA section
+  // is never dropped.
+  CHECK(read("<!-- c -->  ", Blanks::Drop, true).empty());
+  CHECK(read("<!-- c -->  ", Blanks::Keep, true) == "  ");
+  CHECK(read(" <![CDATA[ ]]>", Blanks::Drop, true) == "  ");
+  // An element with element children is not a text a reader reads; an
+  // element nested in a split one is found by position.
+  {
+    const std::string text = "<R><!-- c --><A><B>1<!-- c --> <!-- c -->2</B></A><A>3<!-- c --> 4</A></R>";
+    pugi::xml_document doc;
+    CHECK(doc.load_buffer(text.data(), text.size()));
+    const TextContent t(text, doc);
+    const TextContent::Active active(t);
+    CHECK(cpmml::xml::text(doc.child("R").child("A").child("B")) == "1 2");
+    CHECK(cpmml::xml::text(doc.child("R").child("A").next_sibling("A")) == "3 4");
+    CHECK(XmlNode(doc.child("R").child("A").child("B")).value() == "1 2");
+  }
+  // Whether a document may hold a split at all (the only ones parsed again).
+  CHECK(!TextContent::may_split("<?xml version=\"1.0\"?><R><E>1</E></R>"));
+  CHECK(!TextContent::may_split("<R a=\"!?\"><E>a ? b ! c</E></R>"));
+  CHECK(TextContent::may_split("<R><!-- c --></R>"));
+  CHECK(TextContent::may_split("<R><![CDATA[x]]></R>"));
+  CHECK(TextContent::may_split("<?xml version=\"1.0\"?><R><?pi?></R>"));
+  CHECK(TextContent::may_split(std::string("\xFF\xFE<\0R\0", 6)));
+
+  // The engine: a Constant, an untyped Constant, a MapValues cell.
+  const auto x = [](const std::string& derived) {
+    return load(typed_doc(R"(<DerivedField name="x" optype="continuous" dataType="double">)" + derived +
+                              "</DerivedField>",
+                          R"(<NumericPredictor name="x" coefficient="1"/>)"))
+        .evaluate(cpmml::Input{})
+        .as_double();
+  };
+  CHECK(x(R"(<Constant dataType="double">1<!-- c -->2</Constant>)") == 12);
+  CHECK(x(R"(<Constant dataType="double"><![CDATA[1]]>2</Constant>)") == 12);
+  CHECK(x(R"(<Constant>1<?pi x?>.5</Constant>)") == 1.5);
+  CHECK(x(R"(<Constant dataType="double">1<!-- c --><!-- c -->2</Constant>)") == 12);
+  {
+    const cpmml::Model model = load(typed_doc(
+        R"(<DerivedField name="x" optype="continuous" dataType="double"><MapValues outputColumn="o" dataType="double" defaultValue="0"><FieldColumnPair field="s" column="k"/><InlineTable><row><k>a<!-- c -->b</k><o>1<!-- c -->2</o></row></InlineTable></MapValues></DerivedField>)",
+        R"(<NumericPredictor name="x" coefficient="1"/>)"));
+    CHECK(model.evaluate(cpmml::Input{{"s", "ab"}}).as_double() == 12);
+    CHECK(model.evaluate(cpmml::Input{{"s", "a"}}).as_double() == 0);
+  }
+  // "1 2" is no xs:double: the load fails as for any malformed Constant
+  // (the base build read 1; JPMML: NumberFormatException "1 2").
+  CHECK(contains(load_error(typed_doc(
+                     R"(<DerivedField name="x" optype="continuous" dataType="double"><Constant dataType="double">1<!-- c --> <!-- c -->2</Constant></DerivedField>)")),
+                 "E-VALUE-MALFORMED"));
+  CHECK(contains(load_error(typed_doc(
+                     R"(<DerivedField name="x" optype="continuous" dataType="integer"><Constant dataType="integer">1<!-- c -->x</Constant></DerivedField>)")),
+                 "E-VALUE-MALFORMED"));
+  // A Constant's blanks are its content (P2.3), split or not: a double's
+  // " " is malformed, whether written " " or " <!-- c -->".
+  CHECK(contains(load_error(typed_doc(
+                     R"(<DerivedField name="x" optype="continuous" dataType="double"><Constant dataType="double"> </Constant></DerivedField>)")),
+                 "E-VALUE-MALFORMED"));
+  CHECK(contains(load_error(typed_doc(
+                     R"(<DerivedField name="x" optype="continuous" dataType="double"><Constant dataType="double"> <!-- c --></Constant></DerivedField>)")),
+                 "E-VALUE-MALFORMED"));
+
+  // The binder in report mode reads the same text.
+  const auto report = [](const std::string& derived) {
+    const cpmml::bind::Binder binder(typed_doc(derived));
+    std::string all;
+    for (const auto& d : binder.diagnostics().all()) all += std::string(d.code) + " ";
+    return all;
+  };
+  CHECK(contains(report(R"(<DerivedField name="x" optype="continuous" dataType="integer"><Constant dataType="integer">1<!-- c -->x</Constant></DerivedField>)"),
+                 "E-VALUE-MALFORMED"));
+  CHECK(contains(report(R"(<DerivedField name="x" optype="continuous" dataType="double"><Constant dataType="double">1<!-- c --> <!-- c -->2</Constant></DerivedField>)"),
+                 "E-VALUE-MALFORMED"));
+  CHECK(!contains(report(R"(<DerivedField name="x" optype="continuous" dataType="double"><Constant dataType="double">1<!-- c -->2</Constant></DerivedField>)"),
+                  "E-VALUE-MALFORMED"));
+}
+
 int main() {
   bound_predicates();
   boolean_mixed();
@@ -2944,6 +3065,7 @@ int main() {
   document_empty_cells();
   nan_value_lists();
   datafield_value_not_of_type();
+  text_content();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;
