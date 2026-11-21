@@ -1,0 +1,8 @@
+s,t,b,x,pv
+p,p,true,1,1108.0
+q,q,false,2,15.25
+p,q,true,-1,110.0
+r,r,false,3,3.25
+3,2000,true,1,50008.0
+q,7,false,0.5,10.75
+6,p,true,-INF,1007.0

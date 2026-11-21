@@ -813,6 +813,27 @@ void rule_cases() {
   expect("asvalue-needs-replacement", "MiningSchema.html: invalidValueReplacement \"must be present in this case\"",
          pmml(kNum, regression(mf("x", "invalidValueTreatment=\"asValue\"") + mf("y", "usageType=\"target\""))),
          {"E-REQUIRED"});
+  // P6.26 (B31).
+  expect("outliers-need-a-bound", "MiningSchema.html: \"At least one of those values is required\"",
+         pmml(kNum, regression(mf("x", "outliers=\"asExtremeValues\"") + mf("y", "usageType=\"target\""))),
+         {"E-REQUIRED"});
+  expect("outliers-missing-need-a-bound", "MiningSchema.html: \"At least one of those values is required\"",
+         pmml(kNum, regression(mf("x", "outliers=\"asMissingValues\"") + mf("y", "usageType=\"target\""))),
+         {"E-REQUIRED"});
+  expect("outliers-one-bound", "MiningSchema.html: lowValue, highValue: \"At least one of those values\"",
+         pmml(kNum, regression(mf("x", "outliers=\"asExtremeValues\" highValue=\"3\"") + mf("y"))), {});
+  expect("outliers-asis-no-bound", "MiningSchema.html: asIs \"field values treated at face value\"",
+         pmml(kNum, regression(mf("x", "outliers=\"asIs\"") + mf("y", "usageType=\"target\""))), {});
+  // P6.26 (B81, D67): "Outliers are valid numeric values".
+  expect("outliers-string", "MiningSchema.html: \"Outliers are valid numeric values\"",
+         pmml(kNum, regression(mf("s", "outliers=\"asExtremeValues\" lowValue=\"5\"") + mf("y", "usageType=\"target\""))),
+         {"W-OUTLIERS-NOT-NUMERIC"});
+  expect("outliers-boolean", "MiningSchema.html: \"Outliers are valid numeric values\"",
+         pmml(kNum, regression(mf("b", "outliers=\"asMissingValues\" lowValue=\"0\" highValue=\"0.5\"") +
+                               mf("y", "usageType=\"target\""))),
+         {"W-OUTLIERS-NOT-NUMERIC"});
+  expect("outliers-string-asis", "MiningSchema.html: asIs \"field values treated at face value\"",
+         pmml(kNum, regression(mf("s", "outliers=\"asIs\" lowValue=\"5\"") + mf("y", "usageType=\"target\""))), {});
 
   // ---- enumerations, XSD types
   expect("enum-optype", "pmml-4-4.xsd OPTYPE", pmml(field("x", "double", "nominal"), regression(mf("x"))), {"E-ENUM"});

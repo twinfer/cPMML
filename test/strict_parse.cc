@@ -365,6 +365,54 @@ static void malformed_documents() {
   // first invalid input instead. A malformed replacement likewise.
   CHECK(!loads(regression(R"( invalidValueTreatment="asValue")")));
   CHECK(!loads(regression(R"( invalidValueTreatment="asValue" invalidValueReplacement="x7")")));
+  // P6.26 (B31). MiningSchema.html: "At least one of those values is
+  // required when outlierTreatmentMethod="asExtremeValues" or
+  // outlierTreatmentMethod="asMissingValues"". One bound is enough; neither
+  // is a load error (JPMML 1.7.7 refuses it with "Element MiningField is not
+  // valid" only when the model uses the field); asIs, explicit or by default,
+  // needs none.
+  CHECK(!loads(regression(R"( outliers="asExtremeValues")")));
+  CHECK(!loads(regression(R"( outliers="asMissingValues")")));
+  CHECK(loads(regression(R"( outliers="asIs")")));
+  CHECK(loads(regression(R"( outliers="asExtremeValues" lowValue="2")")));
+  CHECK(loads(regression(R"( outliers="asExtremeValues" highValue="2")")));
+  CHECK(loads(regression(R"( outliers="asMissingValues" lowValue="2")")));
+  CHECK(loads(regression(R"( outliers="asMissingValues" highValue="2")")));
+  CHECK(loads(regression(R"( lowValue="2")")));
+  // A segment MiningField that names no DataField (the enclosing model's
+  // DerivedField) is checked too.
+  {
+    const std::string segment_doc = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>
+  <MiningModel functionName="regression">
+    <MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+    <LocalTransformations>
+      <DerivedField name="z" optype="continuous" dataType="double"><FieldRef field="x"/></DerivedField>
+    </LocalTransformations>
+    <Segmentation multipleModelMethod="sum">
+      <Segment><True/>
+        <RegressionModel functionName="regression">
+          <MiningSchema><MiningField name="z"BOUNDS/><MiningField name="y" usageType="target"/></MiningSchema>
+          <RegressionTable intercept="0"><NumericPredictor name="z" coefficient="1"/></RegressionTable>
+        </RegressionModel>
+      </Segment>
+    </Segmentation>
+  </MiningModel>
+</PMML>)";
+    const auto with = [&segment_doc](const std::string& bounds) {
+      std::string d = segment_doc;
+      d.replace(d.find("BOUNDS"), 6, bounds);
+      return d;
+    };
+    CHECK(loads(with("")));
+    CHECK(loads(with(R"( outliers="asExtremeValues" highValue="3")")));
+    CHECK(!loads(with(R"( outliers="asExtremeValues")")));
+    CHECK(!loads(with(R"( outliers="asMissingValues")")));
+  }
   // Element text goes through the same reader: an Array member "1x".
   std::string bad_array = minkowski("3");
   bad_array.replace(bad_array.find(">10<"), 4, ">10x<");

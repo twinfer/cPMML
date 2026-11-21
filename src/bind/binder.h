@@ -2661,6 +2661,22 @@ class Binder {
                       detail::quoted(*name) + " is widened to double (§3.4, N3, D22)");
         }
       }
+      // MiningSchema.html: "At least one of those values is required when
+      // outlierTreatmentMethod="asExtremeValues" or
+      // outlierTreatmentMethod="asMissingValues"" (P6.26, B31; the engine's
+      // load error is MiningField::check_outlier_bounds).
+      if (outliers && *outliers != "asIs" && !(present & (kLow | kHigh)))
+        error(code::kRequired, fctx, mf,
+              "outliers=" + detail::quoted(*outliers) +
+                  " without lowValue or highValue (MiningSchema.html: \"At least one of those values is required\")");
+      // MiningSchema.html: "Outliers are valid numeric values": a string or
+      // boolean field has none, so its treatment treats nothing (P6.26, B81,
+      // D67; the engine's MiningField clears hasOutlierTreatment).
+      if (outliers && *outliers != "asIs" && (field_type == TypeId::String || field_type == TypeId::Boolean))
+        warning(code::kOutliersNotNumeric, fctx, mf,
+                "outliers=" + detail::quoted(*outliers) + " on " + std::string(type_name(*field_type)) + " field " +
+                    detail::quoted(*name) +
+                    ": no value is an outlier (MiningSchema.html: \"Outliers are valid numeric values\")");
       const auto low = present & kLow ? number_attr(fctx, mf, "lowValue") : std::nullopt;
       const auto high = present & kHigh ? number_attr(fctx, mf, "highValue") : std::nullopt;
       if (outliers && *outliers == "asExtremeValues" && field_type == TypeId::Integer) {

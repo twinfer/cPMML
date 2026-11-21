@@ -177,6 +177,11 @@ inline constexpr std::string_view kOutputNoDataType = "W-OUTPUT-NO-DATATYPE";
 // D49), so the document keeps matching (design item P6.6b, decided
 // 2026-11-20 after P6.7 (d)).
 inline constexpr std::string_view kCategoryTrailingBlanks = "W-CATEGORY-TRAILING-BLANKS";
+// outliers="asExtremeValues" or "asMissingValues" on a string or boolean
+// field: MiningSchema.html, "Outliers are valid numeric values", so the field
+// has none and the treatment treats nothing (P6.26, B81, D67; JPMML 1.7.7
+// fails the evaluation).
+inline constexpr std::string_view kOutliersNotNumeric = "W-OUTLIERS-NOT-NUMERIC";
 
 // The binder does not type this element yet.
 inline constexpr std::string_view kUnsupportedElement = "U-ELEMENT";

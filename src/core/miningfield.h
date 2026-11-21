@@ -8,6 +8,7 @@
 #define CPMML_MININGFIELD_H
 
 #include <cmath>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -73,11 +74,15 @@ class MiningField : public DataField {
         // pmml-4-4.xsd: lowValue and highValue are NUMBER (xs:double), not
         // values of the field (§3.4, L2): on an integer field a bound 2.5 is
         // the double 2.5, which the clamped value takes (D22, the slot
-        // widened).
+        // widened). An absent bound is no bound on that side (P6.26, B31):
+        // −∞ for lowValue and +∞ for highValue, which no value is less or
+        // greater than (is_outlier).
         hasLowValue(node.exists_attribute("lowValue")),
-        low_value(hasOutlierTreatment && hasLowValue ? Value(node.required_double_attribute("lowValue")) : Value()),
+        low_value(hasOutlierTreatment && hasLowValue ? Value(node.required_double_attribute("lowValue"))
+                                                     : Value(-std::numeric_limits<double>::infinity())),
         hasHighValue(node.exists_attribute("highValue")),
-        high_value(hasOutlierTreatment && hasHighValue ? Value(node.required_double_attribute("highValue")) : Value()),
+        high_value(hasOutlierTreatment && hasHighValue ? Value(node.required_double_attribute("highValue"))
+                                                       : Value(std::numeric_limits<double>::infinity())),
         // missingValueReplacement and invalidValueReplacement are xs:string
         // values of the field, read by the K1 rule (§3.4): Value(text,
         // datatype) is that rule in the engine's storage (Value::document),
@@ -94,6 +99,18 @@ class MiningField : public DataField {
         hasInvalidTreatment(node.exists_attribute("invalidValueTreatment")),
         invalidvalue_treatmentmethod(InvalidValueTreatmentMethod::read(node)) {
     if (node.exists_attribute("optype")) optype = OpType::read(node);
+    // MiningSchema.html, outliers: "Outliers are valid numeric values which
+    // are either greater than the specified highValue or less than the
+    // specified lowValue." A string or boolean field has no numeric values,
+    // so none of its values is an outlier and the treatment has nothing to
+    // treat (P6.26, B81, D67): without this, is_outlier compared the
+    // value's as_double(), a string's legacy code or a boolean's 0 or 1,
+    // with the bounds and clamped it to a number. The bounds are still read
+    // (a malformed one stays a load error); the binder warns
+    // (W-OUTLIERS-NOT-NUMERIC). JPMML 1.7.7 fails the evaluation instead.
+    if (hasOutlierTreatment &&
+        (datatype.value == DataType::DataTypeValue::STRING || datatype.value == DataType::DataTypeValue::BOOLEAN))
+      hasOutlierTreatment = false;
     // Asked of a string field only: no other is a categorical string input.
     if (datatype.value == DataType::DataTypeValue::STRING)
       categorical_string = cpmml::bind::mining_categorical_input(node, name);
@@ -142,6 +159,7 @@ class MiningField : public DataField {
     std::unordered_map<std::string, MiningField> result;
     for (auto it = nodes.cbegin(); it != nodes.cend(); it++) {
       const std::string name = it->required_attribute("name");
+      check_outlier_bounds(*it, name);
       if (data_dictionary.datafields.find(name) == data_dictionary.datafields.cend())
         continue;  // this field is an output
 
@@ -203,22 +221,56 @@ class MiningField : public DataField {
     return nan_missing && is_nan(parsed);
   }
 
+  // Whether a valid value is an outlier (P6.26, B31). MiningSchema.html:
+  // "Outliers are valid numeric values which are either greater than the
+  // specified highValue or less than the specified lowValue"; "highValue and
+  // lowValue: bounds of the valid range for the field used in conjunction
+  // with the above attributes. At least one of those values is required when
+  // outlierTreatmentMethod="asExtremeValues" or
+  // outlierTreatmentMethod="asMissingValues"." So one bound is enough: a
+  // MiningField with lowValue only has outliers below it and none above, one
+  // with highValue only the converse (an absent bound is ±∞, the
+  // constructor; ±INF itself is then an outlier only against a bound that
+  // is given). With neither bound the document is refused at load
+  // (check_outlier_bounds). Under asIs, or without the outliers attribute,
+  // nothing is treated (handle_outlier keeps the value; is_outlier is not
+  // asked without the attribute). A NaN is less and greater than nothing,
+  // so it is no outlier. A string or boolean field has no outliers: the
+  // constructor clears hasOutlierTreatment for it (B81, D67).
+  //
+  // lowValue, highValue: pmml-4-4.xsd NUMBER, compared as the doubles they
+  // are (a number field's value widened to double: exact).
   inline bool is_outlier(const Value& value) const {
-    // if it doesn't have low or high value it must be treated "asIs"
-    // since other treatment methods imply low and high value. If treated "asIs"
-    // then it's not considered an outlier
-
-    // lowValue, highValue: pmml-4-4.xsd NUMBER, compared as the doubles they
-    // are (a number field's value widened to double: exact).
-    return hasOutlierTreatment && hasLowValue && hasHighValue &&
+    return hasOutlierTreatment &&
            (value.as_double() < low_value.as_double() || value.as_double() > high_value.as_double());
   }
 
+  // MiningSchema.html: "At least one of those values is required when
+  // outlierTreatmentMethod="asExtremeValues" or
+  // outlierTreatmentMethod="asMissingValues"." A MiningField with such a
+  // treatment and neither bound has no outlier to treat; the fault is in
+  // the document, so it is a load error (P6.26, B31; JPMML 1.7.7 refuses it
+  // too: "Element MiningField is not valid"). Asked of every MiningField,
+  // also one that names no DataField (MiningSchema::other_fields).
+  static void check_outlier_bounds(const XmlNode& node, const std::string& name) {
+    if (node.exists_attribute("lowValue") || node.exists_attribute("highValue")) return;
+    const auto method = OutlierTreatmentMethod::read(node).value;
+    if (method == OutlierTreatmentMethod::OutlierTreatmentMethodValue::AS_IS) return;
+    const bool extreme_values = method == OutlierTreatmentMethod::OutlierTreatmentMethodValue::AS_EXTREME_VALUES;
+    throw cpmml::ParsingException("MiningField " + name + ": outliers=\"" +
+                                  (extreme_values ? "asExtremeValues" : "asMissingValues") +
+                                  "\" needs lowValue or highValue (MiningSchema.html: \"At least one of those "
+                                  "values is required\")");
+  }
+
   inline Value handle_outlier(const Value& value) const {
-    switch (outliertreatmentmethod.value) {  // in this two cases it must have low or high value
+    switch (outliertreatmentmethod.value) {  // an outlier: below lowValue or above highValue
       case OutlierTreatmentMethod::OutlierTreatmentMethodValue::AS_MISSING_VALUES:
         return handle_missing();
       case OutlierTreatmentMethod::OutlierTreatmentMethodValue::AS_EXTREME_VALUES:
+        // MiningSchema.html: "if x<lowValue then x = lowValue", "if
+        // x>highValue then x = highValue"; an absent lowValue is −∞, so
+        // with highValue alone every outlier is above it.
         if (value.as_double() < low_value.as_double()) return extreme(low_value);
         return extreme(high_value);
       default:
