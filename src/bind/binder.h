@@ -2000,11 +2000,16 @@ class Binder {
     std::vector<StaticType> arg_types(n);
     for (std::size_t i = 0; i < n; i++) arg_types[i] = types[i].type;
     const ApplyType applied = apply_result_type(*sig, arg_types);
-    if (applied.boolean_mixed)
+    StaticType result = applied.type;
+    // P6.21 (B73): a boolean and another branch are a string where the value
+    // is taken as one, the expected output dataType being explicitly defined
+    // (typing.h boolean_mixed_if_type); elsewhere no common type.
+    if (applied.boolean_mixed) result = boolean_mixed_if_type(node, enclosing_datatype(node));
+    if (applied.boolean_mixed && !result)
       error(code::kTypeBooleanMixed, ctx, node,
             "THEN is " + type_name(types[1].type) + " and ELSE is " + type_name(types[2].type) +
-                ": no common type (Functions.html: boolean \"can not be mixed with other types\", Q7; D7)");
-    const StaticType result = applied.type;
+                ": no common type (Functions.html: boolean \"can not be mixed with other types\" \"without "
+                "explicitly defining the expected output dataType\", Q7; D7, P6.21)");
     // §3.4: "mapMissingTo, defaultValue (xs:string) parsed as the Apply's
     // result type".
     if (const auto mm = attr(node, "mapMissingTo")) strict_value(ctx, node, result, *mm, "mapMissingTo");

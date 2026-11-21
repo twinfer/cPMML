@@ -424,6 +424,26 @@ void rule_cases() {
          in_model(derived("u", "boolean", call("equal", ref("b") + constant("1")), "categorical") +
                   derived("v", "double", call("+", ref("b") + constant("1")))),
          {"E-TYPE-BOOLEAN-MIXED", "E-TYPE-BOOLEAN-MIXED"});
+  // P6.21 (B73): an if of a boolean and a string or number branch is typed
+  // where its value is taken as a string, and has no common type elsewhere.
+  expect("if-boolean-mixed-string",
+         "Functions.html: boolean can not be mixed \"without explicitly defining the expected output dataType\": "
+         "a string DerivedField, concat, a string parameter and the branch of such an if define it (P6.21)",
+         in_model(derived("u", "string", call("if", ref("b") + ref("s") + ref("b")), "categorical") +
+                  derived("v", "string", call("concat", call("if", ref("b") + ref("x") + ref("b")) + constant("|")),
+                          "categorical") +
+                  derived("w", "integer", call("stringLength", call("if", ref("b") + ref("s") + ref("b")))) +
+                  derived("t", "string",
+                          call("if", ref("b") + call("if", ref("b") + ref("s") + ref("b")) + ref("s")),
+                          "categorical")),
+         {});
+  expect("if-boolean-mixed-other",
+         "Functions.html: boolean \"can not be mixed with other types\" where no declaration takes the value as a "
+         "string: a double DerivedField, an operand of + (Q7, P6.21)",
+         in_model(derived("u", "double", call("if", ref("b") + ref("x") + ref("b"))) +
+                  derived("v", "string", call("+", call("if", ref("b") + ref("x") + ref("b")) + ref("x")),
+                          "categorical")),
+         {"E-TYPE-BOOLEAN-MIXED", "E-TYPE-BOOLEAN-MIXED"});
   expect("integer-param", "Functions.html: \"a double expression can not be implicitly cast as an integer\"",
          in_model(derived("u", "string", call("substring", ref("s") + ref("x") + constant("2")), "categorical")),
          {"E-TYPE-PARAM"});

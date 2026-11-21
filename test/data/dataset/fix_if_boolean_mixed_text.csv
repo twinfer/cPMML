@@ -1,0 +1,6 @@
+b,c,bb,s,x,y,pv,o_sb,o_sbc,o_dsb,o_cat,o_up,o_len,o_nb,o_nest
+true,true,true,q,2.5,2.5,2.5,q,z,q,q|,Q,1,2.5,q
+false,true,true,q,2.5,2.5,2.5,true,true,true,true|,TRUE,4,true,true
+false,true,false,q,1e7,1.0E7,1.0E7,false,true,false,false|,FALSE,5,false,false
+false,false,false,q,2,2.0,2.0,false,true,false,false|,FALSE,5,false,q
+true,false,true,abc,-0.5,-0.5,-0.5,abc,z,abc,abc|,ABC,3,-0.5,abc

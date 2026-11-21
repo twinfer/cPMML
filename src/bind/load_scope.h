@@ -656,7 +656,9 @@ inline bool is_nan_key(const std::string& text, const DataType& field_type) {
 //                    field, its values' texts inferred as untyped
 //                    Constants' unless every one is boolean text);
 //   Apply            apply_result_type over its arguments (§4.1; `if` the
-//                    common type of THEN and ELSE, D7, P2.6); unknown for a
+//                    common type of THEN and ELSE, D7, P2.6; a boolean and
+//                    another type: string where the value is taken as a
+//                    string, else unknown, P6.21 boolean_mixed_if_type); unknown for a
 //                    function that is not a built-in (the engine refuses it
 //                    at load);
 //   anything else    unknown (Aggregate, Lag: refused at load).
@@ -712,15 +714,7 @@ inline StaticType expression_type(pugi::xml_node node) {
   if (n == "NormContinuous" || n == "NormDiscrete" || n == "TextIndex") return TypeId::Double;
   if (n == "Discretize" || n == "MapValues") {
     if (node.attribute("dataType")) return datatype_attribute(node);
-    StaticType enclosing;
-    for (pugi::xml_node p = node.parent(); p && p.type() == pugi::node_element; p = p.parent()) {
-      const std::string_view pn = p.name();
-      if (pn == "DerivedField" || pn == "OutputField") {
-        enclosing = datatype_attribute(p);
-        break;
-      }
-    }
-    return untyped_value_type(node, enclosing);
+    return untyped_value_type(node, enclosing_datatype(node));
   }
   if (n == "Apply") {
     const fn::Signature* sig = fn::find(node.attribute("function").value());
@@ -728,7 +722,11 @@ inline StaticType expression_type(pugi::xml_node node) {
     std::vector<StaticType> args;
     for (pugi::xml_node c : node.children())
       if (c.type() == pugi::node_element && std::strcmp(c.name(), "Extension") != 0) args.push_back(expression_type(c));
-    return apply_result_type(*sig, args).type;
+    const ApplyType applied = apply_result_type(*sig, args);
+    // P6.21 (B73): an `if` of a boolean and a string or number branch is a
+    // string where its value is taken as one (typing.h boolean_mixed_if_type).
+    if (applied.boolean_mixed) return boolean_mixed_if_type(node, enclosing_datatype(node));
+    return applied.type;
   }
   return std::nullopt;
 }

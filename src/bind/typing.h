@@ -392,7 +392,9 @@ inline types::Value parse_constant(TypeId type, std::string_view text, types::Pa
 //                     (design commit P2.6, B19; JPMML 1.7.7 gives the type of
 //                     the branch taken, §8.5 D7); unknown when either branch
 //                     is, and `boolean_mixed` when one is boolean and the
-//                     other is not (no common type, Q7).
+//                     other is not (no common type, Q7; the caller asks
+//                     boolean_mixed_if_type, P6.21, for the type of the
+//                     position).
 // Shared by the binder (Binder::bind_apply, which reports what it finds) and
 // the engine's load (the Apply constructor, fn/apply_node.h, and
 // load_scope.h expression_type).
@@ -425,6 +427,71 @@ inline ApplyType apply_result_type(const fn::Signature& sig, const std::vector<S
     }
   }
   return {};
+}
+
+// The type of an `if` whose THEN and ELSE have no common type (one boolean,
+// the other a string or a number: ApplyType::boolean_mixed), design item
+// P6.21 (B73). Functions.html: "The various date, time and dateTime as well
+// as boolean dataTypes can not be mixed with other types in a defined
+// function without explicitly defining the expected output dataType". The
+// expected output dataType is explicitly defined when the value of the `if`
+// is taken as a string by a declaration:
+//   the DerivedField or OutputField whose expression it is declares
+//                 dataType="string" (§3.4 "DerivedField dataType=X ->
+//                 Cast<X>(expression)"; DataDictionary.html: "The dataType
+//                 reuses names and semantics of atomic types in XML Schema");
+//   it is an argument of a built-in whose parameter is declared
+//                 dataType="string" (uppercase, lowercase, stringLength,
+//                 trimBlanks, substring's input, replace, matches: fn/table.h
+//                 Param::String), or of concat, which casts each argument to
+//                 xs:string (BuiltinFunctions.html: concat "See XQuery
+//                 fn:concat"; P4.6, B23);
+//   it is THEN or ELSE of an `if` that is itself taken as a string by
+//                 these rules (the branch is the value of the outer `if`).
+// The `if` is then a string: each branch its Cast<string> (§2.6: Java text,
+// "true"/"false" for a boolean, XML Schema Part 2 §3.2.2.2: "The canonical
+// representation for boolean is the set of literals {true, false}"). Any
+// other position (a number or boolean declaration, an untyped OutputField, an
+// operand of arithmetic or of a comparison, a condition) declares no string,
+// and the `if` keeps no type (nullopt), as before: the binder reports
+// E-TYPE-BOOLEAN-MIXED and the engine reads the branch as it did (smallest
+// choice; a boolean or number declaration would need the string branch
+// read strictly, which no kernel of `if` does). `enclosing` is the dataType
+// of the DerivedField or OutputField whose expression holds the `if`
+// (enclosing_datatype).
+// The dataType of the DerivedField or OutputField whose expression holds
+// `node` (nullopt when it declares none or a name that is not a DATATYPE;
+// temporal types are Double, as parse_datatype gives them).
+inline StaticType enclosing_datatype(pugi::xml_node node) {
+  for (pugi::xml_node p = node.parent(); p && p.type() == pugi::node_element; p = p.parent()) {
+    const std::string_view pn = p.name();
+    if (pn != "DerivedField" && pn != "OutputField") continue;
+    const pugi::xml_attribute a = p.attribute("dataType");
+    if (!a) return std::nullopt;
+    const auto info = parse_datatype(a.value());
+    return info ? StaticType(info->type) : std::nullopt;
+  }
+  return std::nullopt;
+}
+
+inline StaticType boolean_mixed_if_type(pugi::xml_node apply, StaticType enclosing) {
+  pugi::xml_node n = apply;
+  for (pugi::xml_node p = n.parent(); p && p.type() == pugi::node_element; n = p, p = p.parent()) {
+    const std::string_view name = p.name();
+    if (name == "DerivedField" || name == "OutputField")
+      return enclosing == TypeId::String ? enclosing : std::nullopt;
+    if (name != "Apply") return std::nullopt;
+    const std::string_view function = p.attribute("function").value();
+    const fn::Signature* sig = fn::find(function);
+    if (!sig) return std::nullopt;
+    if (function == "concat") return TypeId::String;
+    std::size_t position = 0;
+    for (pugi::xml_node s = n.previous_sibling(); s; s = s.previous_sibling())
+      if (s.type() == pugi::node_element && std::string_view(s.name()) != "Extension") position++;
+    if (sig->result == fn::Result::IfBranches && position >= 1) continue;  // a branch of an outer if
+    return sig->param(position) == fn::Param::String ? StaticType(TypeId::String) : std::nullopt;
+  }
+  return std::nullopt;
 }
 
 // ---------------------------------------------------------------- untyped Discretize, MapValues (D21)

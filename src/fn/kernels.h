@@ -959,6 +959,28 @@ inline Status if_then_else_text(const Bound& bound, const ::Value* args, std::si
   out.set_text(std::move(text));
   return Status::Ok;
 }
+// `if` of type float with an integer branch (design item P6.21, B74). D7:
+// the `if` has the common type of THEN and ELSE, float for an integer and a
+// float (§2.5; Functions.html: "When the input parameters have multiple
+// dataTypes, the least restrictive dataType will be inherited by default ...
+// string, double, float, integer", "implicit casts are allowed in the
+// direction of less restriction"), so the value of an integer branch is its
+// float (§2.6 "integer -> float: IEEE round to nearest"; XML Schema Part 2
+// §3.2.4: "float is patterned after the IEEE single-precision 32-bit floating
+// point type"): 16777217 is 16777216, whatever reads it (a double cast, a
+// string cast, arithmetic), as the float branch is. An integer -0 (the old
+// storage's, Value::integer_slot) is the integer 0 (XML Schema Part 2
+// §3.3.13 integer, whose value space has one zero), so its float is +0.
+// Bound::argument_type holds the static types of the condition, THEN and
+// ELSE; ApplyNode instantiates this kernel only when a branch is an integer.
+inline Status if_then_else_float(const Bound& bound, const ::Value* args, std::size_t n, ::Value& out) {
+  if (n != 2) return Status::Ok;
+  out = args[1];
+  if (out.is_missing()) return Status::Ok;
+  if (bound.argument_type[args[0].as_double() != 0.0 ? 1 : 2] != types::TypeId::Float)
+    out = ::Value(types::Float{types::narrow_to_float(out.as_double() + 0.0)});
+  return Status::Ok;
+}
 
 // The comparisons (§2.7, P6.3; core/compare.h): each operand read as its
 // static type (Bound::argument_type, the binder's type fixed at load),

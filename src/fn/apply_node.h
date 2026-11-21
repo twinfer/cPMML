@@ -264,6 +264,20 @@ class ApplyNode : public Expression {
         if (cast) return &adapter::if_then_else_text;
         bound.argument_type.clear();
       }
+      // P6.21 (B74): an `if` of type float (an integer and a float branch,
+      // §2.5) holds the float of an integer branch (adapter::if_then_else_float).
+      if (cpmml::bind::expression_type(apply) == TypeId::Float) {
+        bound.argument_type = {TypeId::Boolean, TypeId::Float, TypeId::Float};
+        bool narrow = false;
+        std::size_t i = 0;
+        for (pugi::xml_node branch = condition.next_sibling(); branch && i < 2; branch = branch.next_sibling()) {
+          if (branch.type() != pugi::node_element || std::strcmp(branch.name(), "Extension") == 0) continue;
+          bound.argument_type[++i] = adapter::text_type(cpmml::bind::expression_type(branch));
+          narrow |= bound.argument_type[i] != TypeId::Float;
+        }
+        if (narrow) return &adapter::if_then_else_float;
+        bound.argument_type.clear();
+      }
       return kernel;
     }
     if (sig.op == Op::Not || sig.op == Op::And || sig.op == Op::Or) {
