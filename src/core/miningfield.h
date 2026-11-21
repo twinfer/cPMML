@@ -296,7 +296,7 @@ class MiningField : public DataField {
   // value NaN"): D55.
   enum class InputStatus { VALID, MALFORMED };
 
-  inline InputStatus parse_input(std::string_view raw, Value& parsed) const {
+  [[nodiscard]] inline InputStatus parse_input(std::string_view raw, Value& parsed) const {
     switch (datatype.value) {
       case DataType::DataTypeValue::STRING:
         parsed = Value::string(raw);

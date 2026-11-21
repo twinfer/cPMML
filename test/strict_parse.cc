@@ -2780,6 +2780,147 @@ static void document_empty_cells() {
   CHECK(loads_any(knn("<row><x>1</x><n>1</n><z>  </z><y>16</y></row>")));  // blanks only: no text
 }
 
+// P6.24 (B79, D65): a NearestNeighborModel training cell read through the
+// MiningSchema (KNNInputs over DerivedFields) that is invalid under the
+// default invalidValueTreatment, returnInvalid, makes every record an invalid
+// result: the document loads, evaluate throws InvalidValueException and
+// validate is false, also for a valid input (JPMML 1.7.7 loads it and fails
+// every evaluation: Field "x" cannot accept invalid value 11.0). asIs keeps
+// the cell and scores. An AnomalyDetectionModel clusterMeanDist record that
+// the ClusteringModel's MiningSchema finds invalid is an invalid result and
+// does not validate (it used to be scored with the invalid value).
+static void prepare_results() {
+  const auto knn = [](const std::string& attrs) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double">
+      <Interval closure="closedClosed" leftMargin="0" rightMargin="10"/>
+    </DataField>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>
+  <NearestNeighborModel functionName="regression" numberOfNeighbors="1" continuousScoringMethod="average">
+    <MiningSchema><MiningField name="x")" + attrs + R"(/><MiningField name="y" usageType="target"/></MiningSchema>
+    <LocalTransformations>
+      <DerivedField name="dx" optype="continuous" dataType="double">
+        <Apply function="*"><FieldRef field="x"/><Constant>2</Constant></Apply>
+      </DerivedField>
+    </LocalTransformations>
+    <TrainingInstances>
+      <InstanceFields><InstanceField field="x" column="x"/><InstanceField field="y" column="y"/></InstanceFields>
+      <InlineTable>
+        <row><x>1</x><y>1</y></row><row><x>11</x><y>2</y></row><row><x>4</x><y>4</y></row>
+      </InlineTable>
+    </TrainingInstances>
+    <ComparisonMeasure kind="distance"><euclidean/></ComparisonMeasure>
+    <KNNInputs><KNNInput field="dx"/></KNNInputs>
+  </NearestNeighborModel>
+</PMML>)";
+  };
+  const cpmml::Input valid{{"x", "9"}};
+  {
+    cpmml::Model model = load(knn(""));
+    CHECK(throws<cpmml::InvalidValueException>([&] { model.evaluate(valid); }));
+    CHECK(!model.validate(valid));
+  }
+  {
+    cpmml::Model model = load(knn(R"( invalidValueTreatment="asIs")"));
+    CHECK(model.evaluate(valid).as_double() == 2.0);
+    CHECK(model.validate(valid));
+  }
+  // Only a cell that reaches a KNNInput is an input of the computation: a
+  // column u (a MiningField with an Interval, the default treatment) whose
+  // cell 50 is invalid leaves every record valid when no KNNInput reads it,
+  // directly or through a DerivedField (JPMML 1.7.7 alike when nothing reads
+  // u: 1.0 and 4.0; it fails every record when a DerivedField no KNNInput
+  // reads does, D65), and fails every record when the KNNInput reads it.
+  const auto knn_u = [](const std::string& dx, const std::string& extra) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double">
+      <Interval closure="closedClosed" leftMargin="0" rightMargin="10"/>
+    </DataField>
+    <DataField name="y" optype="continuous" dataType="double"/>
+    <DataField name="u" optype="continuous" dataType="double">
+      <Interval closure="closedClosed" leftMargin="0" rightMargin="10"/>
+    </DataField>
+  </DataDictionary>
+  <NearestNeighborModel functionName="regression" numberOfNeighbors="1" continuousScoringMethod="average">
+    <MiningSchema>
+      <MiningField name="x"/><MiningField name="u"/><MiningField name="y" usageType="target"/>
+    </MiningSchema>
+    <LocalTransformations>
+      <DerivedField name="dx" optype="continuous" dataType="double">)" + dx + R"(</DerivedField>)" + extra + R"(
+    </LocalTransformations>
+    <TrainingInstances>
+      <InstanceFields>
+        <InstanceField field="x" column="x"/><InstanceField field="y" column="y"/><InstanceField field="u" column="u"/>
+      </InstanceFields>
+      <InlineTable>
+        <row><x>1</x><y>1</y><u>50</u></row><row><x>3</x><y>2</y><u>1</u></row><row><x>4</x><y>4</y><u>1</u></row>
+      </InlineTable>
+    </TrainingInstances>
+    <ComparisonMeasure kind="distance"><euclidean/></ComparisonMeasure>
+    <KNNInputs><KNNInput field="dx"/></KNNInputs>
+  </NearestNeighborModel>
+</PMML>)";
+  };
+  const std::string twice_x = R"(<Apply function="*"><FieldRef field="x"/><Constant>2</Constant></Apply>)";
+  const std::string side =
+      R"(<DerivedField name="du" optype="continuous" dataType="double">)"
+      R"(<Apply function="*"><FieldRef field="u"/><Constant>2</Constant></Apply></DerivedField>)";
+  const cpmml::Input low{{"x", "1"}, {"u", "1"}};
+  const cpmml::Input high{{"x", "9"}, {"u", "1"}};
+  for (const auto& extra : {std::string(), side}) {
+    cpmml::Model model = load(knn_u(twice_x, extra));
+    CHECK(model.evaluate(low).as_double() == 1.0);
+    CHECK(model.evaluate(high).as_double() == 4.0);
+    CHECK(model.validate(high));
+  }
+  {
+    cpmml::Model model = load(knn_u(R"(<Apply function="+"><FieldRef field="x"/>)"
+                                    R"(<Apply function="*"><FieldRef field="u"/><Constant>0</Constant></Apply></Apply>)",
+                                    ""));
+    CHECK(throws<cpmml::InvalidValueException>([&] { model.evaluate(low); }));
+    CHECK(!model.validate(low));
+  }
+  const std::string anomaly = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double">
+      <Interval closure="closedClosed" leftMargin="-10" rightMargin="10"/>
+    </DataField>
+    <DataField name="z" optype="continuous" dataType="double"/>
+    <DataField name="a" optype="continuous" dataType="double"/>
+  </DataDictionary>
+  <AnomalyDetectionModel functionName="regression" algorithmType="clusterMeanDist">
+    <MiningSchema>
+      <MiningField name="x" invalidValueTreatment="asIs"/><MiningField name="z"/>
+      <MiningField name="a" usageType="predicted"/>
+    </MiningSchema>
+    <ClusteringModel functionName="clustering" modelClass="centerBased" numberOfClusters="1">
+      <MiningSchema>
+        <MiningField name="x"/><MiningField name="z"/><MiningField name="a" usageType="predicted"/>
+      </MiningSchema>
+      <ComparisonMeasure kind="distance"><cityBlock/></ComparisonMeasure>
+      <ClusteringField field="x"/><ClusteringField field="z"/>
+      <Cluster id="1"><Array n="2" type="real">0 0</Array></Cluster>
+    </ClusteringModel>
+    <MeanClusterDistances><Array n="1" type="real">2</Array></MeanClusterDistances>
+  </AnomalyDetectionModel>
+</PMML>)";
+  {
+    cpmml::Model model = load(anomaly);
+    const cpmml::Input ok{{"x", "1"}, {"z", "1"}};
+    const cpmml::Input bad{{"x", "20"}, {"z", "1"}};
+    CHECK(model.evaluate(ok).as_double() == 1.0);
+    CHECK(model.validate(ok));
+    CHECK(throws<cpmml::InvalidValueException>([&] { model.evaluate(bad); }));
+    CHECK(!model.validate(bad));
+  }
+}
+
 // P6.8 (B39): a NaN Value is no member of the field's valid or invalid
 // Value set (it broke the ordering of its std::set<double>), and NaN inputs
 // are decided by DataField::nan_valid. The default invalidValueTreatment,
@@ -3231,6 +3372,7 @@ int main() {
   ordinal_value_unknown();
   ordinal_numeric_order();
   document_empty_cells();
+  prepare_results();
   nan_value_lists();
   datafield_value_not_of_type();
   text_content();

@@ -14,6 +14,7 @@
 #include <numeric>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "bind/load_scope.h"
@@ -96,6 +97,12 @@ class NearestNeighborModel : public InternalModel {
   std::vector<std::string> training_instance_ids;  // per-instance ID (instanceIdVariable)
   std::vector<std::string> classes;
   std::vector<size_t> class_train_counts;  // aligned to classes; the spec's first tie-break
+  // A training instance read through the MiningSchema (KNNInputs over
+  // DerivedFields) whose cell, in a field that reaches a KNNInput, is invalid
+  // under the default invalidValueTreatment, returnInvalid: the message every
+  // record fails with, empty when there is none (P6.24, B79, D65; see
+  // parse_training_instances).
+  std::string invalid_training;
 
   // --- Constructors ---
 
@@ -159,6 +166,8 @@ class NearestNeighborModel : public InternalModel {
   }
 
   inline std::unique_ptr<InternalScore> score_raw(const Sample& sample) const override {
+    if (!invalid_training.empty()) [[unlikely]]
+      invalid_training_instance();
     if (has_missing_input(sample)) return std::make_unique<InternalScore>();
     const Query query = build_query(sample);
     std::vector<std::pair<double, int>> neighbors;
@@ -205,6 +214,8 @@ class NearestNeighborModel : public InternalModel {
   }
 
   inline std::string predict_raw(const Sample& sample) const override {
+    if (!invalid_training.empty()) [[unlikely]]
+      invalid_training_instance();
     if (has_missing_input(sample)) return "";
     const Query query = build_query(sample);
     std::vector<std::pair<double, int>> neighbors;
@@ -218,7 +229,17 @@ class NearestNeighborModel : public InternalModel {
     return classify(neighbors);
   }
 
+  // A record does not validate where the model cannot score any record: a
+  // training instance invalid under returnInvalid (invalid_training).
+  inline bool validate(const std::unordered_map<std::string, std::string>& sample) const {
+    return invalid_training.empty() && InternalModel::validate(sample);
+  }
+
  private:
+  [[noreturn]] [[gnu::cold]] [[gnu::noinline]] void invalid_training_instance() const {
+    throw cpmml::InvalidValueException(invalid_training);
+  }
+
   // --- Parsing ---
 
   void parse_metric(const XmlNode& node) {
@@ -305,9 +326,33 @@ class NearestNeighborModel : public InternalModel {
         feat_cols.push_back(field_to_col.at(ki.field_name));
     }
 
+    // The MiningFields a training cell reaches a KNNInput through: the
+    // KNNInputs and, transitively, every field their DerivedFields read. The
+    // distance aggregates over the KNNInputs alone (KNN.html: they "define the
+    // fields used to query the k-NN model"; the TrainingInstances "will have
+    // to be transformed together with the KNNInputs"), so only a cell of one
+    // of these can make the result invalid (D65).
+    std::vector<const MiningField*> knn_reached;
+    if (uses_derived_inputs) {
+      std::unordered_set<std::string> reached;
+      std::vector<std::string> pending;
+      for (const auto& ki : knn_inputs) pending.push_back(ki.field_name);
+      while (!pending.empty()) {
+        std::string name = std::move(pending.back());
+        pending.pop_back();
+        if (!reached.insert(name).second) continue;
+        if (transformation_dictionary.contains(name))
+          for (const auto& input : transformation_dictionary[name].expression->inputs) pending.push_back(input);
+      }
+      for (const auto& mf : mining_schema.miningfields)
+        if (reached.count(mf.name)) knn_reached.push_back(&mf);
+    }
+
     // Read rows from InlineTable
     std::vector<Eigen::VectorXd> rows;
+    size_t row_number = 0;
     for (const auto& xml_row : ti.get_child("InlineTable").get_childs("row")) {
+      ++row_number;
       if (uses_derived_inputs) {
         // Apply LocalTransformations to compute derived features from raw training data.
         // A cell is the document's own data, not an input: an empty one (no
@@ -324,7 +369,40 @@ class NearestNeighborModel : public InternalModel {
           if (!empty) raw_input[field] = std::move(text);
         }
         Sample train_sample = base_sample;
-        mining_schema.prepare(train_sample, raw_input);
+        // The training instances "will also need to be transformed together
+        // with the k-NN input" (KNN.html, InstanceField), and "All data
+        // entering a model must pass through the MiningSchema"
+        // (MiningSchema.html), so a cell invalid under the default
+        // invalidValueTreatment takes returnInvalid: "when an invalid input is
+        // encountered, the model should return a value indicating an invalid
+        // result has been returned". That input is the document's, part of
+        // every record's computation, so every record is an invalid result
+        // (score, predict and validate); the document still loads, as it did
+        // when the field prepare returns was dropped here and the invalid
+        // value scored as given (P6.24, B79, D65). JPMML 1.7.7 alike: it
+        // loads the document and fails every evaluation, ValueCheckException
+        // "Field "x" cannot accept invalid value 20.0". Only a cell that
+        // reaches a KNNInput (knn_reached) is an input of that computation; a
+        // column no KNNInput reads is transformed into nothing the model
+        // scores with, so its invalid cell leaves the result valid, as before
+        // (JPMML 1.7.7 alike when no field of the model reads the column; it
+        // fails every record when a DerivedField that no KNNInput reads does,
+        // D65). An explicit returnInvalid and a malformed cell throw in
+        // prepare, a load error as before; an empty cell is missing (D54).
+        if (mining_schema.prepare(train_sample, raw_input) && invalid_training.empty()) {
+          for (const MiningField* mf : knn_reached) {
+            const auto found = raw_input.find(mf->name);
+            if (found == raw_input.cend() || mf->field_usage_type.value == FieldUsageType::FieldUsageTypeValue::TARGET ||
+                mf->field_usage_type.value == FieldUsageType::FieldUsageTypeValue::GROUP)
+              continue;
+            Value scratch;
+            if (MiningSchema::prepare_field(*mf, scratch, &found->second)) {
+              invalid_training = "Invalid value for field: " + mf->name + " (training instance " +
+                                 std::to_string(row_number) + ", \"" + found->second + "\")";
+              break;
+            }
+          }
+        }
         if (!transformation_dictionary.empty)
           for (const auto& df_name : derivedfields_dag)
             transformation_dictionary[df_name].prepare(train_sample);

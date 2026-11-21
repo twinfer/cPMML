@@ -348,7 +348,9 @@ class AssociationModel : public InternalModel {
     };
     Value value;
     if (basket == nullptr) {
-      MiningSchema::prepare_field(field, value, nullptr);
+      // An absent basket: the field's missing value, as prepare_field gives
+      // an absent input (never an invalid one).
+      value = field.handle_missing();
       add(value);
       return active;
     }

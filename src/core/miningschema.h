@@ -112,8 +112,10 @@ class MiningSchema {
   // caller fails the record with it once the TransformationDictionary is
   // evaluated (InternalModel::invalid_input, B45), as MiningSchema::validate
   // did before P6.14. An explicit invalidValueTreatment="returnInvalid"
-  // throws here (MiningField::handle_invalid), as it always did.
-  const MiningField* prepare(Sample& sample, const std::unordered_map<std::string, std::string>& input) const {
+  // throws here (MiningField::handle_invalid), as it always did. Every
+  // caller must handle the field it returns ([[nodiscard]], P6.24, B79).
+  [[nodiscard]] const MiningField* prepare(Sample& sample,
+                                           const std::unordered_map<std::string, std::string>& input) const {
 #ifdef DEBUG
     std::cout << "BEFORE MINING SCHEMA PREPARATION: " << sample << std::endl;
 #endif
@@ -140,7 +142,8 @@ class MiningSchema {
   // returnInvalid), which the caller turns into the record's failure; an
   // explicit returnInvalid throws here. The target's actual value, which
   // prepare() skips, goes through it too (InternalModel::score, P6.18, B70).
-  inline static bool prepare_field(const MiningField& miningfield, Value& slot, const std::string* raw_input) {
+  [[nodiscard]] inline static bool prepare_field(const MiningField& miningfield, Value& slot,
+                                                 const std::string* raw_input) {
     if (raw_input == nullptr) {  // field is absent
       slot = miningfield.handle_missing();
       return false;

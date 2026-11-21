@@ -166,11 +166,19 @@ class ClusteringModel : public InternalModel {
   Nearest nearest(const std::unordered_map<std::string, std::string>& sample) const {
     const cpmml::StringScope strings_scope(cpmml::StringScope::Scoring{}, *strings);
     Sample internal_sample = base_sample;
-    mining_schema.prepare(internal_sample, sample);
+    // An input invalid under the default invalidValueTreatment fails the
+    // record, as in InternalModel::score and predict, which the other
+    // AnomalyDetectionModel algorithms reach (MiningSchema.html: returnInvalid
+    // "specifies that, when an invalid input is encountered, the model should
+    // return a value indicating an invalid result has been returned"). The
+    // field prepare returns used to be dropped here, so clusterMeanDist scored
+    // the invalid value as given (P6.24, B79).
+    const MiningField* invalid = mining_schema.prepare(internal_sample, sample);
     if (!transformation_dictionary.empty)
       for (const auto& derivedfield_name : derivedfields_dag)
         transformation_dictionary[derivedfield_name].prepare(internal_sample);
 
+    if (invalid) invalid_input(*invalid, sample);
     if (has_missing_input(internal_sample)) return Nearest{0, std::numeric_limits<double>::quiet_NaN(), false};
     return nearest_of(internal_sample);
   }
