@@ -2683,7 +2683,9 @@ static void trailing_blanks() {
   CHECK(throws<cpmml::InvalidValueException>([&] { model.evaluate(input("a\xc2\xa0", "b", "x")); }));
 
   // The residual's actual value of a categorical string target: blanks only
-  // is the empty string "" is (P6.8, B37).
+  // is the empty string "" is (P6.8, B37). Neither is a Value of t, so under
+  // the default invalidValueTreatment returnInvalid both fail the record, as
+  // an input's would (P6.18, B70); asIs keeps them, the same value.
   const cpmml::Model clf = load(R"(<?xml version="1.0" encoding="UTF-8"?>
 <PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
   <DataDictionary>
@@ -2691,7 +2693,7 @@ static void trailing_blanks() {
     <DataField name="t" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/></DataField>
   </DataDictionary>
   <TreeModel functionName="classification">
-    <MiningSchema><MiningField name="x"/><MiningField name="t" usageType="target"/></MiningSchema>
+    <MiningSchema><MiningField name="x"/><MiningField name="t" usageType="target" invalidValueTreatment="asIs"/></MiningSchema>
     <Output><OutputField name="r" optype="continuous" dataType="double" feature="residual" targetField="t"/></Output>
     <Node score="a"><True/>
       <ScoreDistribution value="a" recordCount="40"/><ScoreDistribution value="b" recordCount="10"/>

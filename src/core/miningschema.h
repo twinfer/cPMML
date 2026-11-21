@@ -122,60 +122,70 @@ class MiningSchema {
       if (miningfield.field_usage_type.value != FieldUsageType::FieldUsageTypeValue::TARGET &&
           miningfield.field_usage_type.value != FieldUsageType::FieldUsageTypeValue::GROUP) {
         const auto found = input.find(miningfield.name);
-        if (found == input.cend()) {  // field is absent
-          sample.change_value(miningfield.index, miningfield.handle_missing());
-          continue;
-        }
-        // A categorical string input without its trailing blanks (P6.6).
-        const std::string_view raw = miningfield.input_text(found->second);
-        // A token the DataDictionary declared as a missing marker is missing
-        // input, not data: it takes the same path as an absent field. Any
-        // other text is read, "" included (P6.8, B37): the empty string of a
-        // string field, a malformed value of any other type
-        // (MiningField::parse_input).
-        if (miningfield.is_missing_marker(raw)) {
-          sample.change_value(miningfield.index, miningfield.handle_missing());
-          continue;
-        }
-        // Text that does not read as the field's dataType is an invalid value.
-        // It used to be caught here as a conversion failure and treated as
-        // missing -- and "3abc" read as 3 and was not caught at all. The same
-        // catch turned returnInvalid's exception into a missing value.
-        Value& slot = sample[miningfield.index].value;
-        switch (miningfield.parse_input(raw, slot)) {
-          case MiningField::InputStatus::MALFORMED:
-            slot = miningfield.handle_malformed(raw);
-            continue;
-          case MiningField::InputStatus::VALID:
-            break;
-        }
-        // A value equal to a marker read in the field's type is missing too
-        // (P6.4, B6: on a double field "-999.0" is the marker -999), before
-        // validity: DataDictionary.html "any data that is outside the
-        // intervals will be considered invalid (except for discrete Values
-        // whose property attribute identify them as missing)".
-        if (miningfield.is_missing_value(slot)) {
-          sample.change_value(miningfield.index, miningfield.handle_missing());
-          continue;
-        }
-        if (miningfield.is_invalid(slot)) {
-          // Under the default treatment the record fails (returnInvalid);
-          // asIs keeps the value as given (P6.13, B64), which, being no valid
-          // value, is no outlier either (B66).
-          if (!miningfield.hasInvalidTreatment) {
-            if (!first_invalid) first_invalid = &miningfield;
-          } else {
-            slot = miningfield.handle_invalid(slot);
-          }
-          continue;
-        }
-        if (miningfield.hasOutlierTreatment && miningfield.is_outlier(slot)) slot = miningfield.handle_outlier(slot);
+        const bool invalid = prepare_field(miningfield, sample[miningfield.index].value,
+                                           found == input.cend() ? nullptr : &found->second);
+        if (invalid && !first_invalid) first_invalid = &miningfield;
       }
     }
 #ifdef DEBUG
     std::cout << "AFTER MINING SCHEMA PREPARATION: " << sample << std::endl;
 #endif
     return first_invalid;
+  }
+
+  // One MiningField's input through the treatments, in the order and by the
+  // rules prepare() states: `raw_input` is the input's text, nullptr when the
+  // field is absent; `slot` receives the field's value. Returns true when the
+  // input is invalid under the default invalidValueTreatment (no attribute:
+  // returnInvalid), which the caller turns into the record's failure; an
+  // explicit returnInvalid throws here. The target's actual value, which
+  // prepare() skips, goes through it too (InternalModel::score, P6.18, B70).
+  inline static bool prepare_field(const MiningField& miningfield, Value& slot, const std::string* raw_input) {
+    if (raw_input == nullptr) {  // field is absent
+      slot = miningfield.handle_missing();
+      return false;
+    }
+    // A categorical string input without its trailing blanks (P6.6).
+    const std::string_view raw = miningfield.input_text(*raw_input);
+    // A token the DataDictionary declared as a missing marker is missing
+    // input, not data: it takes the same path as an absent field. Any
+    // other text is read, "" included (P6.8, B37): the empty string of a
+    // string field, a malformed value of any other type
+    // (MiningField::parse_input).
+    if (miningfield.is_missing_marker(raw)) {
+      slot = miningfield.handle_missing();
+      return false;
+    }
+    // Text that does not read as the field's dataType is an invalid value.
+    // It used to be caught here as a conversion failure and treated as
+    // missing -- and "3abc" read as 3 and was not caught at all. The same
+    // catch turned returnInvalid's exception into a missing value.
+    switch (miningfield.parse_input(raw, slot)) {
+      case MiningField::InputStatus::MALFORMED:
+        slot = miningfield.handle_malformed(raw);
+        return false;
+      case MiningField::InputStatus::VALID:
+        break;
+    }
+    // A value equal to a marker read in the field's type is missing too
+    // (P6.4, B6: on a double field "-999.0" is the marker -999), before
+    // validity: DataDictionary.html "any data that is outside the
+    // intervals will be considered invalid (except for discrete Values
+    // whose property attribute identify them as missing)".
+    if (miningfield.is_missing_value(slot)) {
+      slot = miningfield.handle_missing();
+      return false;
+    }
+    if (miningfield.is_invalid(slot)) {
+      // Under the default treatment the record fails (returnInvalid);
+      // asIs keeps the value as given (P6.13, B64), which, being no valid
+      // value, is no outlier either (B66).
+      if (!miningfield.hasInvalidTreatment) return true;
+      slot = miningfield.handle_invalid(slot);
+      return false;
+    }
+    if (miningfield.hasOutlierTreatment && miningfield.is_outlier(slot)) slot = miningfield.handle_outlier(slot);
+    return false;
   }
 };
 

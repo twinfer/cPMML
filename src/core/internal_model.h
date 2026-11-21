@@ -105,6 +105,7 @@ class InternalModel {
         local_derivedfields(get_local_derivedfields(node)),
         is_scorable(check_scorable(node)) {
     set_shown();
+    reads_actual_target = declares_residual();
   }
 
   void set_shown() {
@@ -485,40 +486,53 @@ class InternalModel {
     // target field, so we have to do this separately.
     if (!mining_schema.target.empty) {
       auto it = sample.find(mining_schema.target.name);
-      // An absent actual value is missing; a given one is read as an input
-      // of the target's dataType, "" included (P6.8, B37): the empty string
-      // of a string target (JPMML 1.7.7: a class "" that is no predicted
-      // class, residual 0 - p), a malformed value of any other type.
-      //
-      // Only feature="residual" uses it, so as in JPMML 1.7.7 text that is not
-      // a value of that type fails the record (or takes the target's
-      // invalidValueTreatment) only when the model declares a residual; a
-      // model that never reads the column does not reject it.
-      //
-      // A categorical string's trailing blanks are dropped first (P6.6), so
-      // an actual value of blanks only is the empty string.
-      //
-      // A DataDictionary missing marker of the target is no actual value,
-      // the same as an absent one (P6.13, B63), by the rule inputs follow
-      // (MiningSchema::prepare, P6.4): MiningSchema.html "The DataDictionary
-      // allows for an optional list of values which indicate a missing
-      // value. E.g., the data source may use the string "-" or "NA". If such
-      // a value occurs in the input data, a PMML consumer must treat it as a
-      // missing value." Its text first (`?` on a double target), then, once
-      // read in the target's type, its value (`-999.0` is the marker -999).
       const MiningField& actual_field = mining_schema.target;
-      const std::string_view actual_text =
-          it != sample.end() ? actual_field.input_text(it->second) : std::string_view();
-      if (it != sample.end() && !actual_field.is_missing_marker(actual_text)) {
-        Value& actual = internal_sample[mining_schema.target_index].value;
-        switch (actual_field.parse_input(actual_text, actual)) {
-          case MiningField::InputStatus::VALID:
-            if (actual_field.is_missing_value(actual)) actual = Value();
-            break;
-          case MiningField::InputStatus::MALFORMED:
-            actual = declares_residual() ? actual_field.handle_malformed(it->second) : Value();
-            break;
-        }
+      Value& actual = internal_sample[mining_schema.target_index].value;
+      if (reads_actual_target) {
+        // The actual value is an input of the model like any other, and goes
+        // through the target MiningField's treatments as MiningSchema::prepare
+        // applies them to the other fields, by the same code
+        // (MiningSchema::prepare_field; P6.18, B70). MiningSchema.html: "All
+        // data entering a model must pass through the MiningSchema", whose
+        // MiningFields "define the usage of each field (active,
+        // supplementary, target, ...) as well as policies for treating
+        // missing, invalid or outlier values"; the target MiningField "is
+        // necessary when: ... The model needs to compute residual values as
+        // one of the outputs". So:
+        //  - an absent actual value or a DataDictionary missing marker of the
+        //    target (by text, `?`, or by value in the target's type, `-999.0`
+        //    for -999; P6.13, B63) is missing and takes missingValueReplacement
+        //    ("If this attribute is specified then a missing input value is
+        //    automatically replaced by the given value. That is, the model
+        //    itself works as if the given value was found in the original
+        //    input"), else stays missing and the residual has none;
+        //  - text that is no value of the target's dataType ("" included for
+        //    a non-string target, P6.8, B37) and a value outside the target's
+        //    Values or Intervals is an invalid value and takes
+        //    invalidValueTreatment ("This field specifies how invalid input
+        //    values are handled"): asMissing, asValue and asIs as for an
+        //    input; under returnInvalid, explicit or by default, the record
+        //    fails;
+        //  - a valid value takes the outlier treatment ("Outliers are valid
+        //    numeric values which are either greater than the specified
+        //    highValue or less than the specified lowValue").
+        // A categorical string's trailing blanks are dropped first (P6.6), so
+        // an actual value of blanks only is the empty string. JPMML 1.7.7
+        // agrees on every case but a missing actual value without a
+        // replacement, which fails its record (MissingFieldValueException).
+        if (MiningSchema::prepare_field(actual_field, actual, it != sample.end() ? &it->second : nullptr))
+          invalid_input(actual_field, sample);
+      } else if (it != sample.end()) {
+        // Only feature="residual" reads the actual value, so as in JPMML
+        // 1.7.7 a model that declares none does not judge the column (no
+        // treatment, no record failure): the slot keeps what it was given
+        // before P6.18, the value read in the target's type, and no value for
+        // a marker or for text that is no value of that type.
+        const std::string_view actual_text = actual_field.input_text(it->second);
+        if (!actual_field.is_missing_marker(actual_text) &&
+            (actual_field.parse_input(actual_text, actual) != MiningField::InputStatus::VALID ||
+             actual_field.is_missing_value(actual)))
+          actual = Value();
       }
     }
 
@@ -588,6 +602,10 @@ class InternalModel {
   }
 
   bool is_scorable = true;
+  // Whether an OutputField reads the target's actual value (feature=
+  // "residual"), fixed at load: only then is the actual value judged and
+  // treated by the target MiningField (P6.18).
+  bool reads_actual_target = false;
 
   inline bool declares_residual() const {
     for (const auto& of : output.raw_outputfields)
