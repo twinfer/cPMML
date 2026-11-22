@@ -300,7 +300,11 @@ class InternalModel {
     return names;
   }
 
-  inline bool validate(const std::unordered_map<std::string, std::string>& sample) const {
+  // Virtual (P6.33): a model that cannot score a record whose inputs are
+  // valid (a NearestNeighborModel with a training instance invalid under
+  // returnInvalid, D65) answers false, also as a segment of a MiningModel or
+  // the inner model of an AnomalyDetectionModel.
+  virtual bool validate(const std::unordered_map<std::string, std::string>& sample) const {
     const cpmml::StringScope strings_scope(cpmml::StringScope::Scoring{}, *strings);
     Sample internal_sample = base_sample;
     const MiningField* invalid = mining_schema.prepare(internal_sample, sample);
@@ -636,6 +640,12 @@ class InternalModel {
   }
 
   virtual std::unique_ptr<InternalScore> score_raw(const Sample& sample) const = 0;
+
+  // Whether this model, or a model nested in it, fails every record it
+  // scores: a NearestNeighborModel training instance invalid under
+  // returnInvalid (D65). EnsembleModel::validate asks it of its segments
+  // (P6.33).
+  virtual bool has_invalid_training() const { return false; }
 
   inline std::string predict(const std::unordered_map<std::string, std::string>& sample) const {
     const cpmml::StringScope strings_scope(cpmml::StringScope::Scoring{}, *strings);

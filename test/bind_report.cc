@@ -674,6 +674,69 @@ void rule_cases() {
                    "</TargetValueStat></TargetValueStats>"),
            {"W-CATEGORY-TRAILING-BLANKS"});
   }
+  {
+    // Design item P6.33 (B80): a KNN training cell is read through its
+    // MiningField, so an empty cell (D54), a missing marker and a malformed
+    // cell under asMissing or asValue are no E-VALUE-MALFORMED; a malformed
+    // cell under the default returnInvalid still is. Any other cell is read
+    // as document text, so its warnings stay: an integer "9.0" under asValue
+    // is W-TEXT-WIDENED, a categorical string "b " under asMissing
+    // W-CATEGORY-TRAILING-BLANKS (decision 8d).
+    const auto knn_of = [](const std::string& type, const std::string& optype, const std::string& content,
+                           const std::string& attrs, const std::string& cell) {
+      return pmml(field("x", type, optype, content) + field("y", "double"),
+                  "<NearestNeighborModel functionName=\"regression\" numberOfNeighbors=\"1\">\n<MiningSchema>" +
+                      mf("x", attrs) + mf("y", "usageType=\"target\"") +
+                      "</MiningSchema>\n<TrainingInstances><InstanceFields><InstanceField field=\"x\" column=\"x\"/>"
+                      "<InstanceField field=\"y\" column=\"y\"/></InstanceFields><InlineTable><row>" +
+                      cell +
+                      "<y>1</y></row></InlineTable></TrainingInstances>\n<ComparisonMeasure "
+                      "kind=\"distance\"><euclidean/></ComparisonMeasure>\n<KNNInputs><KNNInput "
+                      "field=\"x\"/></KNNInputs>\n</NearestNeighborModel>\n");
+    };
+    const auto knn = [&](const std::string& marker, const std::string& attrs, const std::string& cell) {
+      return knn_of("double", "continuous", marker, attrs, cell);
+    };
+    const std::string rule = "MiningSchema.html: \"All data entering a model must pass through the MiningSchema\" (P6.33)";
+    expect("knn-cell-malformed", rule, knn("", "", "<x>abc</x>"), {"E-VALUE-MALFORMED"});
+    expect("knn-cell-malformed-asvalue", rule,
+           knn("", "invalidValueTreatment=\"asValue\" invalidValueReplacement=\"9\"", "<x>abc</x>"), {});
+    expect("knn-cell-empty", rule + ", D54", knn("", "", "<x></x>"), {});
+    expect("knn-cell-marker", rule, knn("<Value value=\"NA\" property=\"missing\"/>", "", "<x>NA</x>"), {});
+    expect("knn-cell-widened-asvalue", rule + ", §3.4 rule 2",
+           knn_of("integer", "continuous", "", "invalidValueTreatment=\"asValue\" invalidValueReplacement=\"9\"",
+                  "<x>9.0</x>"),
+           {"W-TEXT-WIDENED"});
+    expect("knn-cell-blanks-asmissing", rule + ", decision 8d",
+           knn_of("string", "categorical", "<Value value=\"a\"/><Value value=\"b\"/>",
+                  "invalidValueTreatment=\"asMissing\"", "<x>b </x>"),
+           {"W-CATEGORY-TRAILING-BLANKS"});
+    // The target's cells go through the target's MiningField too (B89): an
+    // empty cell and a marker are missing, a malformed one under asValue is
+    // replaced; a malformed one under returnInvalid fails every record (D74)
+    // and stays E-VALUE-MALFORMED. A column the engine reads through no
+    // MiningField (a field that is no KNNInput, on the direct path) is
+    // judged as before.
+    const auto knn_y = [](const std::string& marker, const std::string& attrs, const std::string& cell,
+                          const std::string& extra = "") {
+      return pmml(field("x", "double") + field("y", "double", "continuous", marker) + field("s", "double"),
+                  "<NearestNeighborModel functionName=\"regression\" numberOfNeighbors=\"1\">\n<MiningSchema>" +
+                      mf("x") + mf("s", "usageType=\"supplementary\"") + mf("y", "usageType=\"target\" " + attrs) +
+                      "</MiningSchema>\n<TrainingInstances><InstanceFields><InstanceField field=\"x\" column=\"x\"/>"
+                      "<InstanceField field=\"s\" column=\"s\"/><InstanceField field=\"y\" column=\"y\"/>"
+                      "</InstanceFields><InlineTable><row><x>1</x>" +
+                      extra + cell +
+                      "</row></InlineTable></TrainingInstances>\n<ComparisonMeasure "
+                      "kind=\"distance\"><euclidean/></ComparisonMeasure>\n<KNNInputs><KNNInput "
+                      "field=\"x\"/></KNNInputs>\n</NearestNeighborModel>\n");
+    };
+    expect("knn-target-malformed", rule + ", D74", knn_y("", "", "<y>abc</y>"), {"E-VALUE-MALFORMED"});
+    expect("knn-target-malformed-asvalue", rule,
+           knn_y("", "invalidValueTreatment=\"asValue\" invalidValueReplacement=\"9\"", "<y>abc</y>"), {});
+    expect("knn-target-empty", rule + ", D54", knn_y("", "", "<y></y>"), {});
+    expect("knn-target-marker", rule, knn_y("<Value value=\"NA\" property=\"missing\"/>", "", "<y>NA</y>"), {});
+    expect("knn-cell-unread", rule, knn_y("", "", "<y>1</y>", "<s></s>"), {"E-VALUE-MALFORMED"});
+  }
   expect("set-nan", "§2.7, D26: a NaN key matches nothing",
          pmml(kNum, tree(kTree,
                          "<SimpleSetPredicate field=\"x\" booleanOperator=\"isIn\"><Array type=\"real\">1 "

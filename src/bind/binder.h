@@ -3667,6 +3667,50 @@ class Binder {
     note_unsupported(ctx, node, "no binder rule for it yet");
   }
 
+  // Whether a training cell of the column bound to `field` is judged by its
+  // field's type (design item P6.33, B80, B89), as the engine reads it
+  // (knnmodel.h): a cell the engine reads through its MiningField
+  // (`treated`: the target's, training_target; a KNNInput's on the direct
+  // path, direct_cell; any MiningField's but a target's or a group's on the
+  // derived path, MiningSchema::prepare) is no malformed text when it is
+  // empty (D54) or a DataDictionary missing marker, both missing values, nor
+  // when it is no value of the type under invalidValueTreatment asMissing or
+  // asValue, which replace it (MiningSchema.html: asValue "specifies that an
+  // invalid input value should be replaced with the value specified by
+  // attribute invalidValueReplacement"). Any other cell is judged as before,
+  // warnings included (an integer cell "9.0" under asValue is still
+  // W-TEXT-WIDENED): a malformed one is E-VALUE-MALFORMED, which the engine
+  // refuses (a KNNInput's: a load error) or fails every record with (the
+  // target's, D74). A column the engine does not read through a MiningField
+  // (a group field's, a DerivedField's, on the direct path a field that is no
+  // KNNInput) is judged as before.
+  bool training_cell_typed(const Binding* field, bool treated, std::string_view text) {
+    if (!treated || field->origin != Origin::MiningField) return true;
+    if (text.empty()) return false;
+    const Binding* data = field->source;
+    while (data && data->origin == Origin::MiningField) data = data->source;
+    if (data && data->origin == Origin::DataField)
+      for (pugi::xml_node v : data->declaration.children("Value"))
+        if (std::string_view(v.attribute("property").value()) == "missing" &&
+            std::string_view(v.attribute("value").value()) == text)
+          return false;
+    const std::string_view treatment = field->declaration.attribute("invalidValueTreatment").value();
+    if (treatment != "asMissing" && treatment != "asValue") return true;
+    return !field->type.type || read_document_text(*field->type.type, text, parse_ctx_).rule != TextRule::Malformed;
+  }
+
+  // Whether the engine reads the column bound to `field` through its
+  // MiningField (training_cell_typed): `knn_inputs` the KNNInput fields,
+  // `direct` whether every one of them is an InstanceField (knnmodel.h
+  // parse_training_instances).
+  static bool training_cell_treated(const Binding* field, bool direct,
+                                    const std::unordered_set<std::string_view>& knn_inputs) {
+    if (!field || field->origin != Origin::MiningField) return false;
+    if (field->target_usage) return true;
+    if (std::string_view(field->declaration.attribute("usageType").value()) == "group") return false;
+    return !direct || knn_inputs.count(field->name) > 0;
+  }
+
   void bind_training_instances(Ctx& ctx, pugi::xml_node node) {
     std::unordered_map<std::string, const Binding*> columns;
     for (pugi::xml_node c : node.children()) {
@@ -3686,13 +3730,28 @@ class Binder {
           columns.emplace(std::string(attr(inf, "column").value_or(*f)), b);
         }
       } else if (cn == "InlineTable") {
+        // The KNNInputs, and whether every one is an InstanceField (the
+        // direct path, knnmodel.h).
+        std::unordered_set<std::string_view> knn_inputs;
+        bool direct = true;
+        for (pugi::xml_node ki : ctx.model->element.child("KNNInputs").children("KNNInput")) {
+          const std::string_view f = ki.attribute("field").value();
+          knn_inputs.insert(f);
+          bool instance = false;
+          for (pugi::xml_node inf : node.child("InstanceFields").children("InstanceField"))
+            instance = instance || f == std::string_view(inf.attribute("field").value());
+          direct = direct && instance;
+        }
         // A cell is a value of its column's field (§3.4).
         for (pugi::xml_node row : c.children("row"))
           for (pugi::xml_node cell : row.children()) {
             if (cell.type() != pugi::node_element) continue;
             const auto it = columns.find(cell.name());
             if (it == columns.end() || !it->second) continue;
-            document_value(ctx, cell, it->second->type.type, xml::text(cell), "cell <" + it->first + ">", it->second);
+            if (training_cell_typed(it->second, training_cell_treated(it->second, direct, knn_inputs),
+                                    xml::text(cell)))
+              document_value(ctx, cell, it->second->type.type, xml::text(cell), "cell <" + it->first + ">",
+                             it->second);
             category_blanks(ctx, cell, it->second, xml::text(cell), "InlineTable cell <" + it->first + ">");
           }
       } else if (cn == "Extension") {

@@ -43,6 +43,10 @@ class EnsembleModel : public InternalModel {
   MultipleModelMethod multiplemodelmethod;
   Segments ensemble;
   std::function<std::unique_ptr<InternalScore>(const Sample&)> score_ensemble;
+  // A segment model, at any depth, fails every record it scores: a
+  // NearestNeighborModel training instance invalid under returnInvalid (D65;
+  // P6.33, validate).
+  bool invalid_training_segment = false;
 
   EnsembleModel() = default;
 
@@ -67,6 +71,7 @@ class EnsembleModel : public InternalModel {
                          multiplemodelmethod.value == MultipleModelMethod::MultipleModelMethodType::MODEL_CHAIN);
       ensemble.push_back(Segment(child, predicate_builder, model, ensemble.size() + 1));
       ensemble.back().has_outputs = declares_outputs(*model);
+      if (model->has_invalid_training()) invalid_training_segment = true;
     }
 
     // The weighted median is defined for positive weights, and JPMML 1.7.7
@@ -214,6 +219,38 @@ class EnsembleModel : public InternalModel {
     std::unique_ptr<InternalScore> score = score_ensemble(sample);
     MultipleModelMethod::drop_shadowed(*score, output);
     return score;
+  }
+
+  bool has_invalid_training() const override { return invalid_training_segment; }
+
+  // Design item P6.33 (choice (b) of P6.24): a record does not validate when
+  // its evaluation reaches a segment that fails every record it scores (a
+  // NearestNeighborModel with a training instance invalid under
+  // returnInvalid, D65), as evaluate then gives the invalid result
+  // (MiningSchema.html: returnInvalid "specifies that, when an invalid input
+  // is encountered, the model should return a value indicating an invalid
+  // result has been returned"). Which segments a record reaches is the
+  // method's and the predicates' answer (selectFirst stops at the first
+  // segment whose predicate is true; a modelChain's predicates may read an
+  // earlier segment's outputs), so such a document answers by scoring the
+  // record: an InvalidValueException is no validation, any other failure
+  // (a missing value, a math error) is not this function's question, which
+  // judges validity only. JPMML 1.7.7 alike in evaluation: under selectFirst
+  // a record that selects another segment is scored, one that selects the
+  // KNN segment fails (probe p6g/p6_33_knn_datafield_cells/probe m_first).
+  // Every other document takes InternalModel::validate alone, as before.
+  bool validate(const std::unordered_map<std::string, std::string>& sample) const override {
+    if (!InternalModel::validate(sample)) return false;
+    if (!invalid_training_segment) [[likely]]
+      return true;
+    try {
+      (void)score(sample);
+    } catch (const cpmml::InvalidValueException&) {
+      return false;
+    } catch (const cpmml::Exception&) {
+      return true;
+    }
+    return true;
   }
 
   // Whether a segment model declares an OutputField, itself or in one of its

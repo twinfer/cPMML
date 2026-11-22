@@ -3728,6 +3728,226 @@ static void segment_scope_fields() {
   }
 }
 
+// Design item P6.33 (B80, B88, B89, D65, D74, D75; choice (b) of P6.24): a
+// NearestNeighborModel whose KNNInputs are DataFields reads each training
+// cell through the KNNInput's MiningField, and every model its target cells
+// through the target's (MiningSchema.html: "All data entering a model must
+// pass through the MiningSchema"). A training value with no value is no
+// number: a record that needs it has no prediction (D75). A cell invalid
+// under returnInvalid, by default or written, makes every record an invalid
+// result, evaluate and validate alike, and the document loads; a MiningModel
+// answers validate as its evaluation does: false for a record that reaches
+// such a segment, true for one that does not (JPMML 1.7.7: selectFirst
+// scores a record that selects another segment, fails one that selects the
+// KNN segment).
+static void knn_direct_training_cells() {
+  const auto knn = [](const std::string& field, const std::string& attrs, const std::string& cell) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double">)" + field + R"(</DataField>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>
+  <NearestNeighborModel functionName="regression" numberOfNeighbors="1" continuousScoringMethod="average">
+    <MiningSchema><MiningField name="x")" + attrs + R"(/><MiningField name="y" usageType="target"/></MiningSchema>
+    <TrainingInstances>
+      <InstanceFields><InstanceField field="x" column="x"/><InstanceField field="y" column="y"/></InstanceFields>
+      <InlineTable>
+        <row><x>1</x><y>1</y></row><row>)" + cell + R"(<y>2</y></row><row><x>5</x><y>3</y></row>
+      </InlineTable>
+    </TrainingInstances>
+    <ComparisonMeasure kind="distance"><euclidean/></ComparisonMeasure>
+    <KNNInputs><KNNInput field="x"/></KNNInputs>
+  </NearestNeighborModel>
+</PMML>)";
+  };
+  const std::string interval = R"(<Interval closure="closedClosed" leftMargin="0" rightMargin="10"/>)";
+  const cpmml::Input eight{{"x", "8"}};
+  for (const std::string& attrs : {std::string(), std::string(R"( invalidValueTreatment="returnInvalid")")}) {
+    CHECK(load_error(knn(interval, attrs, "<x>20</x>")).empty());
+    cpmml::Model model = load(knn(interval, attrs, "<x>20</x>"));
+    CHECK(throws<cpmml::InvalidValueException>([&] { model.evaluate(eight); }));
+    CHECK(!model.validate(eight));
+  }
+  {
+    cpmml::Model model = load(knn(interval, R"( invalidValueTreatment="asValue" invalidValueReplacement="9")", "<x>20</x>"));
+    CHECK(model.evaluate(eight).as_double() == 2.0);
+    CHECK(model.validate(eight));
+  }
+  {
+    // asIs keeps the cell 20, so 5 is the nearest to 8.
+    cpmml::Model model = load(knn(interval, R"( invalidValueTreatment="asIs")", "<x>20</x>"));
+    CHECK(model.evaluate(eight).as_double() == 3.0);
+    CHECK(model.validate(eight));
+  }
+  // An absent and an empty cell are missing (D54) and take the replacement.
+  for (const std::string& cell : {std::string(), std::string("<x></x>")}) {
+    cpmml::Model model = load(knn("", R"( missingValueReplacement="9")", cell));
+    CHECK(model.evaluate(eight).as_double() == 2.0);
+  }
+  // A malformed cell is a load error under returnInvalid and asIs, as it was
+  // (MiningField::handle_malformed), and takes asValue's replacement.
+  CHECK(load_error(knn("", "", "<x>abc</x>")) == "\"abc\" is not a valid double");
+  CHECK(load_error(knn("", R"( invalidValueTreatment="asIs")", "<x>abc</x>")) == "\"abc\" is not a valid double");
+  CHECK(load(knn("", R"( invalidValueTreatment="asValue" invalidValueReplacement="9")", "<x>abc</x>"))
+            .evaluate(eight)
+            .as_double() == 2.0);
+  // An integer cell is document text (§3.4 K1), as before: "9.0" is 9.
+  {
+    std::string doc = knn("", "", "<x>9.0</x>");
+    doc.replace(doc.find(R"(dataType="double">)"), 18, R"(dataType="integer">)");
+    CHECK(load(doc).evaluate(eight).as_double() == 2.0);
+  }
+  // A cell with no value after its MiningField (a marker under asIs, an
+  // empty cell, both without a replacement) is no number (D75, B88): every
+  // record with the input has no prediction, and validates (a missing value
+  // is not an invalid one).
+  for (const std::string& cell : {std::string("<x>NA</x>"), std::string("<x></x>")}) {
+    cpmml::Model model = load(knn(R"(<Value value="NA" property="missing"/>)", R"( invalidValueTreatment="asIs")", cell));
+    CHECK(model.evaluate(eight).empty());
+    CHECK(model.evaluate(cpmml::Input{{"x", "0"}}).empty());
+    CHECK(model.validate(eight));
+  }
+
+  // The target's cells (B89).
+  const auto knn_y = [](const std::string& field, const std::string& attrs, const std::string& cell,
+                        const std::string& function = "regression") {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" )" + field + R"(</DataField>
+  </DataDictionary>
+  <NearestNeighborModel functionName=")" + function + R"(" numberOfNeighbors="1">
+    <MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target")" + attrs + R"(/></MiningSchema>
+    <TrainingInstances>
+      <InstanceFields><InstanceField field="x" column="x"/><InstanceField field="y" column="y"/></InstanceFields>
+      <InlineTable>
+        <row><x>1</x><y>1</y></row><row><x>2</x>)" + cell + R"(</row><row><x>5</x><y>3</y></row>
+      </InlineTable>
+    </TrainingInstances>
+    <ComparisonMeasure kind="distance"><euclidean/></ComparisonMeasure>
+    <KNNInputs><KNNInput field="x"/></KNNInputs>
+  </NearestNeighborModel>
+</PMML>)";
+  };
+  const std::string dbl = R"(optype="continuous" dataType="double">)";
+  const std::string dbl_iv = dbl + interval;
+  const cpmml::Input two{{"x", "2"}};
+  const cpmml::Input zero{{"x", "0"}};
+  for (const std::string& attrs : {std::string(), std::string(R"( invalidValueTreatment="returnInvalid")")}) {
+    // Invalid (outside the Interval) or malformed: every record invalid, the
+    // document loads (D74).
+    for (const std::string& doc : {knn_y(dbl_iv, attrs, "<y>20</y>"), knn_y(dbl, attrs, "<y>abc</y>")}) {
+      CHECK(load_error(doc).empty());
+      cpmml::Model model = load(doc);
+      CHECK(throws<cpmml::InvalidValueException>([&] { model.evaluate(zero); }));
+      CHECK(!model.validate(zero));
+    }
+  }
+  CHECK(load(knn_y(dbl_iv, R"( invalidValueTreatment="asIs")", "<y>20</y>")).evaluate(two).as_double() == 20.0);
+  CHECK(load(knn_y(dbl_iv, R"( invalidValueTreatment="asValue" invalidValueReplacement="9")", "<y>20</y>"))
+            .evaluate(two)
+            .as_double() == 9.0);
+  CHECK(load(knn_y(dbl, R"( invalidValueTreatment="asValue" invalidValueReplacement="9")", "<y>abc</y>"))
+            .evaluate(two)
+            .as_double() == 9.0);
+  CHECK(load(knn_y(dbl, R"( outliers="asExtremeValues" highValue="4")", "<y>20</y>")).evaluate(two).as_double() ==
+        4.0);
+  // Missing: absent, empty, a marker by text or by value, replaced or not.
+  const std::string marker = dbl + R"(<Value value="-999" property="missing"/><Value value="NA" property="missing"/>)";
+  for (const std::string& cell : {std::string(), std::string("<y></y>"), std::string("<y>NA</y>"),
+                                  std::string("<y>-999.0</y>")}) {
+    CHECK(load(knn_y(marker, R"( missingValueReplacement="7")", cell)).evaluate(two).as_double() == 7.0);
+    cpmml::Model model = load(knn_y(marker, "", cell));
+    CHECK(model.evaluate(two).empty());              // the neighbour has no target value (D75)
+    CHECK(model.evaluate(zero).as_double() == 1.0);  // another neighbour
+  }
+  // Classification: a class outside the target's Values.
+  {
+    const std::string cls = R"(optype="categorical" dataType="string"><Value value="1"/><Value value="3"/>)";
+    cpmml::Model invalid = load(knn_y(cls, "", "<y>2</y>", "classification"));
+    CHECK(throws<cpmml::InvalidValueException>([&] { invalid.evaluate(zero); }));
+    CHECK(load(knn_y(cls, R"( invalidValueTreatment="asValue" invalidValueReplacement="3")", "<y>2</y>",
+                     "classification"))
+              .evaluate(two)
+              .as_string() == "3");
+    CHECK(load(knn_y(cls, R"( invalidValueTreatment="asIs")", "<y>2</y>", "classification")).evaluate(two).as_string() ==
+          "2");
+    // A missing class is no class: the neighbour gives no prediction.
+    cpmml::Model missing = load(knn_y(cls, "", "<y></y>", "classification"));
+    CHECK(missing.evaluate(two).empty());
+    CHECK(missing.evaluate(zero).as_string() == "1");
+  }
+
+  const auto mining = [](const std::string& method, const std::string& predicate) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double">
+      <Interval closure="closedClosed" leftMargin="0" rightMargin="10"/>
+    </DataField>
+    <DataField name="w" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>
+  <MiningModel functionName="regression">
+    <MiningSchema><MiningField name="x"/><MiningField name="w"/><MiningField name="y" usageType="target"/></MiningSchema>
+    <Segmentation multipleModelMethod=")" + method + R"(">
+      <Segment id="1">)" + predicate + R"(
+        <NearestNeighborModel functionName="regression" numberOfNeighbors="1" continuousScoringMethod="average">
+          <MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+          <TrainingInstances>
+            <InstanceFields><InstanceField field="x" column="x"/><InstanceField field="y" column="y"/></InstanceFields>
+            <InlineTable><row><x>1</x><y>1</y></row><row><x>20</x><y>2</y></row></InlineTable>
+          </TrainingInstances>
+          <ComparisonMeasure kind="distance"><euclidean/></ComparisonMeasure>
+          <KNNInputs><KNNInput field="x"/></KNNInputs>
+        </NearestNeighborModel>
+      </Segment>
+      <Segment id="2"><True/>
+        <RegressionModel functionName="regression">
+          <MiningSchema><MiningField name="w"/><MiningField name="y" usageType="target"/></MiningSchema>
+          <RegressionTable intercept="3"><NumericPredictor name="w" coefficient="1"/></RegressionTable>
+        </RegressionModel>
+      </Segment>
+    </Segmentation>
+  </MiningModel>
+</PMML>)";
+  };
+  const cpmml::Input other{{"x", "1"}, {"w", "1"}};
+  const cpmml::Input reaches{{"x", "1"}, {"w", "-1"}};
+  const cpmml::Input refused{{"x", "11"}, {"w", "1"}};
+  {
+    cpmml::Model model = load(mining("selectFirst", R"(<SimplePredicate field="w" operator="lessThan" value="0"/>)"));
+    CHECK(model.evaluate(other).as_double() == 4.0);
+    CHECK(model.validate(other));
+    CHECK(throws<cpmml::InvalidValueException>([&] { model.evaluate(reaches); }));
+    CHECK(!model.validate(reaches));
+    CHECK(!model.validate(refused));  // the MiningModel's own input, as before
+  }
+  {
+    cpmml::Model model = load(mining("average", "<True/>"));
+    CHECK(throws<cpmml::InvalidValueException>([&] { model.evaluate(other); }));
+    CHECK(!model.validate(other));
+  }
+  {
+    // Nested: the MiningModel is itself a segment of a MiningModel.
+    std::string doc = mining("average", "<True/>");
+    const std::string open = R"(<MiningModel functionName="regression">)";
+    const size_t at = doc.find(open);
+    const size_t end = doc.find("</MiningModel>");
+    const std::string inner = doc.substr(at, end + 14 - at);
+    const std::string outer = open +
+                              R"(<MiningSchema><MiningField name="x"/><MiningField name="w"/><MiningField name="y" usageType="target"/></MiningSchema>)"
+                              R"(<Segmentation multipleModelMethod="selectFirst"><Segment id="o"><True/>)" +
+                              inner + "</Segment></Segmentation></MiningModel>";
+    doc.replace(at, end + 14 - at, outer);
+    cpmml::Model model = load(doc);
+    CHECK(throws<cpmml::InvalidValueException>([&] { model.evaluate(other); }));
+    CHECK(!model.validate(other));
+  }
+}
+
 int main() {
   segment_scope_fields();
   bound_predicates();
@@ -3762,6 +3982,7 @@ int main() {
   naivebayes_distributions();
   naivebayes_stat_classes();
   target_category_blanks();
+  knn_direct_training_cells();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;
