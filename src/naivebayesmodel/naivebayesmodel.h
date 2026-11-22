@@ -117,8 +117,15 @@ class NaiveBayesModel : public InternalModel {
     const XmlNode bo = node.get_child("BayesOutput");
     double total = 0.0;
     std::vector<std::pair<std::string, double>> counts;
-    for (const auto& tvc : bo.get_child("TargetValueCounts").get_childs("TargetValueCount")) {
-      const std::string cls = tvc.required_attribute("value");
+    // P6.28: two classes read as one are a load error (bind/load_scope.h
+    // require_distinct_target_classes), here and in the tables below.
+    const auto output_counts = bo.get_child("TargetValueCounts").get_childs("TargetValueCount");
+    cpmml::bind::require_distinct_target_classes(output_counts, "value", "the TargetValueCounts of the BayesOutput");
+    for (const auto& tvc : output_counts) {
+      // P6.28: a categorical string target's class without its trailing
+      // blanks (bind/load_scope.h target_category_text), as every class text
+      // of the model (the PairCounts' and TargetValueStats' below).
+      const std::string cls = cpmml::bind::target_category_text(tvc, tvc.required_attribute("value"));
       const double cnt = tvc.required_double_attribute("count");
       classes.push_back(cls);
       counts.emplace_back(cls, cnt);
@@ -160,8 +167,12 @@ class NaiveBayesModel : public InternalModel {
         for (std::size_t i = 0; i < pair_counts.size(); i++) {
           const auto& pvc = pair_counts[i];
           const Value input_val = Value::document(texts[i], value_type);
-          for (const auto& tvc : pvc.get_child("TargetValueCounts").get_childs("TargetValueCount"))
-            di.counts[input_val.as_double()][tvc.required_attribute("value")] = tvc.required_double_attribute("count");
+          const auto pair_value_counts = pvc.get_child("TargetValueCounts").get_childs("TargetValueCount");
+          cpmml::bind::require_distinct_target_classes(pair_value_counts, "value",
+                                                       "the TargetValueCounts of a PairCounts");
+          for (const auto& tvc : pair_value_counts)
+            di.counts[input_val.as_double()][cpmml::bind::target_category_text(tvc, tvc.required_attribute("value"))] =
+                tvc.required_double_attribute("count");
         }
         di.class_totals.assign(classes.size(), 0.0);
         for (const auto& [v, cls_map] : di.counts)
@@ -179,8 +190,10 @@ class NaiveBayesModel : public InternalModel {
         ContinuousInput ci;
         ci.field_index = idx;
         ci.stats.assign(classes.size(), {});
-        for (const auto& tvs : bi.get_child("TargetValueStats").get_childs("TargetValueStat")) {
-          const std::string cls = tvs.required_attribute("value");
+        const auto value_stats = bi.get_child("TargetValueStats").get_childs("TargetValueStat");
+        cpmml::bind::require_distinct_target_classes(value_stats, "value", "the TargetValueStats of a BayesInput");
+        for (const auto& tvs : value_stats) {
+          const std::string cls = cpmml::bind::target_category_text(tvs, tvs.required_attribute("value"));
           const ContinuousInput::Stat stat = parse_stat(tvs, field, cls);
           // A TargetValueStat of no class of the BayesOutput is not read (as
           // before P6.23); a repeated class keeps the last one.

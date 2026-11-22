@@ -16,6 +16,7 @@
 #include <string_view>
 #include <unordered_map>
 
+#include "bind/load_scope.h"
 #include "fn/kernels.h"
 #include "internal_score.h"
 #include "math/misc.h"
@@ -181,8 +182,12 @@ class TargetValue {
 
   TargetValue() : has_display_value(false) {}
 
+  // P6.28: a categorical string target's class without its trailing blanks
+  // (bind/load_scope.h target_category_text); the target is the Target's
+  // field, else the model's.
   TargetValue(const XmlNode& node)
-      : value(node.get_attribute("value", "")),
+      : value(cpmml::bind::target_category_text(node, node.get_attribute("value", ""),
+                                                node.xml().parent().attribute("field").value())),
         has_display_value(node.exists_attribute("displayValue")),
         display_value(node.get_attribute("displayValue", "")),
         prior_probability(node.optional_double_attribute("priorProbability")),
@@ -193,6 +198,11 @@ class TargetValue {
   static std::vector<TargetValue> to_targetvalues(std::vector<XmlNode> nodes) {
     std::vector<TargetValue> result;
     for (const auto& node : nodes) result.push_back(TargetValue(node));
+    // P6.28: two TargetValues of a Target whose value reads as one class are
+    // a load error (bind/load_scope.h require_distinct_target_classes).
+    if (!nodes.empty())
+      cpmml::bind::require_distinct_target_classes(nodes, "value", "the TargetValues of a Target",
+                                                   nodes.front().xml().parent().attribute("field").value());
 
     return result;
   }

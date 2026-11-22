@@ -10,6 +10,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "bind/load_scope.h"
 #include "core/target.h"
 #include "outputexpression.h"
 #include "utils/lexical.h"
@@ -56,7 +57,10 @@ class Residual : public OutputExpression {
         target_index(target_name.empty() ? std::numeric_limits<size_t>::max() : indexer->get_index(target_name)),
         target_type(target_type.value),
         category(target_type),
-        target_value(node.get_attribute("value", "")),
+        // P6.28: a categorical string target's class without its trailing
+        // blanks (bind/load_scope.h output_category_text), as the actual
+        // value is (MiningField::input_text).
+        target_value(cpmml::bind::output_category_text(node, node.get_attribute("value", ""))),
         has_target_value(!target_value.empty()) {
     if (has_target_value) target_class = read_class(target_value);
   }

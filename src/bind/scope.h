@@ -93,6 +93,9 @@ struct Binding {
   std::uint32_t index = 0;            // position in its container, document order
   const Binding* source = nullptr;    // a MiningField: the binding it reads in the enclosing scope
   bool target_usage = false;          // a MiningField with usageType target or predicted
+  // An OutputField of feature predictedValue: the target whose class its
+  // value is (Binder::output_target; design item P6.28), else nullptr.
+  const Binding* predicts = nullptr;
   std::vector<const Binding*> reads;  // a DerivedField or OutputField: the fields its expression reads
 };
 

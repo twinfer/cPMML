@@ -9,6 +9,7 @@
 #ifndef CPMML_SRC_EXPRESSION_PROBABILITY_H_
 #define CPMML_SRC_EXPRESSION_PROBABILITY_H_
 
+#include "bind/load_scope.h"
 #include "core/target.h"
 #include "outputexpression.h"
 
@@ -42,7 +43,9 @@ class Probability : public OutputExpression {
   Probability(const XmlNode& node, const std::shared_ptr<Indexer>& indexer, const size_t& output_index,
               const DataType& output_type, const DataType& target_type)
       : OutputExpression(output_index, output_type, indexer),
-        target_value(node.get_attribute("value", "")),
+        // P6.28: a categorical string target's class without its trailing
+        // blanks (bind/load_scope.h output_category_text).
+        target_value(cpmml::bind::output_category_text(node, node.get_attribute("value", ""))),
         category(target_type) {}
 
   inline virtual std::optional<double> eval_double(const Sample& /*sample*/, const InternalScore& score) const override {

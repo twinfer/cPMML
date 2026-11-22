@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "bind/load_scope.h"
 #include "core/datadictionary.h"
 #include "core/internal_model.h"
 #include "core/internal_score.h"
@@ -58,7 +59,7 @@ class RuleSetModel : public InternalModel {
                const TransformationDictionary& transformation_dictionary, const std::shared_ptr<Indexer>& indexer)
       : InternalModel(node, data_dictionary, transformation_dictionary, indexer) {
     XmlNode ruleset_node = node.get_child("RuleSet");
-    default_score = ruleset_node.get_attribute("defaultScore", "");
+    default_score = cpmml::bind::target_category_text(ruleset_node, ruleset_node.get_attribute("defaultScore", ""));
     default_confidence = ruleset_node.get_double_attribute("defaultConfidence", 0.0);
 
     // Parse selection criterion (take first method if multiple present)
@@ -108,7 +109,9 @@ class RuleSetModel : public InternalModel {
       if (child.name() == "SimpleRule") {
         SimpleRule rule;
         rule.id = child.get_attribute("id", "");
-        rule.score = child.required_attribute("score");
+        // P6.28: a categorical string target's class without its trailing
+        // blanks (bind/load_scope.h target_category_text).
+        rule.score = cpmml::bind::target_category_text(child, child.required_attribute("score"));
         rule.confidence = child.get_double_attribute("confidence", 1.0);
         rule.weight = child.get_double_attribute("weight", 1.0);
 

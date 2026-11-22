@@ -1,0 +1,4 @@
+x,y,pc,eq
+-1,a,a,true
+1,b,b,false
+-0.5,a,a,true

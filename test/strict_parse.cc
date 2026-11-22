@@ -3394,6 +3394,172 @@ static void naivebayes_distributions() {
   }
 }
 
+// Design item P6.28, verification (decision (10n); D69, B84). A categorical
+// string target's class texts are read without their trailing blanks
+// (DataDictionary.html: "Trailing blanks in categorical input values are not
+// significant, and categorical values in PMML must not have trailing
+// blanks"). Two texts of one table of classes written differently that read
+// as one class (no target Value keeping them apart) are a load error, as the
+// distinct guard of the decision asks (E-KEY-DUPLICATE; Transformations.html:
+// "it is an error if the table entries used for matching are not unique"),
+// never a silent merge in which the later entry overwrites the earlier; and a
+// class text made only of blanks, which would read as the empty string that
+// the readers take for an absent attribute, is a load error
+// (E-VALUE-MALFORMED). The same text written twice, a Node score "a" beside
+// a ScoreDistribution "a ", and PCells "a" and "a " of different parameters
+// are not tables with two entries, and load.
+static void target_category_blanks() {
+  const auto doc = [](const std::string& values, const std::string& model) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="categorical" dataType="string">)" +
+           values + R"(</DataField>
+  </DataDictionary>)" +
+           model + "</PMML>";
+  };
+  const std::string mining = R"(<MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>)";
+  const auto regression = [&](const std::string& c1, const std::string& c2, const std::string& output = "") {
+    return R"(<RegressionModel functionName="classification" normalizationMethod="softmax">)" + mining + output +
+           R"(<RegressionTable intercept="0" targetCategory=")" + c1 +
+           R"("><NumericPredictor name="x" coefficient="1"/></RegressionTable>
+      <RegressionTable intercept="0" targetCategory=")" +
+           c2 + R"("><NumericPredictor name="x" coefficient="-1"/></RegressionTable>
+      <RegressionTable intercept="0" targetCategory="b"/></RegressionModel>)";
+  };
+  const auto has = [](const std::string& error, const char* code) { return error.find(code) != std::string::npos; };
+
+  // RegressionTables (the verification probe p6.pmml: base merged a and "a "
+  // into one class whose probabilities summed to 0.335).
+  CHECK(has(load_error(doc("", regression("a", "a "))), "E-KEY-DUPLICATE"));
+  CHECK(has(load_error(doc(R"(<Value value="a"/><Value value="b"/>)", regression("a", "a "))), "E-KEY-DUPLICATE"));
+  CHECK(loads(doc(R"(<Value value="a"/><Value value="a "/><Value value="b"/>)", regression("a", "a "))));
+  CHECK(loads(doc("", regression("a ", "c "))));
+  // The same text twice is not this rule's.
+  CHECK(loads(doc("", regression("a", "a"))));
+
+  // A class text of blanks only (the probe p4.pmml: an OutputField
+  // probability value=" " read as the predicted class's probability).
+  CHECK(has(load_error(doc("", regression(" ", "c"))), "E-VALUE-MALFORMED"));
+  const auto out = [](const std::string& feature, const std::string& value) {
+    return R"(<Output><OutputField name="o" optype="continuous" dataType="double" feature=")" + feature +
+           R"(" value=")" + value + R"("/></Output>)";
+  };
+  CHECK(has(load_error(doc("", regression("a", "c", out("probability", " ")))), "E-VALUE-MALFORMED"));
+  CHECK(has(load_error(doc("", regression("a", "c", out("residual", "\t")))), "E-VALUE-MALFORMED"));
+  CHECK(loads(doc("", regression("a", "c", out("probability", "a ")))));
+  // A Value of blanks only that names the class: read as the empty string.
+  CHECK(has(load_error(doc(R"(<Value value=" "/><Value value="b"/>)", regression(" ", "c"))), "E-VALUE-MALFORMED"));
+  // A numeric target is not read so.
+  {
+    std::string numeric = doc("", R"(<TreeModel functionName="regression">)" + mining +
+                                      R"(<Node score="1 "><True/></Node></TreeModel>)");
+    numeric.replace(numeric.find(R"(optype="categorical" dataType="string")"), 38,
+                    R"(optype="continuous" dataType="double")");
+    CHECK(loads(numeric));
+  }
+
+  // TreeModel.
+  const auto tree = [&](const std::string& score, const std::string& d1, const std::string& d2) {
+    return R"(<TreeModel functionName="classification">)" + mining + R"(<Node score="b"><True/><Node score=")" +
+           score + R"("><SimplePredicate field="x" operator="lessThan" value="0"/><ScoreDistribution value=")" + d1 +
+           R"(" recordCount="3"/><ScoreDistribution value=")" + d2 +
+           R"(" recordCount="1"/></Node><Node score="b"><True/></Node></Node></TreeModel>)";
+  };
+  // The probe p5.pmml: Node score=" " read as a Node without a score.
+  CHECK(has(load_error(doc("", tree(" ", "a", "b"))), "E-VALUE-MALFORMED"));
+  CHECK(has(load_error(doc("", tree("a", " ", "b"))), "E-VALUE-MALFORMED"));
+  CHECK(has(load_error(doc("", tree("a", "a", "a "))), "E-KEY-DUPLICATE"));
+  CHECK(loads(doc("", tree("a", "a ", "b"))));
+  CHECK(loads(doc("", tree("a ", "a", "b\t"))));
+
+  // NaiveBayes: the BayesOutput's, a PairCounts' and a TargetValueStats'
+  // classes.
+  const auto bayes = [&](const std::string& out1, const std::string& pair1, const std::string& stat1) {
+    std::string d = doc("", R"(<NaiveBayesModel functionName="classification" threshold="0.001">
+      <MiningSchema><MiningField name="c"/><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+      <BayesInputs>
+        <BayesInput fieldName="c"><PairCounts value="p"><TargetValueCounts><TargetValueCount value=")" +
+                            pair1 + R"(" count="6"/><TargetValueCount value="b" count="1"/></TargetValueCounts></PairCounts></BayesInput>
+        <BayesInput fieldName="x"><TargetValueStats><TargetValueStat value=")" +
+                            stat1 + R"("><GaussianDistribution mean="0" variance="1"/></TargetValueStat><TargetValueStat value="b"><GaussianDistribution mean="2" variance="1"/></TargetValueStat></TargetValueStats></BayesInput>
+      </BayesInputs>
+      <BayesOutput fieldName="y"><TargetValueCounts><TargetValueCount value=")" +
+                            out1 + R"(" count="8"/><TargetValueCount value="b" count="8"/></TargetValueCounts></BayesOutput>
+    </NaiveBayesModel>)");
+    d.replace(d.find("<DataField name=\"x\""), 0, R"(<DataField name="c" optype="categorical" dataType="string"/>)");
+    return d;
+  };
+  CHECK(loads(bayes("a ", "a ", "a ")));
+  CHECK(has(load_error(bayes("b ", "a", "a")), "E-KEY-DUPLICATE"));
+  CHECK(has(load_error(bayes("a", "b ", "a")), "E-KEY-DUPLICATE"));
+  CHECK(has(load_error(bayes("a", "a", "b ")), "E-KEY-DUPLICATE"));
+  CHECK(has(load_error(bayes(" ", "a", "a")), "E-VALUE-MALFORMED"));
+
+  // SupportVectorMachine: a machine's two classes.
+  const auto svm = [&](const std::string& target, const std::string& alternate) {
+    return doc("", R"(<SupportVectorMachineModel functionName="classification" classificationMethod="OneAgainstOne">)" +
+                       mining + R"(<LinearKernelType/>
+      <VectorDictionary numberOfVectors="1"><VectorFields numberOfFields="1"><FieldRef field="x"/></VectorFields>
+        <VectorInstance id="1"><Array type="real" n="1">1</Array></VectorInstance></VectorDictionary>
+      <SupportVectorMachine targetCategory=")" +
+                       target + R"(" alternateTargetCategory=")" + alternate + R"(">
+        <SupportVectors numberOfSupportVectors="1"><SupportVector vectorId="1"/></SupportVectors>
+        <Coefficients numberOfCoefficients="1" absoluteValue="0.25"><Coefficient value="1"/></Coefficients>
+      </SupportVectorMachine></SupportVectorMachineModel>)");
+  };
+  CHECK(loads(svm("a ", "b ")));
+  CHECK(has(load_error(svm("a", "a ")), "E-KEY-DUPLICATE"));
+  CHECK(has(load_error(svm("a", " ")), "E-VALUE-MALFORMED"));
+
+  // NeuralNetwork: the NeuralOutputs' classes.
+  const auto network = [&](const std::string& c1, const std::string& c2) {
+    return doc("", R"(<NeuralNetwork functionName="classification" activationFunction="identity">)" + mining +
+                       R"(<NeuralInputs><NeuralInput id="0"><DerivedField optype="continuous" dataType="double"><FieldRef field="x"/></DerivedField></NeuralInput></NeuralInputs>
+      <NeuralLayer normalizationMethod="softmax"><Neuron id="1" bias="0"><Con from="0" weight="1"/></Neuron><Neuron id="2" bias="0"><Con from="0" weight="-1"/></Neuron></NeuralLayer>
+      <NeuralOutputs>
+        <NeuralOutput outputNeuron="1"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="y" value=")" +
+                       c1 + R"("/></DerivedField></NeuralOutput>
+        <NeuralOutput outputNeuron="2"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="y" value=")" +
+                       c2 + R"("/></DerivedField></NeuralOutput>
+      </NeuralOutputs></NeuralNetwork>)");
+  };
+  CHECK(loads(network("a ", "b ")));
+  CHECK(has(load_error(network("a", "a ")), "E-KEY-DUPLICATE"));
+
+  // GeneralRegression: the PCells of one parameter; the same class under two
+  // parameters is no table with two entries.
+  const auto grm = [&](const std::string& c1, const std::string& c2, const std::string& param2) {
+    return doc("", R"(<GeneralRegressionModel functionName="classification" modelType="multinomialLogistic" targetReferenceCategory="c">)" +
+                       mining + R"(<ParameterList><Parameter name="p0"/><Parameter name="p1"/></ParameterList>
+      <CovariateList><Predictor name="x"/></CovariateList>
+      <PPMatrix><PPCell value="1" predictorName="x" parameterName="p1"/></PPMatrix>
+      <ParamMatrix>
+        <PCell targetCategory=")" +
+                       c1 + R"(" parameterName="p0" beta="0.5"/>
+        <PCell targetCategory=")" +
+                       c2 + R"(" parameterName=")" + param2 + R"(" beta="1.0"/>
+        <PCell targetCategory="b" parameterName="p0" beta="0.2"/>
+      </ParamMatrix></GeneralRegressionModel>)");
+  };
+  CHECK(loads(grm("a", "a ", "p1")));
+  CHECK(has(load_error(grm("a", "a ", "p0")), "E-KEY-DUPLICATE"));
+  CHECK(has(load_error(grm(" ", "a", "p1")), "E-VALUE-MALFORMED"));
+
+  // Targets: the TargetValues of a Target.
+  const auto targets = [&](const std::string& v1, const std::string& v2) {
+    std::string d = doc("", regression("a", "c"));
+    d.replace(d.find("<RegressionTable"), 0,
+              R"(<Targets><Target field="y"><TargetValue value=")" + v1 + R"(" priorProbability="0.5"/><TargetValue value=")" +
+                  v2 + R"(" priorProbability="0.5"/></Target></Targets>)");
+    return d;
+  };
+  CHECK(loads(targets("a ", "b ")));
+  CHECK(has(load_error(targets("a", "a ")), "E-KEY-DUPLICATE"));
+  CHECK(has(load_error(targets("a", " ")), "E-VALUE-MALFORMED"));
+}
+
 int main() {
   bound_predicates();
   boolean_mixed();
@@ -3425,6 +3591,7 @@ int main() {
   datafield_value_not_of_type();
   text_content();
   naivebayes_distributions();
+  target_category_blanks();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;

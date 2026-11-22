@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "bind/load_scope.h"
 #include "core/fastpredicate.h"
 #include "core/predicatebuilder.h"
 #include "core/xmlnode.h"
@@ -45,7 +46,9 @@ class Node {
   Node(const XmlNode& node, bool root, const PredicateBuilder& predicate_builder, BoundPredicates& predicates,
        const DataType& target_datatype)
       : id(node.get_attribute("id", "")),
-        simple_score(node.get_attribute("score", "")),
+        // P6.28: a categorical string target's class without its trailing
+        // blanks (bind/load_scope.h target_category_text).
+        simple_score(cpmml::bind::target_category_text(node, node.get_attribute("score", ""))),
         default_child(node.get_attribute("defaultChild", "")),
         children(to_nodes(node.get_childs("Node"), predicate_builder, predicates, target_datatype)),
         predicate(predicates.add(predicate_builder.build_from_parent(node))),

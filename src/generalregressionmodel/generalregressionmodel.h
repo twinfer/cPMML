@@ -125,7 +125,10 @@ class GeneralRegressionModel : public InternalModel {
         // pmml-4-4.xsd: targetReferenceCategory is optional without a default;
         // absent is the empty text (and the category is then recovered from the
         // DataDictionary). A category may be the text "null".
-        reference_category(node.get_attribute("targetReferenceCategory", "")) {
+        // P6.28: a categorical string target's class without its trailing
+        // blanks (bind/load_scope.h target_category_text), as every class
+        // text below.
+        reference_category(cpmml::bind::target_category_text(node, node.get_attribute("targetReferenceCategory", ""))) {
     // Offset
     if (node.exists_attribute("offsetValue")) {
       has_offset_value = true;
@@ -310,11 +313,17 @@ class GeneralRegressionModel : public InternalModel {
   void parse_param_matrix(const XmlNode& node, const DataDictionary& data_dictionary) {
     bool has_shared_cells = false;
     std::string first_category;
-    for (const auto& cell : node.get_child("ParamMatrix").get_childs("PCell")) {
+    // P6.28: two PCells of one parameter whose targetCategory reads as one
+    // class are a load error (bind/load_scope.h
+    // require_distinct_target_classes).
+    const auto cells = node.get_child("ParamMatrix").get_childs("PCell");
+    cpmml::bind::require_distinct_target_classes(cells, "targetCategory", "the PCells of one parameter", {},
+                                                 "parameterName");
+    for (const auto& cell : cells) {
       const std::string param = cell.required_attribute("parameterName");
       // A PCell without targetCategory is a shared beta: it applies to every
       // target category (ordinal slope terms, common covariates). Key it "".
-      const std::string cat = cell.get_attribute("targetCategory", "");
+      const std::string cat = cpmml::bind::target_category_text(cell, cell.get_attribute("targetCategory", ""));
       const double beta_val = cell.required_double_attribute("beta");
       param_matrix[param][cat] = beta_val;
 
@@ -342,7 +351,7 @@ class GeneralRegressionModel : public InternalModel {
       return;
     }
 
-    recover_reference_category(data_dictionary);
+    recover_reference_category(node, data_dictionary);
   }
 
   /**
@@ -359,7 +368,7 @@ class GeneralRegressionModel : public InternalModel {
    * Recovering it needs the DataDictionary, which is the only place that says
    * what the target's categories are.
    */
-  void recover_reference_category(const DataDictionary& data_dictionary) {
+  void recover_reference_category(const XmlNode& node, const DataDictionary& data_dictionary) {
     if (model_type != ModelType::MULTINOMIAL_LOGISTIC && model_type != ModelType::ORDINAL_MULTINOMIAL) return;
 
     const auto target = data_dictionary.datafields.find(mining_schema.target.name);
@@ -368,11 +377,13 @@ class GeneralRegressionModel : public InternalModel {
     // Appended, not merged in document order: an explicit
     // targetReferenceCategory goes on the end too, so both paths agree on where
     // the baseline sits in the distribution.
-    for (const auto& declared : target->second.valid_values)
+    for (const auto& written : target->second.valid_values) {
+      const std::string declared = cpmml::bind::target_category_text(node, written);
       if (std::find(classes.begin(), classes.end(), declared) == classes.end()) {
         classes.push_back(declared);
         if (reference_category.empty()) reference_category = declared;
       }
+    }
   }
 
   // --- Design value computation ---

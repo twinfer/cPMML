@@ -835,6 +835,28 @@ void rule_cases() {
   expect("outliers-string-asis", "MiningSchema.html: asIs \"field values treated at face value\"",
          pmml(kNum, regression(mf("s", "outliers=\"asIs\" lowValue=\"5\"") + mf("y", "usageType=\"target\""))), {});
 
+  // P6.28 (D69): a class text of a categorical string target made only of
+  // blanks reads as the empty string, no class: an error, not the
+  // W-CATEGORY-TRAILING-BLANKS a text with a class left keeps.
+  {
+    const std::string y = field("x", "double") + field("y", "string", "categorical");
+    const std::string ms = "<MiningSchema>" + mf("x") + mf("y", "usageType=\"target\"") + "</MiningSchema>";
+    const auto tree_score = [&](const std::string& score) {
+      return pmml(y, "<TreeModel functionName=\"classification\">" + ms + "<Node score=\"" + score +
+                         "\"><True/></Node></TreeModel>");
+    };
+    expect("target-class-blanks", "DataDictionary.html: \"categorical values in PMML must not have trailing blanks\"",
+           tree_score("a "), {"W-CATEGORY-TRAILING-BLANKS"});
+    expect("target-class-blanks-only", "DataDictionary.html: \"categorical values in PMML must not have trailing blanks\"",
+           tree_score(" "), {"E-VALUE-MALFORMED"});
+    expect("target-class-blanks-only-output",
+           "Output.html: \"the attribute value indicates the category\"; DataDictionary.html, trailing blanks",
+           pmml(y, "<TreeModel functionName=\"classification\">" + ms +
+                       "<Output><OutputField name=\"o\" optype=\"continuous\" dataType=\"double\" "
+                       "feature=\"probability\" value=\"\t\"/></Output><Node score=\"a\"><True/></Node></TreeModel>"),
+           {"E-VALUE-MALFORMED"});
+  }
+
   // ---- enumerations, XSD types
   expect("enum-optype", "pmml-4-4.xsd OPTYPE", pmml(field("x", "double", "nominal"), regression(mf("x"))), {"E-ENUM"});
   expect("enum-datatype", "pmml-4-4.xsd DATATYPE", pmml(field("x", "int"), regression(mf("x"))), {"E-ENUM"});

@@ -9,6 +9,7 @@
 
 #include <vector>
 
+#include "bind/load_scope.h"
 #include "categoricalpredictor.h"
 #include "numericpredictor.h"
 #include "predictorterm.h"
@@ -43,7 +44,9 @@ class RegressionTable {
         // may be missing"; for a categorical one each table "must have the
         // attribute targetCategory" (checked by RegressionModel, which knows).
         has_target_category(node.exists_attribute("targetCategory")),
-        target_category(node.get_attribute("targetCategory", "")),
+        // P6.28: a categorical string target's class without its trailing
+        // blanks (bind/load_scope.h target_category_text).
+        target_category(cpmml::bind::target_category_text(node, node.get_attribute("targetCategory", ""))),
         numeric_predictors(NumericPredictor::to_numericpredictors(node.get_childs("NumericPredictor"), indexer)),
         categorical_predictors(CategoricalPredictor::to_categoricalpredictors(node, indexer)),
         predictor_terms(PredictorTerm::to_predictorterms(node.get_childs("PredictorTerm"), indexer)) {}

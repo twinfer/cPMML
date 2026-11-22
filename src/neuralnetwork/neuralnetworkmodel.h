@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "bind/load_scope.h"
 #include "core/datadictionary.h"
 #include "core/derivedfield.h"
 #include "core/internal_model.h"
@@ -212,13 +213,20 @@ class NeuralNetworkModel : public InternalModel {
   }
 
   void parse_neural_outputs(const XmlNode& outputs_node) {
+    // P6.28: two NeuralOutputs whose NormDiscrete value reads as one class
+    // are a load error (bind/load_scope.h require_distinct_target_classes).
+    std::vector<XmlNode> discrete;
     for (const auto& no : outputs_node.get_childs("NeuralOutput")) {
       NeuralOutput output;
       output.output_neuron = no.required_attribute("outputNeuron");
 
       XmlNode df = no.get_child("DerivedField");
       if (df.exists_child("NormDiscrete")) {
-        output.target_category = df.get_child("NormDiscrete").required_attribute("value");
+        // P6.28: a categorical string target's class without its trailing
+        // blanks (bind/load_scope.h target_category_text).
+        const XmlNode nd = df.get_child("NormDiscrete");
+        output.target_category = cpmml::bind::target_category_text(nd, nd.required_attribute("value"));
+        discrete.push_back(nd);
       } else {
         output.target_category = mining_schema.target.name;
         if (df.exists_child("NormContinuous"))
@@ -230,6 +238,7 @@ class NeuralNetworkModel : public InternalModel {
 
       neural_outputs.push_back(std::move(output));
     }
+    cpmml::bind::require_distinct_target_classes(discrete, "value", "the NeuralOutputs");
   }
 
   // --- Forward pass ---

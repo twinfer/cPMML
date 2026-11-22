@@ -376,8 +376,51 @@ inline bool is_categorical_string_value(const Binding* b) {
   if (!b) return false;
   const Binding* root = b;
   while (root->source) root = root->source;
+  // Design item P6.28 (decided 2026-11-22, (10n)): a predictedValue
+  // OutputField of a categorical string target is one of the target's
+  // classes, which are read without their trailing blanks
+  // (target_class_text), so a document value compared with it is too.
+  if (root->origin == Origin::OutputField) return is_categorical_string_input(root->predicts);
   return root->origin == Origin::DerivedField && root->type.type == TypeId::String &&
          root->type.optype == OpType::Categorical;
+}
+
+// Design item P6.28 (decided 2026-11-22, (10n); D69, B84). `text`, a document
+// text that names a class of the target `target` (a model's target
+// MiningField binding: RegressionTable@targetCategory, Node@score,
+// ScoreDistribution@value, TargetValueCount@value, TargetValue@value, an
+// OutputField's value, ...), as the model reads it. DataDictionary.html,
+// Values and Intervals: "Trailing blanks in categorical input values are not
+// significant, and categorical values in PMML must not have trailing blanks.
+// Leading blanks are significant." The target's actual value is read without
+// its trailing blanks (P6.6, P6.18) and so are its Values in the target
+// MiningField (P6.6b), so a class text of a target that
+// is_categorical_string_input accepts is read without them too: the classes
+// the model predicts, the probabilities it keys and the values its
+// OutputFields name are one set of texts. The distinct guard of the inputs
+// (P6.6b rule (4), lexical::without_trailing_blanks_distinct) is kept over
+// the target DataField's Values: a text that is one of them is read as that
+// table reads it, so a document that writes both the Values "a" and "a "
+// keeps two classes ("a " no actual value can equal); any other text loses
+// its blanks. The binder warns (W-CATEGORY-TRAILING-BLANKS,
+// Binder::target_blanks).
+inline std::string target_class_text(const Binding* target, std::string text) {
+  if (!lexical::has_trailing_blank(text) || !is_categorical_string_input(target)) return text;
+  const Binding* root = target;
+  while (root->source) root = root->source;
+  std::vector<std::string> values;
+  std::size_t at = 0;
+  bool listed = false;
+  for (pugi::xml_node v : root->declaration.children("Value")) {
+    if (!listed && text == v.attribute("value").value()) {
+      at = values.size();
+      listed = true;
+    }
+    values.emplace_back(v.attribute("value").value());
+  }
+  if (listed) return lexical::without_trailing_blanks_distinct(std::move(values))[at];
+  text.resize(lexical::without_trailing_blanks(text).size());
+  return text;
 }
 
 // Whether the DerivedField element `derived` is declared a categorical
@@ -559,6 +602,36 @@ class Binder {
       throw std::logic_error(std::string("Binder::mining_binding: model element ") + model.name() + " was not bound");
     const auto m = it->second->mining.find(name);
     return m == it->second->mining.end() ? nullptr : m->second;
+  }
+
+  // Design item P6.28: the target whose class an OutputField's value names
+  // (feature probability or residual): its targetField's MiningField, else
+  // the model's (target_of).
+  const Binding* output_target(pugi::xml_node output_field) const {
+    return target_of(output_field, output_field.attribute("targetField").value());
+  }
+
+  // Design item P6.28: the target whose classes a document text at `from`
+  // names, or nullptr. `field` empty: the target of the model element `from`
+  // is in (Scope::target: the Targets' field, else its first target
+  // MiningField), or for a model without one (a segment whose MiningSchema
+  // lists no target) its enclosing model's, which it predicts
+  // (MultipleModels.html); else the MiningField `field` of that model (an
+  // OutputField's targetField, a Target's field).
+  const Binding* target_of(pugi::xml_node from, std::string_view field = {}) const {
+    for (pugi::xml_node n = from; n && n.type() == pugi::node_element; n = n.parent()) {
+      const auto it = element_scopes_.find(n.internal_object());
+      if (it == element_scopes_.end()) continue;
+      const Scope* m = it->second;
+      if (!field.empty()) {
+        const auto mf = m->mining.find(field);
+        return mf == m->mining.end() ? lookup(from, field) : mf->second;
+      }
+      for (; m && m->kind == Scope::Kind::Model; m = m->enclosing)
+        if (m->target) return m->target;
+      return nullptr;
+    }
+    return nullptr;
   }
 
   // The static type of the value the engine reads for `name` from `from`
@@ -2501,6 +2574,10 @@ class Binder {
     if (!m.target)
       for (const auto& [name, b] : m.mining)
         if (b->target_usage && (!m.target || b->index < m.target->index)) m.target = b;
+    // P6.28: a predictedValue OutputField's value is a class of its target.
+    for (Binding* o : outputs)
+      if (attr(o->declaration, "feature").value_or("predictedValue") == "predictedValue")
+        o->predicts = output_target(o->declaration);
 
     // The model element's own field references.
     resolve_field_attributes(ctx, node);
@@ -3036,6 +3113,12 @@ class Binder {
       // value indicates the category" -- a value of the target.
       if (feature == "probability" && target)
         if (const auto v = attr(of, "value")) document_value(ctx, of, target->type.type, *v, "value", target);
+      // P6.28: the class a probability or a residual names (Output.html,
+      // residual: "The attribute value specifies the raw target value"), as
+      // the engine reads it (load_scope.h output_category_text).
+      if (feature == "probability" || feature == "residual")
+        if (const auto v = attr(of, "value"))
+          target_blanks(ctx, of, output_target(of), *v, "OutputField@value");
     }
     for (const char* a : {"rank"}) int_attr(ctx, of, a);
     bool_attr(ctx, of, "isFinalResult");
@@ -3076,8 +3159,10 @@ class Binder {
         }
         // §3.4: "TargetValue@value read by the rule above; defaultValue
         // NUMBER".
-        if (const auto v = attr(tv, "value"); v && field)
+        if (const auto v = attr(tv, "value"); v && field) {
           document_value(tctx, tv, field->type.type, *v, "TargetValue@value", field);
+          target_blanks(tctx, tv, field, *v, "TargetValue@value");  // P6.28
+        }
         number_attr(tctx, tv, "priorProbability");
         number_attr(tctx, tv, "defaultValue");
         for (pugi::xml_node c : tv.children())
@@ -3177,8 +3262,39 @@ class Binder {
   // above".
   void target_value(Ctx& ctx, pugi::xml_node node, const char* attribute) {
     const auto v = attr(node, attribute);
-    if (!v || !ctx.model || !ctx.model->target) return;
-    document_value(ctx, node, ctx.model->target->type.type, *v, attribute, ctx.model->target);
+    if (!v || !ctx.model) return;
+    if (ctx.model->target)
+      document_value(ctx, node, ctx.model->target->type.type, *v, attribute, ctx.model->target);
+    target_blanks(ctx, node, target_of(node), *v, std::string(node.name()) + "@" + attribute);
+  }
+
+  // Design item P6.28 (decided 2026-11-22, (10n)): a document text naming a
+  // class of a categorical string target that ends in XML blanks is read
+  // without them (target_class_text), as the target's actual value and
+  // Values are; the document breaks DataDictionary.html's rule ("categorical
+  // values in PMML must not have trailing blanks"), so a warning.
+  void target_blanks(const Ctx& ctx, pugi::xml_node node, const Binding* target, std::string_view text,
+                     const std::string& what) {
+    if (!lexical::has_trailing_blank(text) || !is_categorical_string_input(target)) return;
+    const std::string read = target_class_text(target, std::string(text));
+    // P6.28 verification: a text of blanks only reads as no class, a load
+    // error (load_scope.h throw_blank_target_class).
+    if (read.empty()) {
+      error(code::kValueMalformed, ctx, node,
+            what + "=" + detail::quoted_escaped(text) + " names a class of categorical string target " +
+                detail::quoted(target->name) +
+                " and is made only of blanks; read without its trailing blanks (DataDictionary.html: \"categorical "
+                "values in PMML must not have trailing blanks\") it is the empty string, no class (P6.28, D69)");
+      return;
+    }
+    warning(code::kCategoryTrailingBlanks, ctx, node,
+            what + "=" + detail::quoted_escaped(text) + " names a class of categorical string target " +
+                detail::quoted(target->name) +
+                " and has trailing blanks (DataDictionary.html: \"categorical values in PMML must not have "
+                "trailing blanks\"); it is read as " +
+                detail::quoted_escaped(read) +
+                (read == text ? ", the target's Values having a class of its text without them" : ", as the target is") +
+                " (P6.28, D69)");
   }
 
   // A value of a field (CategoricalPredictor@value, PPCell@value, ...).

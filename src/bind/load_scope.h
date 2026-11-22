@@ -470,6 +470,104 @@ inline std::vector<std::string> category_texts(const XmlNode& from, const std::s
   return lexical::without_trailing_blanks_distinct(std::move(texts));
 }
 
+// ---------------------------------------------------------------- target classes (P6.28)
+//
+// Design item P6.28 (decided 2026-11-22, (10n); D69, B84): a document text
+// that names a class of the model's target (RegressionTable@targetCategory,
+// Node@score, ScoreDistribution@value, SimpleRule@score, RuleSet@defaultScore,
+// TargetValueCount@value, TargetValueStat@value, PCell@targetCategory,
+// targetReferenceCategory, the SVM categories, a NeuralOutput's NormDiscrete
+// value, a KNN training target cell, TargetValue@value, the target's Values
+// a model reads as its classes) is read without its trailing XML blanks when
+// the target is a categorical string (binder.h target_class_text, which keeps
+// P6.6b's distinct guard over the target's Values), as the target's actual
+// value is (P6.6, P6.18). `from` is the element holding the text; `field`, when
+// not empty, names the target (Target@field). Only a text that ends in a
+// blank asks the binder.
+//
+// A class text made only of blanks would be read as the empty string, which
+// is no class the document can mean: several readers take an empty text for
+// an absent attribute (a Node without a score, an OutputField probability of
+// the predicted class, a GeneralRegression model without a reference
+// category, an SVM without an alternate class), and the document, which
+// "must not have trailing blanks", wrote nothing but them. So it is a load
+// error (E-VALUE-MALFORMED; P6.28 verification, D69), never a silent
+// absence.
+[[noreturn]] [[gnu::cold]] inline void throw_blank_target_class(const XmlNode& from, std::string_view text) {
+  throw cpmml::ParsingException(std::string(code::kValueMalformed) + ": " + from.name() + " class text " +
+                                detail::quoted_escaped(text) +
+                                " of a categorical string target is made only of blanks; read without its trailing "
+                                "blanks (DataDictionary.html: \"categorical values in PMML must not have trailing "
+                                "blanks\") it is the empty string, no class (P6.28, D69)");
+}
+
+inline std::string target_category_text(const XmlNode& from, std::string text, std::string_view field = {}) {
+  if (!lexical::has_trailing_blank(text)) return text;
+  const LoadScope* scope = LoadScope::current();
+  if (!scope) throw std::logic_error("target_category_text(\"" + text + "\") outside a model load");
+  std::string read = target_class_text(scope->binder().target_of(from.xml(), field), text);
+  if (read.empty()) throw_blank_target_class(from, text);
+  return read;
+}
+
+// The same for the value of the OutputField `output_field` (feature
+// probability or residual: Output.html, "the attribute value indicates the
+// category"; residual, "The attribute value specifies the raw target
+// value"), the class of its targetField, else of the model's target.
+inline std::string output_category_text(const XmlNode& output_field, std::string text) {
+  if (!lexical::has_trailing_blank(text)) return text;
+  const LoadScope* scope = LoadScope::current();
+  if (!scope) throw std::logic_error("output_category_text(\"" + text + "\") outside a model load");
+  std::string read = target_class_text(scope->binder().output_target(output_field.xml()), text);
+  if (read.empty()) throw_blank_target_class(output_field, text);
+  return read;
+}
+
+// The classes one table of a model declares (the RegressionTables of a
+// RegressionModel, the ScoreDistributions of a Node, the TargetValueCounts
+// of a BayesOutput or of a PairCounts, the TargetValueStats of a BayesInput,
+// the PCells of one parameter, the NeuralOutputs, an SVM machine's two
+// classes, the TargetValues of a Target), each read by target_category_text.
+// Two texts written differently that read as one class (`a` and `a `, with
+// no target Value `a ` to keep them apart) would merge two entries the
+// document declares into one, so the later one overwrites the earlier and
+// the distribution breaks: a load error (E-KEY-DUPLICATE; Transformations.html:
+// "it is an error if the table entries used for matching are not unique";
+// the distinct guard of decision (10n), P6.28 verification, D69). The same
+// text written twice is the table's own business, as before.
+[[noreturn]] [[gnu::cold]] inline void throw_merged_target_classes(const XmlNode& node, std::string_view written,
+                                                                   std::string_view other, std::string_view table) {
+  throw cpmml::ParsingException(std::string(code::kKeyDuplicate) + ": " + node.name() + " " +
+                                detail::quoted_escaped(written) + " and " + detail::quoted_escaped(other) + " of " +
+                                std::string(table) +
+                                " are one class of the categorical string target once read without their trailing "
+                                "blanks (DataDictionary.html: \"Trailing blanks in categorical input values are not "
+                                "significant\"; Transformations.html: \"it is an error if the table entries used for "
+                                "matching are not unique\"; P6.28, D69)");
+}
+
+// The check over `nodes`, the table's elements, whose `attribute` (absent:
+// the empty text) is the class text, read by target_category_text(node,
+// text, field). `group`, when given, names an attribute whose equal values
+// make one table (PCell@parameterName). A table none of whose texts ends in
+// a blank cannot merge two of them and costs one scan, with no allocation.
+inline void require_distinct_target_classes(const std::vector<XmlNode>& nodes, const char* attribute,
+                                            std::string_view table, std::string_view field = {},
+                                            const char* group = nullptr) {
+  const auto text_of = [attribute](const XmlNode& n) { return std::string_view(n.xml().attribute(attribute).value()); };
+  if (std::none_of(nodes.begin(), nodes.end(), [&](const XmlNode& n) { return lexical::has_trailing_blank(text_of(n)); }))
+    return;
+  std::vector<std::string> read;
+  read.reserve(nodes.size());
+  for (const XmlNode& n : nodes) read.push_back(target_category_text(n, std::string(text_of(n)), field));
+  for (std::size_t i = 0; i < nodes.size(); i++)
+    for (std::size_t j = 0; j < i; j++)
+      if (read[i] == read[j] && text_of(nodes[i]) != text_of(nodes[j]) &&
+          (!group || std::string_view(nodes[i].xml().attribute(group).value()) ==
+                         std::string_view(nodes[j].xml().attribute(group).value())))
+        throw_merged_target_classes(nodes[i], text_of(nodes[i]), text_of(nodes[j]), table);
+}
+
 // ---------------------------------------------------------------- document text (P2.2)
 //
 // Design commit P2.2 (§3.4): every attribute is read with its XSD type from

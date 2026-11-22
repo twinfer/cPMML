@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 
+#include "bind/load_scope.h"
 #include "core/value.h"
 #include "core/xmlnode.h"
 
@@ -38,8 +39,10 @@ class ScoreDistribution {
   ScoreDistribution() = default;
 
   ScoreDistribution(XmlNode node, DataType dataType)
-      : value(Value::document(node.required_attribute("value"), dataType)),
-        value_string(node.required_attribute("value")),
+      : value(Value::document(cpmml::bind::target_category_text(node, node.required_attribute("value")), dataType)),
+        // P6.28: a categorical string target's class without its trailing
+        // blanks (bind/load_scope.h target_category_text).
+        value_string(cpmml::bind::target_category_text(node, node.required_attribute("value"))),
         record_count(node.required_double_attribute("recordCount")),
         confidence(node.optional_double_attribute("confidence")),
         probability(node.optional_double_attribute("probability")) {}
@@ -49,6 +52,10 @@ class ScoreDistribution {
     std::vector<ScoreDistribution> result;  // initialization just for perf improvement
 
     for (const auto& node : score_distribution_nodes) result.push_back(ScoreDistribution(node, target_type));
+    // P6.28: two ScoreDistributions of one Node whose value reads as one
+    // class are a load error (bind/load_scope.h
+    // require_distinct_target_classes).
+    cpmml::bind::require_distinct_target_classes(score_distribution_nodes, "value", "the ScoreDistributions of a Node");
 
     return result;
   }

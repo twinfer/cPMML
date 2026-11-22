@@ -295,6 +295,7 @@ class NearestNeighborModel : public InternalModel {
     // declared one has no InstanceField at all, which is the case that
     // fallback was reaching for.
     std::string target_col;
+    std::string target_name;  // the field of target_col (P6.28)
     if (!is_clustering && !mining_schema.target.empty) {
       std::string primary_target_field = mining_schema.target.name;
       if (!field_to_col.count(primary_target_field)) {
@@ -307,6 +308,7 @@ class NearestNeighborModel : public InternalModel {
         }
       }
       target_col = field_to_col.count(primary_target_field) ? field_to_col.at(primary_target_field) : primary_target_field;
+      target_name = primary_target_field;
     }
 
     // Check if KNNInputs reference DerivedFields (not directly in InstanceFields)
@@ -441,7 +443,10 @@ class NearestNeighborModel : public InternalModel {
 
       // Read target value (classification/regression)
       if (!target_col.empty() && xml_row.exists_child(target_col))
-        training_targets.push_back(xml_row.get_child(target_col).value());
+        // P6.28: a categorical string target's class without its trailing
+        // blanks (bind/load_scope.h target_category_text).
+        training_targets.push_back(
+            cpmml::bind::target_category_text(xml_row, xml_row.get_child(target_col).value(), target_name));
       else
         training_targets.push_back("");
 

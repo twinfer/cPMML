@@ -47,14 +47,18 @@ class RegressionModel : public InternalModel {
         classification_normalization(MultiNormalizationMethodBuilder::build(
             normalization_methodtype, target_field.optype.value == OpType::OpTypeValue::ORDINAL)),
         regression_tables(RegressionTable::to_regressiontables(node.get_childs("RegressionTable"), indexer)) {
-    if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION)
+    if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION) {
       for (const auto& regression_table : regression_tables) {
         if (!regression_table.has_target_category)
           throw cpmml::ParsingException(
               "RegressionModel: a classification RegressionTable needs targetCategory (Regression.html)");
         classes.push_back(regression_table.target_category);
       }
-    else
+      // P6.28: two tables whose targetCategory reads as one class are a load
+      // error (bind/load_scope.h require_distinct_target_classes).
+      cpmml::bind::require_distinct_target_classes(node.get_childs("RegressionTable"), "targetCategory",
+                                                   "the RegressionTables");
+    } else
       classes.push_back(mining_schema.target.name);
   }
 

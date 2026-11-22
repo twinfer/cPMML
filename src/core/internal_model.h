@@ -744,6 +744,10 @@ class InternalModel {
   bool actual_read_inside = false;
   // Whether its target MiningField passes the enclosing value on unchanged.
   bool actual_passes_through = true;
+  // Whether this segment reads its target as a categorical string
+  // (MiningField::reads_categories), so that the enclosing value loses its
+  // trailing blanks first (P6.28; read_actual_text).
+  bool actual_trims = false;
 
   // actual_index, a slot of its own allocated on first use (at load).
   size_t actual_slot() {
@@ -762,6 +766,7 @@ class InternalModel {
     segment_actual = true;
     segment_actual_inner = actual_read_inside;
     actual_passes_through = mining_schema.target.passes_through();
+    actual_trims = mining_schema.target.reads_categories();
     const size_t slot = actual_slot();
     for (const auto& of : output.raw_outputfields)
       if (auto* residual = dynamic_cast<Residual*>(of.expression.get())) residual->target_index = slot;
@@ -771,9 +776,27 @@ class InternalModel {
   // `local` (see above).
   inline void write_actual(Sample& local, const Sample& outer) const {
     Value value = outer[outer_actual_index].value;
+    if (actual_trims) [[unlikely]]
+      read_actual_text(value);
     if (!actual_passes_through && MiningSchema::prepare_value(mining_schema.target, value))
       raise_actual_invalid();
     local.change_value(actual_index, value);
+  }
+
+  // Design item P6.28 (decided 2026-11-22, (10n)): a segment whose target
+  // MiningField reads the field as a categorical string reads the enclosing
+  // value without its trailing XML blanks (DataDictionary.html: "Trailing
+  // blanks in categorical input values are not significant"), as a
+  // top-level model reads its actual value (MiningField::input_text) and as
+  // a segment reads its inputs again (read_segment_blanks, P6.6b rule (8)):
+  // an enclosing model that reads the field as ordinal passes "a " on, and
+  // the segment's classes and Values are read without the blank. A value
+  // already read so has no blank left.
+  [[gnu::noinline]] static void read_actual_text(Value& value) {
+    if (!value.is_string()) return;
+    const std::string_view text = value.text();
+    const std::string_view kept = lexical::without_trailing_blanks(text);
+    if (kept.size() != text.size()) value = Value::string(kept);
   }
 
   // The default returnInvalid of the segment's target MiningField, as an

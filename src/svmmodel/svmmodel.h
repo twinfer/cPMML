@@ -140,7 +140,7 @@ class SupportVectorMachineModel : public InternalModel {
     // Must be resolved before collecting the class list below.
     if (const auto alternate = node.optional_attribute("alternateBinaryTargetCategory"))
       for (auto& m : machines)
-        if (m.alternate_category.empty()) m.alternate_category = *alternate;
+        if (m.alternate_category.empty()) m.alternate_category = cpmml::bind::target_category_text(node, *alternate);
 
     // Binary model without alternateTargetCategory: take the other value the
     // target's DataDictionary declares. Must run before the class list below.
@@ -152,7 +152,7 @@ class SupportVectorMachineModel : public InternalModel {
         for (const auto& pred : c.is_compound_predicate ? c.predicates : std::vector<Predicate>{c}) {
           if (pred.is_set_predicate && pred.predicatetype.value == PredicateOpType::PredicateOpTypeValue::IS_IN) {
             for (const auto& v : pred.values) {
-              std::string lbl(v.text());
+              const std::string lbl = cpmml::bind::target_category_text(node, std::string(v.text()));  // P6.28
               if (!lbl.empty() && lbl != machines[0].target_category) {
                 machines[0].alternate_category = lbl;
                 break;
@@ -389,8 +389,17 @@ class SupportVectorMachineModel : public InternalModel {
     SvmMachine m;
     // pmml-4-4.xsd: both are optional xs:string without a default; absent is
     // the empty text, which the checks above read as "no category".
-    m.target_category = node.get_attribute("targetCategory", "");
-    m.alternate_category = node.get_attribute("alternateTargetCategory", "");
+    // P6.28: a categorical string target's classes without their trailing
+    // blanks (bind/load_scope.h target_category_text).
+    m.target_category = cpmml::bind::target_category_text(node, node.get_attribute("targetCategory", ""));
+    m.alternate_category = cpmml::bind::target_category_text(node, node.get_attribute("alternateTargetCategory", ""));
+    // P6.28: the machine's two classes read as one is a load error
+    // (bind/load_scope.h throw_merged_target_classes).
+    if (m.target_category == m.alternate_category && node.exists_attribute("alternateTargetCategory") &&
+        node.get_attribute("targetCategory", "") != node.get_attribute("alternateTargetCategory", ""))
+      cpmml::bind::throw_merged_target_classes(node, node.get_attribute("targetCategory", ""),
+                                               node.get_attribute("alternateTargetCategory", ""),
+                                               "a SupportVectorMachine's targetCategory and alternateTargetCategory");
     m.threshold = node.get_double_attribute("threshold", model_threshold);
 
     const XmlNode coeff_node = node.get_child("Coefficients");
