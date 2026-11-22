@@ -3394,6 +3394,66 @@ static void naivebayes_distributions() {
   }
 }
 
+// Design item P6.31 (B85, B86; D70, D71). NaiveBayes.html: TargetValueStats
+// "lists for each value Tk of the target field, the statistical measures of
+// the joint distribution of that predictor field", one distribution per
+// class, so a second TargetValueStat of a class is a load error
+// (E-KEY-DUPLICATE; base kept the last one, JPMML 1.7.7 multiplies both). A
+// TargetValueStat of no BayesOutput class is not read: "a TargetValueCount
+// whose count is zero may be omitted", so the class has the prior 0 (JPMML
+// 1.7.7 makes it a class with no prior factor); the binder warns
+// (W-BAYES-CLASS-UNKNOWN, bind_report).
+static void naivebayes_stat_classes() {
+  const auto doc = [](const std::string& stats) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="k" optype="continuous" dataType="integer"/>
+    <DataField name="y" optype="categorical" dataType="string"><Value value="A"/><Value value="B"/><Value value="C"/></DataField>
+  </DataDictionary>
+  <NaiveBayesModel functionName="classification" threshold="0.001">
+    <MiningSchema><MiningField name="k"/><MiningField name="y" usageType="target"/></MiningSchema>
+    <BayesInputs><BayesInput fieldName="k"><TargetValueStats>
+      <TargetValueStat value="A"><PoissonDistribution mean="2"/></TargetValueStat>
+      <TargetValueStat value="B"><PoissonDistribution mean="6"/></TargetValueStat>)" +
+           stats + R"(
+    </TargetValueStats></BayesInput></BayesInputs>
+    <BayesOutput fieldName="y"><TargetValueCounts><TargetValueCount value="A" count="10"/><TargetValueCount value="B" count="30"/></TargetValueCounts></BayesOutput>
+  </NaiveBayesModel>
+</PMML>)";
+  };
+  const auto stat = [](const std::string& cls, const std::string& dist) {
+    return "<TargetValueStat value=\"" + cls + "\">" + dist + "</TargetValueStat>";
+  };
+  const std::string poisson3 = R"(<PoissonDistribution mean="3"/>)";
+  // A class twice: same distribution kind, another kind, a class of no count.
+  const std::string dup = load_error(doc(stat("A", poisson3)));
+  CHECK(contains(dup, "E-KEY-DUPLICATE") && contains(dup, "BayesInput \"k\" has two TargetValueStats for class \"A\""));
+  CHECK(contains(load_error(doc(stat("B", R"(<GaussianDistribution mean="1" variance="4"/>)"))),
+                 "two TargetValueStats for class \"B\""));
+  CHECK(contains(load_error(doc(stat("Z", poisson3) + stat("Z", poisson3))), "two TargetValueStats for class \"Z\""));
+  // Two texts read as one class (P6.28's guard, D69): still its message.
+  CHECK(contains(load_error(doc(stat("A ", poisson3))), "E-KEY-DUPLICATE"));
+  // A class of no count, a target Value (C) or none (Z): not read; k = 1 is
+  // scored as without it (0.8584864497582141, JPMML 1.7.7 on the document
+  // without it; JPMML on the document with C or Z under Poisson(9):
+  // 0.8581841310210889, the class given no prior factor).
+  for (const char* cls : {"C", "Z"}) {
+    const std::string path = write_document(doc(stat(cls, R"(<PoissonDistribution mean="9"/>)")));
+    cpmml::Model model(path, false);
+    std::remove(path.c_str());
+    cpmml::Input in;
+    in["k"] = std::string("1");
+    const auto probs = model.evaluate(in).distribution();
+    CHECK(probs.size() == 2 && !probs.count(cls));
+    CHECK(std::fabs(probs.at("A") - 0.8584864497582141) < 1e-12);
+  }
+  // Its distribution is still read: one the spec does not allow is a load
+  // error (JPMML 1.7.7 too).
+  CHECK(contains(load_error(doc(stat("Z", R"(<UniformDistribution lower="0" upper="4"/>)"))),
+                 "UniformDistribution is not allowed"));
+}
+
 // Design item P6.28, verification (decision (10n); D69, B84). A categorical
 // string target's class texts are read without their trailing blanks
 // (DataDictionary.html: "Trailing blanks in categorical input values are not
@@ -3591,6 +3651,7 @@ int main() {
   datafield_value_not_of_type();
   text_content();
   naivebayes_distributions();
+  naivebayes_stat_classes();
   target_category_blanks();
 
   if (failures) std::cerr << failures << " check(s) failed\n";

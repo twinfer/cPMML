@@ -192,11 +192,35 @@ class NaiveBayesModel : public InternalModel {
         ci.stats.assign(classes.size(), {});
         const auto value_stats = bi.get_child("TargetValueStats").get_childs("TargetValueStat");
         cpmml::bind::require_distinct_target_classes(value_stats, "value", "the TargetValueStats of a BayesInput");
+        std::vector<std::string> seen;
+        seen.reserve(value_stats.size());
         for (const auto& tvs : value_stats) {
           const std::string cls = cpmml::bind::target_category_text(tvs, tvs.required_attribute("value"));
           const ContinuousInput::Stat stat = parse_stat(tvs, field, cls);
-          // A TargetValueStat of no class of the BayesOutput is not read (as
-          // before P6.23); a repeated class keeps the last one.
+          // P6.31 (B85, D70): one distribution per class. NaiveBayes.html:
+          // TargetValueStats "lists for each value Tk of the target field, the
+          // statistical measures of the joint distribution of that predictor
+          // field", "μij is the mean of the joint distribution of variable i
+          // with target j", one cell of the field's matrix per target value
+          // ("For each input field there is a matrix which contains ... the
+          // mean and the standard deviation of the joint distribution of the
+          // continuous input with a target value"). A second TargetValueStat
+          // of a class gives it two, which the spec's P(Ij* | Ti) has no
+          // place for: a load error, never the last one silently (JPMML
+          // 1.7.7 multiplies both factors).
+          if (std::find(seen.begin(), seen.end(), cls) != seen.end())
+            throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyDuplicate) +
+                                          ": NaiveBayesModel: BayesInput \"" + field +
+                                          "\" has two TargetValueStats for class " +
+                                          cpmml::bind::detail::quoted_escaped(cls) +
+                                          " (NaiveBayes.html: TargetValueStats \"lists for each value Tk of the "
+                                          "target field, the statistical measures of the joint distribution\", one "
+                                          "distribution per class; P6.31, D70)");
+          seen.push_back(cls);
+          // A TargetValueStat of no class of the BayesOutput is not read: the
+          // class has the count 0 ("a TargetValueCount whose count is zero
+          // may be omitted"), so the prior 0 and no posterior (P6.31, B86,
+          // D71; the binder warns, W-BAYES-CLASS-UNKNOWN).
           const auto c = std::find(classes.begin(), classes.end(), cls);
           if (c != classes.end()) ci.stats[c - classes.begin()] = stat;
         }

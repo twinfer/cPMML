@@ -166,6 +166,12 @@ inline constexpr std::string_view kValueNotOfType = "W-VALUE-NOT-OF-TYPE";
 // the BayesInput's (both evaluated as written). A warning: such documents load
 // today.
 inline constexpr std::string_view kBayesDerived = "W-BAYES-DERIVED";
+// A TargetValueStat whose class is no class of the BayesOutput's
+// TargetValueCounts (design item P6.31, B86, D71): the class has the count 0
+// (NaiveBayes.html: "a TargetValueCount whose count is zero may be omitted"),
+// so the prior 0 and no posterior; the TargetValueStat is not read. A
+// warning: the spec does not forbid it, and such documents load.
+inline constexpr std::string_view kBayesClassUnknown = "W-BAYES-CLASS-UNKNOWN";
 // OutputField without the XSD-required dataType (§3.4: "inferred with
 // warning when absent, as today").
 inline constexpr std::string_view kOutputNoDataType = "W-OUTPUT-NO-DATATYPE";

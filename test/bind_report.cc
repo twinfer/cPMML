@@ -658,6 +658,21 @@ void rule_cases() {
            nb("x", discretize("x") + "<TargetValueStats><TargetValueStat value=\"a\"><GaussianDistribution mean=\"0\" "
                                      "variance=\"1\"/></TargetValueStat></TargetValueStats>"),
            {"W-BAYES-DERIVED"});
+    // P6.31 (B86, D71): a TargetValueStat of no BayesOutput class. NaiveBayes.html:
+    // "a TargetValueCount whose count is zero may be omitted", so the class has
+    // the prior 0; not read, with a warning.
+    const auto stats = [](const std::string& cls) {
+      return "<TargetValueStats><TargetValueStat value=\"a\"><GaussianDistribution mean=\"0\" variance=\"1\"/>"
+             "</TargetValueStat><TargetValueStat value=\"" +
+             cls + "\"><PoissonDistribution mean=\"2\"/></TargetValueStat></TargetValueStats>";
+    };
+    expect("bayes-stat-class-unknown",
+           "NaiveBayes.html: \"a TargetValueCount whose count is zero may be omitted\" (P6.31, D71)",
+           nb("i", stats("z")), {"W-BAYES-CLASS-UNKNOWN"});
+    expect("bayes-stat-class-blanks", "P6.28: a class read without its trailing blanks is the BayesOutput's",
+           nb("i", "<TargetValueStats><TargetValueStat value=\"a \"><PoissonDistribution mean=\"2\"/>"
+                   "</TargetValueStat></TargetValueStats>"),
+           {"W-CATEGORY-TRAILING-BLANKS"});
   }
   expect("set-nan", "§2.7, D26: a NaN key matches nothing",
          pmml(kNum, tree(kTree,

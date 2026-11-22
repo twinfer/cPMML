@@ -3297,6 +3297,35 @@ class Binder {
                 " (P6.28, D69)");
   }
 
+  // Design item P6.31 (B86, D71): a TargetValueStat whose class is no class
+  // of the BayesOutput's TargetValueCounts. NaiveBayes.html: "P(Ti) =
+  // count[Ti]/Sum k count[Tk]" and "a TargetValueCount whose count is zero may
+  // be omitted", so such a class has the count 0, the prior 0 and no
+  // posterior, and its distribution changes no probability: the engine does
+  // not read it (naivebayesmodel.h parse_inputs). Not an error (the spec does
+  // not forbid it), but no longer silent. Both texts are read as the engine
+  // reads them (P6.28: a categorical string target's class without its
+  // trailing blanks).
+  void bayes_stat_class(const Ctx& ctx, pugi::xml_node tvs) {
+    const auto v = attr(tvs, "value");
+    if (!v || !ctx.model) return;
+    const Binding* target = target_of(tvs);
+    const auto read = [target](std::string_view t) {
+      return lexical::has_trailing_blank(t) && is_categorical_string_input(target)
+                 ? target_class_text(target, std::string(t))
+                 : std::string(t);
+    };
+    const std::string cls = read(*v);
+    for (pugi::xml_node c :
+         ctx.model->element.child("BayesOutput").child("TargetValueCounts").children("TargetValueCount"))
+      if (const auto cv = attr(c, "value"); cv && read(*cv) == cls) return;
+    warning(code::kBayesClassUnknown, ctx, tvs,
+            "class " + detail::quoted_escaped(*v) +
+                " is no class of the BayesOutput's TargetValueCounts; not read: the class has the count 0 "
+                "(NaiveBayes.html: \"a TargetValueCount whose count is zero may be omitted\"), so the prior "
+                "P(Ti) = count[Ti]/Sum k count[Tk] is 0 and its distribution changes no probability (P6.31, D71)");
+  }
+
   // A value of a field (CategoricalPredictor@value, PPCell@value, ...).
   void field_value(Ctx& ctx, pugi::xml_node node, const Binding* field, const char* attribute) {
     const auto v = attr(node, attribute);
@@ -3535,6 +3564,7 @@ class Binder {
     if (n == "TargetValueCounts" || n == "TargetValueStats") return visit_children(ctx, node);
     if (n == "TargetValueCount" || n == "TargetValueStat") {
       target_value(ctx, node, "value");
+      if (n == "TargetValueStat") bayes_stat_class(ctx, node);
       return visit_children(ctx, node);
     }
     if (n == "ClusteringField" || n == "KNNInput") {
