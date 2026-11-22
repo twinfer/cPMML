@@ -69,13 +69,18 @@ class Segment {
   // score() plus the model's own OutputFields, evaluated in the segment's
   // scope: the segment model's whole result, as selectFirst, selectAll and
   // modelChain return it (see MultipleModelMethod).
+  // A model that reads its actual target value has it written first
+  // (InternalModel::write_actual, P6.27).
   inline std::unique_ptr<InternalScore> result(const Sample& sample) const {
-    return model->in_segment_scope(sample, [this](const Sample& s) {
-      std::unique_ptr<InternalScore> result = model->score_raw(s);
-      model->finish(*result, false);
-      model->add_outputs(s, *result);
-      return result;
-    });
+    return model->in_segment_scope(
+        sample,
+        [this](const Sample& s) {
+          std::unique_ptr<InternalScore> result = model->score_raw(s);
+          model->finish(*result, false);
+          model->add_outputs(s, *result);
+          return result;
+        },
+        true);
   }
 
   inline std::string predict(const Sample& sample) const {

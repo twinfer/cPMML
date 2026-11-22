@@ -177,6 +177,22 @@ class MiningField : public DataField {
 
   inline Value handle_missing() const { return hasMissingReplacement ? missingvalue_replacement : Value(); }
 
+  // Whether a segment model's MiningField passes the value of the enclosing
+  // scope on as it is (design §3.2 "Aliasing": "A child MiningField with no
+  // treatment attributes ... is an alias of the parent's slot: no step, no
+  // copy"): no missingValueReplacement, invalidValueTreatment returnInvalid
+  // (written or by default), no outlier treatment but asIs. Such a field does
+  // not judge the value again, so a value its enclosing model kept asIs is
+  // used as it is; any other goes through MiningSchema::prepare_value. JPMML
+  // 1.7.7 alike (P6.27). Read for a segment's target (P6.27, B82); the
+  // other MiningFields of a segment are P7b.2's.
+  inline bool passes_through() const {
+    return !hasMissingReplacement &&
+           invalidvalue_treatmentmethod.value == InvalidValueTreatmentMethod::InvalidValueTreatmentMethodValue::RETURN_INVALID &&
+           (!hasOutlierTreatment ||
+            outliertreatmentmethod.value == OutlierTreatmentMethod::OutlierTreatmentMethodValue::AS_IS);
+  }
+
   // The text of an input as the field reads it (P6.6). DataDictionary.html:
   // "Trailing blanks in categorical input values are not significant, and
   // categorical values in PMML must not have trailing blanks. Leading blanks

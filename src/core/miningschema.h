@@ -170,6 +170,35 @@ class MiningSchema {
       case MiningField::InputStatus::VALID:
         break;
     }
+    return treat_value(miningfield, slot);
+  }
+
+  // A value of the enclosing scope through this MiningField's treatments
+  // (design item P6.27, B82): a segment model's target MiningField applied to
+  // the value its enclosing model holds for the field, which that model's own
+  // MiningSchema has already treated. FieldScope.html: "Within a model
+  // element, all data must flow in through its MiningSchema"; "The
+  // MiningSchema of a particular model can refer to any fields available in
+  // the enclosing scope of its parent model"; "values handled at the
+  // top-level (i.e., values that don't pass through the MiningSchema "asIs")
+  // will not make it to sub-models". So a missing value takes this field's
+  // missingValueReplacement, and a value takes the same steps as a parsed
+  // input (treat_value): a marker by value is missing, an invalid value takes
+  // invalidValueTreatment (true under the default returnInvalid, which the
+  // caller turns into the record's failure), a valid one the outlier
+  // treatment. A MiningField without treatments does not re-judge the value
+  // (MiningField::passes_through; the caller does not call this then).
+  [[nodiscard]] inline static bool prepare_value(const MiningField& miningfield, Value& slot) {
+    if (slot.is_missing()) {
+      slot = miningfield.handle_missing();
+      return false;
+    }
+    return treat_value(miningfield, slot);
+  }
+
+  // The steps of a value of the field's type, for prepare_field and
+  // prepare_value: `slot` holds the value and receives the field's value.
+  [[nodiscard]] inline static bool treat_value(const MiningField& miningfield, Value& slot) {
     // A value equal to a marker read in the field's type is missing too
     // (P6.4, B6: on a double field "-999.0" is the marker -999), before
     // validity: DataDictionary.html "any data that is outside the

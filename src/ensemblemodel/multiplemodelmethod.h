@@ -859,6 +859,10 @@ class MultipleModelMethod {
   // The result carries the last executed segment's OutputFields (see "segment
   // OutputFields"), not those of the segments before it.
   //
+  // Each step reads its actual target value (P6.27, B82) in `sample`, the
+  // chain's own, not in tmp_sample, where an earlier step may have written its
+  // prediction in the target's slot.
+  //
   // A segment without a prediction leaves its target and OutputFields missing
   // for the segments after it (continue), or voids the chain (returnMissing).
   // skipSegment, which JPMML refuses here, acts as continue. JPMML also throws
@@ -873,10 +877,10 @@ class MultipleModelMethod {
     for (size_t i = 0; i < ensemble.size(); i++) {
       const Segment& segment = ensemble[i];
       if (!segment.predicate(tmp_sample)) continue;
-      if (i + 1 == ensemble.size()) return carrying(segment, segment.model->augment_last(tmp_sample));
+      if (i + 1 == ensemble.size()) return carrying(segment, segment.model->augment_last(tmp_sample, sample));
 
       before_last = tmp_sample;
-      const bool predicted = segment.model->augment(tmp_sample);
+      const bool predicted = segment.model->augment(tmp_sample, sample);
       if (!predicted && mp.treatment == MissingPredictionTreatment::RETURN_MISSING)
         return std::make_unique<InternalScore>();
       last = &segment;
@@ -884,7 +888,7 @@ class MultipleModelMethod {
 
     if (!last) return std::make_unique<InternalScore>();  // no segment selected
     tmp_sample = std::move(before_last);
-    return carrying(*last, last->model->augment_last(tmp_sample));
+    return carrying(*last, last->model->augment_last(tmp_sample, sample));
   }
 };
 

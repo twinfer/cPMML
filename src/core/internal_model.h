@@ -7,6 +7,7 @@
 #ifndef CPMML_MODEL_H
 #define CPMML_MODEL_H
 
+#include <limits>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -19,6 +20,7 @@
 #include "miningfunction.h"
 #include "miningschema.h"
 #include "output/outputdictionary.h"
+#include "output/residual.h"
 #include "target.h"
 #include "transformationdictionary.h"
 
@@ -365,12 +367,20 @@ class InternalModel {
   // Runs f on the sample as this segment sees it. A model with nothing to
   // evaluate reads the enclosing sample directly; otherwise on a private copy,
   // so that segments scored in parallel (MULTITHREADING) never share one.
+  // `actual`: f evaluates this model's OutputFields (Segment::result), so a
+  // model that reads its actual target value (segment_actual) has it written
+  // first (write_actual, P6.27). A model whose own segments read it
+  // (segment_actual_inner: a nested MiningModel, a modelChain whose steps
+  // declare a residual) has it written on every path, OutputFields or not.
   template <class F>
-  inline auto in_segment_scope(const Sample& sample, F&& f) const {
-    if (segment_dag.empty()) return f(sample);
+  inline auto in_segment_scope(const Sample& sample, F&& f, const bool actual = false) const {
+    const bool with_actual = segment_actual_inner || (actual && segment_actual);
+    if (segment_dag.empty() && !with_actual) return f(sample);
     Sample local = sample;
+    if (with_actual) [[unlikely]]
+      write_actual(local, sample);
     auto it = segment_dag.cbegin();
-    if (it->empty()) [[unlikely]] {
+    if (it != segment_dag.cend() && it->empty()) [[unlikely]] {
       read_segment_blanks(local);
       ++it;
     }
@@ -396,10 +406,19 @@ class InternalModel {
   // into the chain's sample: segment_dag is evaluated in place and the
   // previous values put back when the step ends, so only what the step writes
   // outlives it.
+  //
+  // `outer` is the chain's own sample, as the enclosing MiningModel gave it:
+  // the step's actual target value (write_actual) is read there, not in the
+  // chain's sample, where an earlier step may have written its prediction in
+  // the target's slot (augment).
   class ChainScope {
    public:
-    ChainScope(const InternalModel& model, Sample& sample) : model(model), sample(sample) {
-      saved.reserve(model.segment_blanks.size() + model.segment_dag.size());
+    ChainScope(const InternalModel& model, Sample& sample, const Sample& outer) : model(model), sample(sample) {
+      saved.reserve(model.segment_blanks.size() + model.segment_dag.size() + 1);
+      if (model.segment_actual) {
+        saved.emplace_back(model.actual_index, sample[model.actual_index].value);
+        model.write_actual(sample, outer);
+      }
       for (const size_t index : model.segment_blanks) saved.emplace_back(index, sample[index].value);
       if (!model.segment_blanks.empty()) model.read_segment_blanks(sample);
       for (const auto& name : model.segment_dag) {
@@ -438,8 +457,8 @@ class InternalModel {
   // OutputField, so the segments after it see missing inputs, rather than
   // converting "" to a number and throwing. The value written for the next
   // steps is the raw class, not its displayValue, as in JPMML 1.7.7.
-  inline bool augment(Sample& sample) const {
-    ChainScope scope(*this, sample);
+  inline bool augment(Sample& sample, const Sample& outer) const {
+    ChainScope scope(*this, sample, outer);
     std::unique_ptr<InternalScore> score = score_raw(sample);
     finish(*score, false);
     if (score->empty) {
@@ -462,8 +481,8 @@ class InternalModel {
   // displayValue showed through as the MiningModel's prediction and
   // predictedDisplayValue ("HIGH" where JPMML 1.7.7 gives "hi"), and kept the
   // MiningModel's own displayValue from applying.
-  inline std::unique_ptr<InternalScore> augment_last(Sample& sample) const {
-    ChainScope scope(*this, sample);
+  inline std::unique_ptr<InternalScore> augment_last(Sample& sample, const Sample& outer) const {
+    ChainScope scope(*this, sample, outer);
     std::unique_ptr<InternalScore> score = score_raw(sample);
     finish(*score, false);
     add_outputs(sample, *score);
@@ -579,6 +598,8 @@ class InternalModel {
         // replacement, which fails its record (MissingFieldValueException).
         if (MiningSchema::prepare_field(actual_field, actual, it != sample.end() ? &it->second : nullptr))
           invalid_input(actual_field, sample);
+        // The same value for the segments that read it (P6.27, B82).
+        if (actual_index != NO_SLOT) internal_sample.change_value(actual_index, actual);
       } else if (it != sample.end()) {
         // Only feature="residual" reads the actual value, so as in JPMML
         // 1.7.7 a model that declares none does not judge the column (no
@@ -668,6 +689,97 @@ class InternalModel {
     for (const auto& of : output.raw_outputfields)
       if (of.expression_type.value == OutputExpressionType::OutputExpressionTypeValue::RESIDUAL) return true;
     return false;
+  }
+
+  // ---- the actual target value of a segment model (design item P6.27, B82)
+  //
+  // A segment model's residual OutputFields read its own actual value, the
+  // value of its target field in its enclosing model's scope through its own
+  // target MiningField. Output.html, residual: "For numeric prediction this
+  // is the actual value minus the predicted value"; "Note in order for
+  // residual values to be computed the input data must include target
+  // values". FieldScope.html: "Within a model element, all data must flow in
+  // through its MiningSchema"; "The MiningSchema of a particular model can
+  // refer to any fields available in the enclosing scope of its parent
+  // model"; "values handled at the top-level (i.e., values that don't pass
+  // through the MiningSchema "asIs") will not make it to sub-models". So:
+  //  - the enclosing model's value comes first: when the field is that
+  //    model's target, its actual value (its own target MiningField's
+  //    treatments, InternalModel::score at the top, write_actual in a
+  //    segment), held in its actual_index slot; else the field's slot, as
+  //    the enclosing MiningSchema prepared it (or missing when it does not
+  //    list the field: the binder's W-SCOPE-IMPLICIT, Q3);
+  //  - then this model's target MiningField: one without treatments passes
+  //    the value on (MiningField::passes_through, design §3.2 aliasing); any
+  //    other applies them (MiningSchema::prepare_value), and an invalid
+  //    value under the default returnInvalid fails the record.
+  // Before P6.27 a segment's residual read the target's slot itself: the
+  // enclosing model's reading of the actual value (none of its treatments
+  // when it declared no residual, P6.18), never the segment's own, and in a
+  // modelChain the prediction a step writes there (augment), so a step's
+  // residual was 0 and a later step's was against an earlier prediction.
+  // A segment model reads its actual value in two ways
+  // (EnsembleModel::bind_segment_actuals):
+  //  - through its own residual OutputFields, which only the methods that
+  //    return a segment's OutputFields (selectFirst, selectAll, modelChain;
+  //    MultipleModelMethod "segment OutputFields") evaluate;
+  //  - through its own segments, when it is a MiningModel whose segments read
+  //    the same field (a modelChain whose steps declare a residual: the
+  //    chain evaluates its steps' OutputFields under any enclosing method,
+  //    and its later steps read them). This one is read under every method,
+  //    the aggregating ones (sum, average, majorityVote, ...) included.
+  static constexpr size_t NO_SLOT = std::numeric_limits<size_t>::max();
+  // The slot of this model's actual value: read by its residual OutputFields
+  // when it is a segment, and by its segments that read the same field.
+  size_t actual_index = NO_SLOT;
+  // The slot of the enclosing scope's value of this segment's target field.
+  size_t outer_actual_index = NO_SLOT;
+  // Whether this segment writes its actual value before its OutputFields.
+  bool segment_actual = false;
+  // Whether this segment writes its actual value whenever it is scored, for
+  // its own segments (segment_actual_inner implies segment_actual).
+  bool segment_actual_inner = false;
+  // Whether this model's own segments read its actual value (actual_index),
+  // set by its EnsembleModel::bind_segment_actuals.
+  bool actual_read_inside = false;
+  // Whether its target MiningField passes the enclosing value on unchanged.
+  bool actual_passes_through = true;
+
+  // actual_index, a slot of its own allocated on first use (at load).
+  size_t actual_slot() {
+    if (actual_index == NO_SLOT)
+      actual_index = indexer->get_or_set("\x1f" "actual of " + target_field.name + " #" + std::to_string(indexer->size()),
+                                         target_field.datatype)
+                         .first;
+    return actual_index;
+  }
+
+  // This model, a segment that reads its actual value, reads it from the
+  // enclosing scope's slot `outer` (EnsembleModel): its
+  // residual OutputFields read actual_index instead of the target's slot.
+  void read_actual_as_segment(const size_t outer) {
+    outer_actual_index = outer;
+    segment_actual = true;
+    segment_actual_inner = actual_read_inside;
+    actual_passes_through = mining_schema.target.passes_through();
+    const size_t slot = actual_slot();
+    for (const auto& of : output.raw_outputfields)
+      if (auto* residual = dynamic_cast<Residual*>(of.expression.get())) residual->target_index = slot;
+  }
+
+  // The actual value of this segment, from the enclosing scope `outer` into
+  // `local` (see above).
+  inline void write_actual(Sample& local, const Sample& outer) const {
+    Value value = outer[outer_actual_index].value;
+    if (!actual_passes_through && MiningSchema::prepare_value(mining_schema.target, value))
+      raise_actual_invalid();
+    local.change_value(actual_index, value);
+  }
+
+  // The default returnInvalid of the segment's target MiningField, as an
+  // explicit one throws it (MiningField::handle_invalid).
+  [[noreturn]] [[gnu::cold]] [[gnu::noinline]] void raise_actual_invalid() const {
+    throw cpmml::InvalidValueException("Invalid value for field: " + mining_schema.target.name);
   }
 
   static inline bool check_scorable(const XmlNode& node) {

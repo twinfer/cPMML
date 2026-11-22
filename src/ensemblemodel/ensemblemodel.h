@@ -72,10 +72,39 @@ class EnsembleModel : public InternalModel {
         if (segment.weight < 0)
           throw cpmml::ParsingException("Segment@weight is negative under " + multiplemodelmethod.to_string());
 
+    bind_segment_actuals();
     ensemble.parallel = parallel_worth_it(node.get_child("Segmentation"));
     score_ensemble = std::bind(multiplemodelmethod.function, std::placeholders::_1, ensemble);
     base_sample = create_basesample(indexer);
   };
+
+  // Design item P6.27 (B82): each segment that reads its actual target value
+  // reads it from this model's scope (see InternalModel, "the actual target
+  // value of a segment model"): this model's actual value when the field is
+  // this model's target, which this model then reads too (reads_actual_target
+  // and actual_read_inside: InternalModel::score at the top, write_actual in
+  // a segment), else the field's own slot. A segment reads it
+  //  - through its residual OutputFields (reads_actual_target) only under the
+  //    methods that return its OutputFields (selectFirst, selectAll,
+  //    modelChain): the aggregating methods evaluate no segment OutputField;
+  //  - through its own segments (actual_read_inside: a nested modelChain
+  //    whose steps declare a residual, which the chain evaluates and its
+  //    later steps read) under every method.
+  // Bottom-up: a nested MiningModel has bound its own segments when its
+  // constructor returned.
+  void bind_segment_actuals() {
+    using M = MultipleModelMethod::MultipleModelMethodType;
+    const auto method = multiplemodelmethod.value;
+    const bool returns_outputs = method == M::SELECT_FIRST || method == M::SELECT_ALL || method == M::MODEL_CHAIN;
+    for (const auto& segment : ensemble) {
+      InternalModel& model = *segment.model;
+      if (model.mining_schema.target.empty) continue;
+      if (!(returns_outputs ? model.reads_actual_target : model.actual_read_inside)) continue;
+      const bool own = !mining_schema.target.empty && model.target_field.name == target_field.name;
+      if (own) reads_actual_target = actual_read_inside = true;
+      model.read_actual_as_segment(own ? actual_slot() : indexer->get_index(model.target_field.name));
+    }
+  }
 
   // ---- MULTITHREADING ---------------------------------------------------------
   //
