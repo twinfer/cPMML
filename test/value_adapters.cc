@@ -167,8 +167,9 @@ static void typed_storage() {
   CHECK(std::holds_alternative<t::Double>(Value::integer_slot(9223372036854775808.0).typed()),
         rule + " (beyond int64: the double the old storage held)");
   const Value negative_zero = Value::integer_slot(-0.0);
-  CHECK(std::holds_alternative<t::Double>(negative_zero.typed()) && std::signbit(negative_zero.as_double()),
-        rule + " (-0 stays the double -0, as the old storage held it; Q13/D18 is P6's)");
+  CHECK(std::holds_alternative<t::Integer>(negative_zero.typed()) &&
+            std::get<t::Integer>(negative_zero.typed()).v == 0 && !std::signbit(negative_zero.as_double()),
+        rule + " (-0 is the integer 0: XSD integer has one zero, P6.29, B76)");
   CHECK(Value::integer_slot(1e15).as_double() == 1e15, rule);
 
   const Value b = Value::document("true", DataType::DataTypeValue::BOOLEAN);

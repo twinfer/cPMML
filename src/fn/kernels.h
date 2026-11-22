@@ -968,9 +968,9 @@ inline Status if_then_else_text(const Bound& bound, const ::Value* args, std::si
 // float (§2.6 "integer -> float: IEEE round to nearest"; XML Schema Part 2
 // §3.2.4: "float is patterned after the IEEE single-precision 32-bit floating
 // point type"): 16777217 is 16777216, whatever reads it (a double cast, a
-// string cast, arithmetic), as the float branch is. An integer -0 (the old
-// storage's, Value::integer_slot) is the integer 0 (XML Schema Part 2
-// §3.3.13 integer, whose value space has one zero), so its float is +0.
+// string cast, arithmetic), as the float branch is. An integer -0 is the
+// integer 0 (XML Schema Part 2 §3.3.13 integer, whose value space has one
+// zero; Value::integer_slot holds it so since P6.29), so its float is +0.
 // Bound::argument_type holds the static types of the condition, THEN and
 // ELSE; ApplyNode instantiates this kernel only when a branch is an integer.
 inline Status if_then_else_float(const Bound& bound, const ::Value* args, std::size_t n, ::Value& out) {

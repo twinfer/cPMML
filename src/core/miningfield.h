@@ -302,8 +302,12 @@ class MiningField : public DataField {
   // literal (XML Schema Part 2 §3.2.4.1, §3.2.5.1), so for a float field the
   // bound read as a float (§3.4 K1 rule 1): the double rounded to the nearest
   // float (P6.2; JPMML 1.7.7: a bound 0.1 gives 0.10000000149011612). An
-  // integer field keeps the double bound (D22, the slot widened).
+  // integer field keeps the double bound (D22, the slot widened) as its
+  // integer slot holds a number (Value::integer_slot): a whole bound is the
+  // integer, so a bound -0 is the integer 0, which XML Schema Part 2 §3.3.13
+  // integer has one of (P6.29, B76; it widens to +0); a bound 2.5 the double.
   inline Value extreme(const Value& bound) const {
+    if (datatype.value == DataType::DataTypeValue::INTEGER) return Value::integer_slot(bound.as_double());
     if (datatype.value != DataType::DataTypeValue::FLOAT) return bound;
     return Value(cpmml::types::Float{cpmml::types::narrow_to_float(bound.as_double())});
   }

@@ -230,11 +230,15 @@ class Value {
   }
 
   // An integer slot's number as the old storage held it, the double: an
-  // Integer when it is an int64 other than -0 (XSD integer has one zero; the
-  // old storage kept -0, Q13/D18), else the Double.
+  // Integer when it is an int64, -0 included, else the Double. A -0 is the
+  // Integer 0 (P6.29, B76): XML Schema Part 2 §3.3.13 integer, "The value
+  // space of integer is the infinite set {...,-2,-1,0,1,2,...}", has one
+  // zero, so an integer input "-0" (§3.3.13.1: "an optional leading sign")
+  // is 0, and widened to double or float it is +0, never the -0.0 the old
+  // storage kept (Q13/D18 keep the -0 of a double or float, not an
+  // integer's).
   static Value integer_slot(const double number) {
-    if (std::trunc(number) == number && number >= -9223372036854775808.0 && number < 9223372036854775808.0 &&
-        !(number == 0 && std::signbit(number)))
+    if (std::trunc(number) == number && number >= -9223372036854775808.0 && number < 9223372036854775808.0)
       return Value(cpmml::types::Integer{static_cast<std::int64_t>(number)});
     return Value(number);
   }
