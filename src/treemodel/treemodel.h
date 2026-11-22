@@ -77,17 +77,42 @@ class TreeModel : public InternalModel {
   };
 
   inline std::unique_ptr<InternalScore> score_raw(const Sample& sample) const override {
-    const Node* predicting_node = walk(sample, root_node);
+    const Node* predicting_node = select(sample);
     if (predicting_node == nullptr || !predicting_node->has_score()) return std::make_unique<TreeScore>();
 
     return std::make_unique<TreeScore>(predicting_node->score);
   };
 
   inline std::string predict_raw(const Sample& sample) const override {
-    const Node* predicting_node = walk(sample, root_node);
+    const Node* predicting_node = select(sample);
 
     return predicting_node != nullptr ? predicting_node->simple_score : "";
   };
+
+  /**
+   * The node whose score is the prediction, or nullptr when the tree yields
+   * none (P6.35, B91). The root is a Node like any other: TreeModel.html,
+   * "The application algorithm chooses the first Node where the predicate
+   * evaluates to TRUE", and the scoring procedure begins "Select the root
+   * Node. Its predicate is the constant TRUE." A root whose predicate is not
+   * TRUE is not chosen, so the tree has no prediction. Neither strategy gives
+   * one: noTrueChildStrategy's returnLastPrediction returns "the parent"'s
+   * score and the root has no parent; missingValueStrategy's lastPrediction
+   * returns "the current winner", and before the root there is none;
+   * defaultChild names a child of the Node holding it, and the root is no
+   * Node's child. JPMML 1.7.7 agrees for FALSE and UNKNOWN under every
+   * strategy.
+   */
+  inline const Node* select(const Sample& sample) const {
+    if (!root_node.always_true && !root_selected(sample)) return nullptr;
+
+    return walk(sample, root_node);
+  }
+
+  // A root predicate other than <True/> (rare), out of line.
+  [[gnu::noinline]] bool root_selected(const Sample& sample) const {
+    return root_node.evaluate(predicates, sample) == PredicateResult::TRUE_;
+  }
 
   /**
    * Single traversal shared by scoring and prediction: returns the node whose
