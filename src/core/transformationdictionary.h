@@ -97,6 +97,9 @@ class TransformationDictionary {
   // The LocalTransformations fields added (add_derived_field).
   std::unordered_set<std::string> local_names;
 
+ public:
+  // Adds `derived_field` to both views, or replaces the one of its name in
+  // both. Also the scope steps of a segment (P6.32, segment_scope.h).
   inline void put(const DerivedField& derived_field) {
     const bool shadows = raw_derivedfields.find(derived_field.name) != raw_derivedfields.cend();
     raw_derivedfields[derived_field.name] = derived_field;

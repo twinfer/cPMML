@@ -23,6 +23,7 @@
 #include "regressionmodel/regressionmodel.h"
 #include "rulesetmodel/rulesetmodel.h"
 #include "scorecard/scorecardmodel.h"
+#include "segment_scope.h"
 #include "svmmodel/svmmodel.h"
 #include "treemodel/treemodel.h"
 
@@ -58,6 +59,12 @@ class EnsembleModel : public InternalModel {
       // What this MiningModel's scope has evaluated by the time a segment runs:
       // its whole derivedfields_dag (see InternalModel::scope_under).
       model->scope_under(InternalModel::derivedfields_dag, InternalModel::mining_schema);
+      // P6.32 (B87): the treatments of its MiningFields of this model's
+      // DerivedFields and, in a modelChain, of the earlier segments'
+      // OutputFields (segment_scope.h).
+      if (!model->mining_schema.other_fields.empty())
+        bind_scope_steps(*model, segment_model_element(child), ensemble,
+                         multiplemodelmethod.value == MultipleModelMethod::MultipleModelMethodType::MODEL_CHAIN);
       ensemble.push_back(Segment(child, predicate_builder, model, ensemble.size() + 1));
       ensemble.back().has_outputs = declares_outputs(*model);
     }
@@ -164,6 +171,13 @@ class EnsembleModel : public InternalModel {
     double elements = 0;
     for (const auto& child : model.children()) elements += count_elements(child);
     return elements;
+  }
+
+  // The model element of a Segment.
+  CPMML_LOAD_SECTION static XmlNode segment_model_element(const XmlNode& segment) {
+    for (const auto& child : segment.xml().children())
+      if (child.type() == pugi::node_element && is_model_element(child.name())) return XmlNode(child);
+    throw cpmml::ParsingException("Unsupported model type in ensemble segment");
   }
 
   static bool is_model_element(const std::string& name) {

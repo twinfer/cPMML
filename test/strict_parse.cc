@@ -3620,7 +3620,116 @@ static void target_category_blanks() {
   CHECK(has(load_error(targets("a", " ")), "E-VALUE-MALFORMED"));
 }
 
+// Design item P6.32 (B87): a segment MiningField of an enclosing DerivedField is
+// typed by that DerivedField (the fixtures' tolerance cannot see a float bound).
+static void segment_scope_fields() {
+  const auto doc = [](const std::string& type, const std::string& attrs) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>
+  <MiningModel functionName="regression">
+    <MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+    <LocalTransformations>
+      <DerivedField name="z" optype="continuous" dataType=")" +
+           type + R"("><FieldRef field="x"/></DerivedField>
+      <DerivedField name="s" optype="categorical" dataType="string"><Constant dataType="string">5</Constant></DerivedField>
+    </LocalTransformations>
+    <Segmentation multipleModelMethod="sum">
+      <Segment><True/>
+        <RegressionModel functionName="regression">
+          <MiningSchema><MiningField name="z" )" +
+           attrs + R"(/></MiningSchema>
+          <RegressionTable intercept="0"><NumericPredictor name="z" coefficient="1"/></RegressionTable>
+        </RegressionModel>
+      </Segment>
+    </Segmentation>
+  </MiningModel></PMML>)";
+  };
+  const auto score = [](const cpmml::Model& model, const std::string& x) {
+    cpmml::Input input;
+    if (x != "N/A") input["x"] = x;
+    return model.evaluate(input);
+  };
+  const std::string clamp = R"(outliers="asExtremeValues" lowValue="0.1" highValue="3")";
+  // A float field's bound is the float nearest it (P6.2; JPMML 1.7.7
+  // 0.10000000149011612); a double field's the double.
+  CHECK(score(load(doc("float", clamp)), "0").as_double() == static_cast<double>(0.1f));
+  CHECK(score(load(doc("double", clamp)), "0").as_double() == 0.1);
+  CHECK(score(load(doc("double", clamp)), "7").as_double() == 3);
+  CHECK(score(load(doc("double", clamp)), "2").as_double() == 2);
+  // An integer field keeps a fractional bound as the double (D22).
+  CHECK(score(load(doc("integer", R"(outliers="asExtremeValues" lowValue="1.5" highValue="3")")), "0").as_double() ==
+        1.5);
+  // asMissingValues, and missingValueReplacement read in the field's type.
+  const std::string as_missing =
+      R"(outliers="asMissingValues" lowValue="1" highValue="3" missingValueReplacement="2.5")";
+  CHECK(score(load(doc("double", as_missing)), "7").as_double() == 2.5);
+  CHECK(score(load(doc("double", as_missing)), "N/A").as_double() == 2.5);
+  CHECK(score(load(doc("double", as_missing)), "2").as_double() == 2);
+  // Decided 2026-11-22 (11q): a malformed attribute on such a MiningField is a
+  // load error, as on a MiningField of a DataField; an alias's included.
+  CHECK(load_error(doc("double", clamp)).empty());
+  CHECK(!load_error(doc("double", R"(outliers="asExtremeValues" lowValue="abc")")).empty());
+  CHECK(!load_error(doc("double", R"(missingValueReplacement="abc")")).empty());
+  CHECK(!load_error(doc("double", R"(invalidValueTreatment="asValue")")).empty());
+  CHECK(!load_error(doc("double", R"(invalidValueTreatment="bogus")")).empty());
+  CHECK(!load_error(doc("double", R"(importance="abc")")).empty());
+  CHECK(!load_error(doc("double", R"(optype="bogus")")).empty());
+  // A MiningField without treatments is an alias: the value as it is.
+  CHECK(score(load(doc("double", "")), "7").as_double() == 7);
+  CHECK(score(load(doc("double", "")), "N/A").empty());
+  // A string DerivedField has no outliers (MiningSchema.html: "Outliers are
+  // valid numeric values"; P6.26, B81): s keeps its value.
+  {
+    std::string text = doc("double", "");
+    text.replace(
+        text.find(R"(<MiningField name="z" />)"), 24,
+        R"(<MiningField name="z"/><MiningField name="s" outliers="asExtremeValues" lowValue="10" highValue="30"/>)");
+    text.replace(
+        text.find(R"(<NumericPredictor name="z" coefficient="1"/>)"), 44,
+        R"(<NumericPredictor name="z" coefficient="1"/><CategoricalPredictor name="s" value="5" coefficient="100"/>)");
+    CHECK(score(load(text), "1").as_double() == 101);
+  }
+  // A segment that reads an input again without its trailing blanks (P6.6b)
+  // and treats a parent DerivedField runs both: c "a " is "a" (DataDictionary
+  // .html: "Trailing blanks in categorical input values are not significant"),
+  // and z = 7 is clamped to 3.
+  {
+    const cpmml::Model model = load(R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="c" optype="ordinal" dataType="string"/>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>
+  <MiningModel functionName="regression">
+    <MiningSchema><MiningField name="x"/><MiningField name="c"/><MiningField name="y" usageType="target"/></MiningSchema>
+    <LocalTransformations>
+      <DerivedField name="z" optype="continuous" dataType="double"><FieldRef field="x"/></DerivedField>
+    </LocalTransformations>
+    <Segmentation multipleModelMethod="sum">
+      <Segment><True/>
+        <RegressionModel functionName="regression">
+          <MiningSchema><MiningField name="c" optype="categorical"/>
+            <MiningField name="z" outliers="asExtremeValues" lowValue="1" highValue="3"/></MiningSchema>
+          <RegressionTable intercept="0"><NumericPredictor name="z" coefficient="1"/>
+            <CategoricalPredictor name="c" value="a" coefficient="100"/></RegressionTable>
+        </RegressionModel>
+      </Segment>
+    </Segmentation>
+  </MiningModel></PMML>)");
+    cpmml::Input input;
+    input["x"] = "7";
+    input["c"] = "a ";
+    CHECK(model.evaluate(input).as_double() == 103);
+  }
+}
+
 int main() {
+  segment_scope_fields();
   bound_predicates();
   boolean_mixed();
   xsd_double();
