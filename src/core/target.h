@@ -296,19 +296,24 @@ class Target {
             score.score = shown->display_value;
             score.double_score = InternalScore::value_of(score.score);
           }
-          for (const auto& target_value : target_values) {
-            // The model may spell a numeric class differently ("4" for "4.0").
-            if (category.find(score.probabilities, target_value.value) != score.probabilities.end()) continue;
-            if (!score.probabilities.empty()) {
-              // Class absent from a distribution the model did produce: its
-              // probability is 0. Priors apply only when there is no prediction;
-              // filling them in here made the probabilities sum past 1.
-              score.probabilities[target_value.value] = 0.0;
-            } else if (target_value.prior_probability) {
-              // A prediction without any distribution: the prior is all there is.
-              score.probabilities[target_value.value] = *target_value.prior_probability;
-            }
-          }
+          // A class absent from a distribution the model did produce has
+          // probability 0. Priors apply only when there is no prediction;
+          // filling them in here made the probabilities sum past 1.
+          //
+          // A prediction without a distribution (a Node with a score and no
+          // ScoreDistribution) keeps none (P6.36, B30, D76). Targets.html:
+          // priorProbability "specifies a default probability for the
+          // corresponding target category. It is used if the prediction logic
+          // itself did not produce a result"; here it did, so the priors are
+          // not its probabilities, as without Targets. This branch used to
+          // fill in the priors, and only the first TargetValue's: once it was
+          // written the distribution was no longer empty, so every later
+          // class got 0.0 (a 0.3, b 0, c 0 for the priors 0.3, 0.5, 0.2).
+          if (!score.probabilities.empty())
+            for (const auto& target_value : target_values)
+              // The model may spell a numeric class differently ("4" for "4.0").
+              if (category.find(score.probabilities, target_value.value) == score.probabilities.end())
+                score.probabilities[target_value.value] = 0.0;
         }
         break;
 

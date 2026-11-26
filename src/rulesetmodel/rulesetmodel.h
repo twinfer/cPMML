@@ -48,6 +48,7 @@ class RuleSetModel : public InternalModel {
 
   SelectionCriterion criterion = SelectionCriterion::FIRST_HIT;
   std::string default_score;
+  bool has_default_score = false;  // RuleSet@defaultScore is written
   double default_confidence = 0.0;
   std::vector<SimpleRule> rules;
 
@@ -59,6 +60,7 @@ class RuleSetModel : public InternalModel {
                const TransformationDictionary& transformation_dictionary, const std::shared_ptr<Indexer>& indexer)
       : InternalModel(node, data_dictionary, transformation_dictionary, indexer) {
     XmlNode ruleset_node = node.get_child("RuleSet");
+    has_default_score = ruleset_node.exists_attribute("defaultScore");
     default_score = cpmml::bind::target_category_text(ruleset_node, ruleset_node.get_attribute("defaultScore", ""));
     default_confidence = ruleset_node.get_double_attribute("defaultConfidence", 0.0);
 
@@ -85,6 +87,19 @@ class RuleSetModel : public InternalModel {
     // entityId and confidence describe the prediction rather than some other
     // rule that also happened to fire. With no match, the spec's defaultScore
     // pairs with defaultConfidence and there is no entity to name.
+    //
+    // No rule firing and no defaultScore is no prediction (P6.36, B92):
+    // RuleSet.html, "The ruleset can also have an optional default prediction
+    // and associated confidence that can be used to score a case if no rules
+    // fire". The score used to be the empty text marked as a prediction, so
+    // Targets priors, which apply "if the prediction logic itself did not
+    // produce a result" (Targets.html), never did; predict_raw's "" was
+    // already no prediction. Nor is there a confidence: RuleSet.html,
+    // defaultConfidence "provides a confidence to be returned with the default
+    // score", and with no default score there is none to return it with, so
+    // the confidence stays without a value (D77), as for a TreeModel whose
+    // priors predict.
+    if (winner == nullptr && !has_default_score) return std::make_unique<InternalScore>();
     auto score = std::make_unique<InternalScore>(winner != nullptr ? winner->score : default_score);
     score->entity_id = winner != nullptr ? winner->id : "";
     score->confidence = winner != nullptr ? winner->confidence : default_confidence;

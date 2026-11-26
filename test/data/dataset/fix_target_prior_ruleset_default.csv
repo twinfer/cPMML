@@ -1,0 +1,5 @@
+x,y,pred,rule,conf,p_a
+10,a,a,r1,0.9,N/A
+-10,b,b,r2,0.8,N/A
+0,c,c,N/A,0.4,N/A
+,c,c,N/A,0.4,N/A

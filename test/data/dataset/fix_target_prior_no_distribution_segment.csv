@@ -1,0 +1,4 @@
+x,y,pred,p_a,p_b,p_c
+1,a,a,N/A,N/A,N/A
+-1,b,b,N/A,N/A,N/A
+,b,b,0.3,0.5,0.2
