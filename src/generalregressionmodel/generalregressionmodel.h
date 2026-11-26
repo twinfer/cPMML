@@ -337,9 +337,22 @@ class GeneralRegressionModel : public InternalModel {
       // integer one) give that class two betas: a load error, as P6.28's
       // guard for two texts read as one class (D69; GeneralRegression.html,
       // ParamMatrix: "a PCell element for each parameter and target
-      // category", one beta each). The same text twice is the table's own
-      // business, as before (the last one).
+      // category", one beta each). P6.39 (B106, D84): so is the same text
+      // twice, and two PCells of one parameter without targetCategory (one
+      // shared beta, written twice), which kept the last beta, silently: the
+      // cell's location is the parameter and the target category
+      // (GeneralRegression.html: "The optional targetCategory and required
+      // parameterName attributes determine the cell's location in the
+      // Parameter matrix"), and one location holds one beta.
       const auto seen = written_of[param].emplace(cat, written);
+      if (!seen.second && seen.first->second == written)
+        throw cpmml::ParsingException(
+            std::string(cpmml::bind::code::kKeyDuplicate) + ": GeneralRegressionModel: PCells of parameter " +
+            cpmml::bind::detail::quoted_escaped(param) +
+            (written.empty() ? std::string(" without targetCategory twice")
+                             : " name class " + cpmml::bind::detail::quoted_escaped(written) + " twice") +
+            " (GeneralRegression.html, PCell: \"The optional targetCategory and required parameterName attributes "
+            "determine the cell's location in the Parameter matrix\"; one entry per class: P6.39, D84)");
       if (!seen.second && seen.first->second != written)
         throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyDuplicate) +
                                       ": GeneralRegressionModel: PCell targetCategory " +

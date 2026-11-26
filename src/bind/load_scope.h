@@ -640,7 +640,8 @@ inline std::string output_category_text(const XmlNode& output_field, std::string
 // the distribution breaks: a load error (E-KEY-DUPLICATE; Transformations.html:
 // "it is an error if the table entries used for matching are not unique";
 // the distinct guard of decision (10n), P6.28 verification, D69). The same
-// text written twice is the table's own business, as before.
+// text written twice, and two texts of one value of a non-string target, are
+// require_one_entry_per_class's (P6.39, D84), which each table also calls.
 [[noreturn]] [[gnu::cold]] inline void throw_merged_target_classes(const XmlNode& node, std::string_view written,
                                                                    std::string_view other, std::string_view table) {
   throw cpmml::ParsingException(std::string(code::kKeyDuplicate) + ": " + node.name() + " " +
@@ -672,6 +673,75 @@ inline void require_distinct_target_classes(const std::vector<XmlNode>& nodes, c
           (!group || std::string_view(nodes[i].xml().attribute(group).value()) ==
                          std::string_view(nodes[j].xml().attribute(group).value())))
         throw_merged_target_classes(nodes[i], text_of(nodes[i]), text_of(nodes[j]), table);
+}
+
+// Design item P6.39 (closes B106; D84). Whether the class texts `a` and `b`,
+// each as the model reads it (target_category_text), name one class of a
+// target of dataType `target`: the same text, or, for a non-string target,
+// one value of its type, the identity InternalModel::label_text presents
+// the classes by (P6.37, decision (12u), D83): "0" and "-0" of a double or
+// float target (XML Schema 1.1 Part 2 §3.3.5: "0 = −0 ... equivalent for
+// purposes of enumerations"), "1" and "1.0" of an integer or double one
+// (§3.4 K1), a float target's texts of one float, "true" and "1" of a
+// boolean one, and "NaN" twice (XML Schema Part 2 Second Edition §3.2.5:
+// "there is only one NaN"). A text that is no value of the type is its own
+// class, as label_text keeps it. No allocation.
+inline bool same_target_class(std::string_view a, std::string_view b, const DataType& target) {
+  if (a == b) return true;
+  switch (target.value) {
+    case DataType::DataTypeValue::STRING:
+      return false;
+    case DataType::DataTypeValue::BOOLEAN: {
+      bool x = false, y = false;
+      return lexical::parse_boolean(a, x) && lexical::parse_boolean(b, y) && x == y;
+    }
+    default: {
+      double x = 0, y = 0;
+      if (!java::parse(a, x) || !java::parse(b, y)) return false;
+      if (std::isnan(x) || std::isnan(y)) return std::isnan(x) && std::isnan(y);
+      if (target.value == DataType::DataTypeValue::FLOAT) return static_cast<float>(x) == static_cast<float>(y);
+      return x == y;
+    }
+  }
+}
+
+// Design item P6.39 (closes B106; D84): one entry per class in a table of
+// the classes of a model's target. `text_of(entries[i])` is the class text
+// of the table's i-th entry as the model reads it; two entries that name one
+// class (same_target_class) are a load error, E-KEY-DUPLICATE naming the
+// class and both entries ("RegressionModel: RegressionTables 1 and 2 name
+// class "0" twice"; `table()` gives the entries' name, built only then).
+// Each table's model computes a distribution with one probability per entry
+// and keys it by class, so two entries of one class silently broke it: the
+// RegressionTables "0", "0", "1" gave P(0) from the last table only while
+// the softmax denominator counted both (P(0) + P(1) = 0.26 at x = 2). The
+// spec gives every one of these tables one entry per class; `basis` quotes
+// it. The tables: the RegressionTables (Regression.html), a Node's
+// ScoreDistributions (TreeModel.html), the NeuralOutputs' NormDiscrete
+// values (NeuralNetwork.html), one Target's TargetValues (Targets.html) and
+// the PCells of one parameter (GeneralRegression.html, its own check);
+// NaiveBayes keeps its own messages (P6.34, D80-D82) for the same rule. One
+// comparison per pair, no allocation unless it throws.
+[[noreturn]] [[gnu::cold]] inline void throw_class_twice(std::string_view model, const std::string& table,
+                                                         std::size_t i, std::size_t j, std::string_view first,
+                                                         std::string_view second, std::string_view basis) {
+  throw cpmml::ParsingException(
+      std::string(code::kKeyDuplicate) + ": " + std::string(model) + ": " + table + " " + std::to_string(i + 1) +
+      " and " + std::to_string(j + 1) + " name class " + detail::quoted_escaped(first) + " twice" +
+      (first == second
+           ? std::string()
+           : " (written " + detail::quoted_escaped(first) + " and " + detail::quoted_escaped(second) + ")") +
+      " (" + std::string(basis) + "; one entry per class: P6.39, D84)");
+}
+
+template <typename Entries, typename TextOf, typename TableName>
+inline void require_one_entry_per_class(const Entries& entries, TextOf text_of, const DataType& target,
+                                        std::string_view model, TableName table, std::string_view basis) {
+  for (std::size_t j = 1; j < entries.size(); j++)
+    for (std::size_t i = 0; i < j; i++) {
+      const std::string_view a = text_of(entries[i]), b = text_of(entries[j]);
+      if (same_target_class(a, b, target)) throw_class_twice(model, table(), i, j, a, b, basis);
+    }
 }
 
 // ---------------------------------------------------------------- document text (P2.2)

@@ -4247,9 +4247,10 @@ static void grm_negative_zero_pcells() {
   const std::string one = load_error(doc("integer", "1", "1.0"));
   CHECK(contains(one, "E-KEY-DUPLICATE") &&
         contains(one, "PCell targetCategory \"1.0\" and \"1\" of parameter \"p0\" are one class of the target"));
-  const std::string path = write_document(doc("double", "0", "0"));
-  cpmml::Model model(path, false);  // the same text twice loads
-  std::remove(path.c_str());
+  // P6.39 (B106, D84): the same text twice is one class twice too (base
+  // f0f3181 loaded it, keeping the last beta).
+  const std::string same = load_error(doc("double", "0", "0"));
+  CHECK(contains(same, "E-KEY-DUPLICATE") && contains(same, "PCells of parameter \"p0\" name class \"0\" twice"));
   // B103: targetReferenceCategory "-0" names the PCells' "0", one class (the
   // reference, η = 0), so the document scores as the one written "0" for
   // both: two classes, 0.0 and 1.0 (base a3d9fd5: three, the reference -0.0
@@ -4304,9 +4305,10 @@ static void grm_negative_zero_pcells() {
 // never a silent merge in which the later entry overwrites the earlier; and a
 // class text made only of blanks, which would read as the empty string that
 // the readers take for an absent attribute, is a load error
-// (E-VALUE-MALFORMED). The same text written twice, a Node score "a" beside
-// a ScoreDistribution "a ", and PCells "a" and "a " of different parameters
-// are not tables with two entries, and load.
+// (E-VALUE-MALFORMED). A Node score "a" beside a ScoreDistribution "a ", and
+// PCells "a" and "a " of different parameters, are not tables with two
+// entries, and load; the same text written twice in one table is P6.39's
+// load error (one_entry_per_class).
 static void target_category_blanks() {
   const auto doc = [](const std::string& values, const std::string& model) {
     return R"(<?xml version="1.0" encoding="UTF-8"?>
@@ -4335,8 +4337,9 @@ static void target_category_blanks() {
   CHECK(has(load_error(doc(R"(<Value value="a"/><Value value="b"/>)", regression("a", "a "))), "E-KEY-DUPLICATE"));
   CHECK(loads(doc(R"(<Value value="a"/><Value value="a "/><Value value="b"/>)", regression("a", "a "))));
   CHECK(loads(doc("", regression("a ", "c "))));
-  // The same text twice is not this rule's.
-  CHECK(loads(doc("", regression("a", "a"))));
+  // The same text twice is not this rule's but P6.39's (one entry per class,
+  // D84; test one_entry_per_class).
+  CHECK(contains(load_error(doc("", regression("a", "a"))), "RegressionTables 1 and 2 name class \"a\" twice"));
 
   // A class text of blanks only (the probe p4.pmml: an OutputField
   // probability value=" " read as the predicted class's probability).
@@ -4787,6 +4790,224 @@ static void knn_direct_training_cells() {
   }
 }
 
+// Design item P6.39 (closes B106; D84). One entry per class in every table of
+// a model's classes: two RegressionTables, two ScoreDistributions of a Node,
+// two NeuralOutputs, two TargetValues of a Target or two PCells of one
+// parameter that name one class (the same text, or two texts of one value of
+// a non-string target: "0" and "-0", "1" and "1.0", "true" and "1", "NaN"
+// twice) are a load error, E-KEY-DUPLICATE naming the class and both entries.
+// Regression.html: "each one must have the attribute targetCategory defined
+// with a unique value"; TreeModel.html: "each entry of the enumeration is
+// stored in one ScoreDistribution element"; GeneralRegression.html: "The
+// optional targetCategory and required parameterName attributes determine
+// the cell's location in the Parameter matrix". Base f0f3181 loaded them all:
+// RegressionTables "0" (x), "0" (intercept 0.5), "1" gave at x = 2 P(0)
+// 0.16425 from the last table only and P(1) 0.09962, the softmax counting
+// both tables of 0 (probe p6k/p6_39_duplicate_regression_classes/probe/
+// reg_00.pmml; JPMML 1.7.7 loads it and keeps the last table: 0.62246,
+// 0.37754); ScoreDistributions a 1, a 2, b 3 gave P(a) 1/3 beside P(b) 1/2
+// (JPMML refuses: "Value for key "a" has already been defined"); the
+// NeuralOutputs as the RegressionTables (JPMML refuses); TargetValues a 0.3,
+// a 0.2, b 0.5 gave the priors P(a) 0.2, P(b) 0.5; PCells of one parameter
+// the last beta (JPMML alike). Since P6.37 two texts of one value had their
+// probabilities added (B105): a load error now, as decision (12u) asks
+// ("duplicates under each place's existing duplicate rule").
+static void one_entry_per_class() {
+  const auto dd = [](const std::string& y_type) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="categorical" dataType=")" +
+           y_type + R"("/>
+  </DataDictionary>)";
+  };
+  const std::string mining =
+      R"(<MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>)";
+  const auto regression = [&](const std::string& y_type, const std::vector<std::string>& classes) {
+    std::string tables;
+    for (std::size_t i = 0; i < classes.size(); i++)
+      tables += R"(<RegressionTable intercept=")" + std::string(i == 1 ? "0.5" : "0") + R"(" targetCategory=")" +
+                classes[i] + R"(">)" + (i == 0 ? R"(<NumericPredictor name="x" coefficient="1"/>)" : "") +
+                "</RegressionTable>";
+    return dd(y_type) + R"(<RegressionModel functionName="classification" normalizationMethod="softmax">)" + mining +
+           tables + "</RegressionModel></PMML>";
+  };
+  const auto twice = [](const std::string& error, const std::string& what) {
+    return contains(error, "E-KEY-DUPLICATE") && contains(error, what) && contains(error, "P6.39, D84");
+  };
+
+  // RegressionTables: the probe of the item, one text twice.
+  CHECK(twice(load_error(regression("double", {"0", "0", "1"})), "RegressionModel: RegressionTables 1 and 2 name "
+                                                                  "class \"0\" twice (Regression.html"));
+  CHECK(twice(load_error(regression("string", {"a", "b", "a"})), "RegressionTables 1 and 3 name class \"a\" twice"));
+  // Two texts of one value (P6.37 merged them, B105).
+  CHECK(twice(load_error(regression("double", {"0", "-0", "1"})),
+              "RegressionTables 1 and 2 name class \"0\" twice (written \"0\" and \"-0\")"));
+  CHECK(twice(load_error(regression("integer", {"1", "2", "1.0"})),
+              "RegressionTables 1 and 3 name class \"1\" twice (written \"1\" and \"1.0\")"));
+  CHECK(twice(load_error(regression("double", {"1", "1e0", "2"})), "(written \"1\" and \"1e0\")"));
+  CHECK(twice(load_error(regression("float", {"0.1", "0.100000001", "2"})), "(written \"0.1\" and \"0.100000001\")"));
+  CHECK(twice(load_error(regression("boolean", {"true", "1"})), "(written \"true\" and \"1\")"));
+  CHECK(twice(load_error(regression("double", {"NaN", "1", "NaN"})), "RegressionTables 1 and 3 name class \"NaN\""));
+  // Two texts of NaN (XSD whitespace collapse: " NaN" is NaN): one value
+  // (Second Edition §3.2.5, "there is only one NaN").
+  CHECK(twice(load_error(regression("double", {"NaN", " NaN", "1"})), "(written \"NaN\" and \" NaN\")"));
+  // The document of P6.37's fix_negative_zero_class_regression_tables
+  // before this item: 0, -0, 1, 1.0, 2.
+  CHECK(twice(load_error(regression("double", {"0", "-0", "1", "1.0", "2"})),
+              "RegressionTables 1 and 2 name class \"0\" twice (written \"0\" and \"-0\")"));
+  // Distinct classes load: a string target's "1" and "1.0" are two, a double
+  // target's 0.1 and 0.100000001 two as well, and so are a float's 0.1 and
+  // 0.2; the probabilities of the probe written once sum to 1.
+  CHECK(loads(regression("string", {"1", "1.0", "a"})));
+  CHECK(loads(regression("double", {"0.1", "0.100000001", "2"})));
+  CHECK(loads(regression("float", {"0.1", "0.2"})));
+  CHECK(loads(regression("double", {"INF", "-INF", "NaN"})));
+  {
+    const std::string path = write_document(regression("double", {"0", "1"}));
+    cpmml::Model model(path, false);
+    std::remove(path.c_str());
+    cpmml::Input in;
+    in["x"] = std::string("2");
+    double sum = 0;
+    for (const auto& [cls, p] : model.evaluate(in).distribution()) sum += p;
+    CHECK(std::fabs(sum - 1) < 1e-12);
+  }
+
+  // A Node's ScoreDistributions (named by the Node's id when it has one).
+  const auto tree = [&](const std::string& y_type, const std::string& id, const std::vector<std::string>& classes) {
+    std::string sds;
+    for (std::size_t i = 0; i < classes.size(); i++)
+      sds += R"(<ScoreDistribution value=")" + classes[i] + R"(" recordCount=")" + std::to_string(i + 1) + R"("/>)";
+    return dd(y_type) + R"(<TreeModel functionName="classification">)" + mining + R"(<Node score=")" + classes[0] +
+           R"(")" + (id.empty() ? "" : R"( id=")" + id + R"(")") + "><True/>" + sds + "</Node></TreeModel></PMML>";
+  };
+  CHECK(twice(load_error(tree("string", "n1", {"a", "a", "b"})),
+              "TreeModel: Node \"n1\" ScoreDistributions 1 and 2 name class \"a\" twice (TreeModel.html"));
+  CHECK(twice(load_error(tree("string", "", {"a", "b", "a"})), "a Node's ScoreDistributions 1 and 3 name class \"a\""));
+  CHECK(twice(load_error(tree("double", "n1", {"0", "-0.0", "1"})), "(written \"0\" and \"-0.0\")"));
+  CHECK(loads(tree("double", "n1", {"0", "1", "2"})));
+  CHECK(loads(tree("string", "n1", {"a", "b"})));
+
+  // The NeuralOutputs (the document of P6.37's fix_negative_zero_class_neural
+  // before this item: 0, -0, 1, 1.0, 2).
+  const auto neural = [&](const std::string& y_type, const std::vector<std::string>& classes) {
+    std::string neurons, outputs;
+    for (std::size_t i = 0; i < classes.size(); i++) {
+      const std::string id = "n" + std::to_string(i);
+      neurons += R"(<Neuron id=")" + id + R"(" bias="0"><Con from="i" weight="1"/></Neuron>)";
+      outputs += R"(<NeuralOutput outputNeuron=")" + id + R"("><DerivedField optype="categorical" dataType=")" +
+                 y_type + R"("><NormDiscrete field="y" value=")" + classes[i] +
+                 R"("/></DerivedField></NeuralOutput>)";
+    }
+    return dd(y_type) + R"(<NeuralNetwork functionName="classification" activationFunction="identity">)" + mining +
+           R"(<NeuralInputs><NeuralInput id="i"><DerivedField optype="continuous" dataType="double"><FieldRef field="x"/></DerivedField></NeuralInput></NeuralInputs>)"
+           R"(<NeuralLayer normalizationMethod="softmax">)" +
+           neurons + "</NeuralLayer><NeuralOutputs>" + outputs + "</NeuralOutputs></NeuralNetwork></PMML>";
+  };
+  CHECK(twice(load_error(neural("string", {"a", "a", "b"})),
+              "NeuralNetwork: NeuralOutputs of field \"y\" 1 and 2 name class \"a\" twice (NeuralNetwork.html"));
+  CHECK(twice(load_error(neural("double", {"0", "-0", "1", "1.0", "2"})), "(written \"0\" and \"-0\")"));
+  CHECK(loads(neural("double", {"0", "1", "2"})));
+  // The NeuralOutputs are grouped by NormDiscrete@field: two target fields
+  // y1 and y2 that share the classes a and b are no duplicate (NeuralNetwork
+  // .html: "the corresponding target fields"; JPMML 1.7.7 scores this
+  // document, y1 = a, y2 = a at x = 2; probe p6k/p6_39_duplicate_regression_classes/v/pr/nn2.pmml).
+  // One class twice within one field still is, numbered among that field's
+  // NormDiscrete outputs, and compared by that field's dataType.
+  const auto neural2 = [&](const std::string& y2_type, const std::vector<std::pair<std::string, std::string>>& outs) {
+    std::string neurons, outputs;
+    for (std::size_t i = 0; i < outs.size(); i++) {
+      const std::string id = "n" + std::to_string(i);
+      neurons += R"(<Neuron id=")" + id + R"(" bias="0"><Con from="i" weight="1"/></Neuron>)";
+      outputs += R"(<NeuralOutput outputNeuron=")" + id + R"("><DerivedField optype="categorical" dataType="string">)"
+                 R"(<NormDiscrete field=")" + outs[i].first + R"(" value=")" + outs[i].second +
+                 R"("/></DerivedField></NeuralOutput>)";
+    }
+    return std::string(R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y1" optype="categorical" dataType="string"/>
+    <DataField name="y2" optype="categorical" dataType=")") +
+           y2_type + R"("/>
+  </DataDictionary><NeuralNetwork functionName="classification" activationFunction="identity">)"
+                     R"(<MiningSchema><MiningField name="x"/><MiningField name="y1" usageType="target"/>)"
+                     R"(<MiningField name="y2" usageType="target"/></MiningSchema>)"
+                     R"(<NeuralInputs><NeuralInput id="i"><DerivedField optype="continuous" dataType="double"><FieldRef field="x"/></DerivedField></NeuralInput></NeuralInputs>)"
+                     R"(<NeuralLayer normalizationMethod="softmax">)" +
+           neurons + "</NeuralLayer><NeuralOutputs>" + outputs + "</NeuralOutputs></NeuralNetwork></PMML>";
+  };
+  CHECK(loads(neural2("string", {{"y1", "a"}, {"y1", "b"}, {"y2", "a"}, {"y2", "b"}})));
+  CHECK(twice(load_error(neural2("string", {{"y1", "a"}, {"y2", "a"}, {"y1", "b"}, {"y2", "a"}})),
+              "NeuralNetwork: NeuralOutputs of field \"y2\" 1 and 2 name class \"a\" twice"));
+  CHECK(twice(load_error(neural2("double", {{"y1", "0"}, {"y2", "0"}, {"y1", "-0"}, {"y2", "-0"}})),
+              "NeuralOutputs of field \"y2\" 1 and 2 name class \"0\" twice (written \"0\" and \"-0\")"));
+  // y1 is a string field: its "0" and "-0" are two classes although y2 is a double.
+  CHECK(loads(neural2("double", {{"y1", "0"}, {"y1", "-0"}, {"y2", "1"}})));
+
+  // A Target's TargetValues (a TargetValue without a value names no class).
+  const auto targets = [&](const std::string& y_type, const std::string& values) {
+    return dd(y_type) + R"(<TreeModel functionName="classification">)" + mining + "<Targets><Target field=\"y\">" +
+           values +
+           R"(</Target></Targets><Node score="a"><True/><Node score="b"><SimplePredicate field="x" operator="greaterThan" value="0"/></Node></Node></TreeModel></PMML>)";
+  };
+  CHECK(twice(load_error(targets("string", R"(<TargetValue value="a" priorProbability="0.3"/>)"
+                                           R"(<TargetValue value="a" priorProbability="0.2"/>)"
+                                           R"(<TargetValue value="b" priorProbability="0.5"/>)")),
+              "Targets: Target \"y\" TargetValues 1 and 2 name class \"a\" twice (Targets.html"));
+  CHECK(twice(load_error(targets("integer", R"(<TargetValue value="1" priorProbability="0.5"/>)"
+                                            R"(<TargetValue value="1.0" priorProbability="0.5"/>)")),
+              "(written \"1\" and \"1.0\")"));
+  CHECK(loads(targets("string", R"(<TargetValue value="a" priorProbability="0.5"/>)"
+                                R"(<TargetValue value="b" priorProbability="0.5"/>)")));
+  CHECK(loads(targets("string", R"(<TargetValue displayValue="A"/><TargetValue displayValue="B"/>)")));
+
+  // PCells of one parameter: one class twice, and one shared beta (no
+  // targetCategory) twice; one class in two parameters loads. (JPMML 1.7.7
+  // loads both duplicates: the class twice keeps the last beta, as base did;
+  // the shared beta twice predicts a, c at x = 1, -1 where base, keeping the
+  // last, predicted b, b: probe/grm_aa.pmml, probe/grm_ord2.pmml.)
+  const auto grm = [&](const std::string& cells) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/><Value value="c"/></DataField>
+  </DataDictionary>
+  <GeneralRegressionModel modelType="multinomialLogistic" functionName="classification">)" +
+           mining + R"(<ParameterList><Parameter name="p0"/><Parameter name="p1"/></ParameterList>
+    <CovariateList><Predictor name="x"/></CovariateList>
+    <PPMatrix><PPCell value="1" predictorName="x" parameterName="p1"/></PPMatrix>
+    <ParamMatrix>)" +
+           cells + "</ParamMatrix></GeneralRegressionModel></PMML>";
+  };
+  const std::string pcell_ok = R"(<PCell parameterName="p0" targetCategory="a" beta="0"/>)"
+                               R"(<PCell parameterName="p1" targetCategory="a" beta="1"/>)"
+                               R"(<PCell parameterName="p0" targetCategory="b" beta="0.25"/>)";
+  CHECK(loads(grm(pcell_ok)));
+  CHECK(twice(load_error(grm(pcell_ok + R"(<PCell parameterName="p0" targetCategory="a" beta="0.5"/>)")),
+              "GeneralRegressionModel: PCells of parameter \"p0\" name class \"a\" twice (GeneralRegression.html"));
+  const auto ordinal = [&](const std::string& cells) {
+    std::string d = grm(cells);
+    const std::string from = R"(modelType="multinomialLogistic")";
+    d.replace(d.find(from), from.size(), R"(modelType="ordinalMultinomial" cumulativeLink="logit")");
+    return d;
+  };
+  const std::string shared = R"(<PCell parameterName="p0" targetCategory="a" beta="-1"/>)"
+                             R"(<PCell parameterName="p0" targetCategory="b" beta="1"/>)"
+                             R"(<PCell parameterName="p1" beta="0.5"/>)";
+  CHECK(loads(ordinal(shared)));
+  CHECK(twice(load_error(ordinal(shared + R"(<PCell parameterName="p1" beta="0.25"/>)")),
+              "PCells of parameter \"p1\" without targetCategory twice"));
+
+  // Not a table: one score on two Nodes.
+  CHECK(loads(dd("string") + R"(<TreeModel functionName="classification">)" + mining +
+              R"(<Node><True/><Node score="a"><SimplePredicate field="x" operator="greaterThan" value="0"/></Node>)"
+              R"(<Node score="a"><True/></Node></Node></TreeModel></PMML>)"));
+}
+
 int main() {
   segment_scope_fields();
   bound_predicates();
@@ -4827,6 +5048,7 @@ int main() {
   grm_negative_zero_pcells();
   target_category_blanks();
   knn_direct_training_cells();
+  one_entry_per_class();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;

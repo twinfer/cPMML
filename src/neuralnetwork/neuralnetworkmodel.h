@@ -76,10 +76,6 @@ class NeuralNetworkModel : public InternalModel {
   std::vector<Layer> layers;
   std::vector<NeuralOutput> neural_outputs;
   std::vector<std::string> classes;
-  // P6.37 (B105): the NeuralOutputs grouped by the class their NormDiscrete
-  // value names (InternalModel::group_classes), for the winner of two texts
-  // of one class.
-  ClassGroups class_groups;
 
   // Prebuilt: output neuron id → index in last layer output vector
   std::unordered_map<std::string, size_t> output_id_to_idx;
@@ -98,12 +94,11 @@ class NeuralNetworkModel : public InternalModel {
         model_normalization(read_enum(node, "normalizationMethod", NN_NORMALIZATION_TABLE, NeuralNormalization::NONE)) {
     parse_neural_inputs(node.get_child("NeuralInputs"), indexer);
     parse_layers(node);
-    parse_neural_outputs(node.get_child("NeuralOutputs"));
+    parse_neural_outputs(node.get_child("NeuralOutputs"), data_dictionary);
 
-    if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION) {
+    if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION)
       for (const auto& no : neural_outputs) classes.push_back(no.target_category);
-      class_groups = group_classes(classes);
-    } else
+    else
       classes.push_back(mining_schema.target.name);
 
     // Build output lookup map (avoid rebuilding per score call)
@@ -131,7 +126,7 @@ class NeuralNetworkModel : public InternalModel {
     std::vector<double> scores = collect_scores(out);
 
     if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION) {
-      const size_t best = best_class(scores);
+      size_t best = std::max_element(scores.begin(), scores.end()) - scores.begin();
       return std::make_unique<RegressionScore>(classes[best], scores[best], classes, scores);
     }
 
@@ -145,7 +140,7 @@ class NeuralNetworkModel : public InternalModel {
     std::vector<double> scores = collect_scores(out);
 
     if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION) {
-      const size_t best = best_class(scores);
+      size_t best = std::max_element(scores.begin(), scores.end()) - scores.begin();
       return classes[best];
     }
 
@@ -153,15 +148,6 @@ class NeuralNetworkModel : public InternalModel {
   }
 
  private:
-  // The winning NeuralOutput: the highest score, or, when two texts name one
-  // class ("0" and "-0", "1" and "1.0"; P6.37, B105), the class with the
-  // highest summed probability (present adds the two up), named by its
-  // first NeuralOutput.
-  inline size_t best_class(const std::vector<double>& scores) const {
-    if (class_groups.merged) return best_class_entry(class_groups, scores);
-    return std::max_element(scores.begin(), scores.end()) - scores.begin();
-  }
-
   // --- Parse helpers ---
 
   void parse_neural_inputs(const XmlNode& inputs_node, const std::shared_ptr<Indexer>& indexer) {
@@ -226,10 +212,12 @@ class NeuralNetworkModel : public InternalModel {
     }
   }
 
-  void parse_neural_outputs(const XmlNode& outputs_node) {
+  void parse_neural_outputs(const XmlNode& outputs_node, const DataDictionary& data_dictionary) {
     // P6.28: two NeuralOutputs whose NormDiscrete value reads as one class
     // are a load error (bind/load_scope.h require_distinct_target_classes).
     std::vector<XmlNode> discrete;
+    // Their target fields (NormDiscrete@field) and classes, for P6.39 below.
+    std::vector<std::pair<std::string_view, std::string>> discrete_classes;
     for (const auto& no : outputs_node.get_childs("NeuralOutput")) {
       NeuralOutput output;
       output.output_neuron = no.required_attribute("outputNeuron");
@@ -241,6 +229,7 @@ class NeuralNetworkModel : public InternalModel {
         const XmlNode nd = df.get_child("NormDiscrete");
         output.target_category = cpmml::bind::target_category_text(nd, nd.required_attribute("value"));
         discrete.push_back(nd);
+        discrete_classes.emplace_back(nd.xml().attribute("field").value(), output.target_category);
       } else {
         output.target_category = mining_schema.target.name;
         if (df.exists_child("NormContinuous"))
@@ -253,6 +242,37 @@ class NeuralNetworkModel : public InternalModel {
       neural_outputs.push_back(std::move(output));
     }
     cpmml::bind::require_distinct_target_classes(discrete, "value", "the NeuralOutputs");
+    // P6.39 (B106, D84): one NeuralOutput per class of each target field
+    // (bind/load_scope.h require_one_entry_per_class). Each output neuron's
+    // activation is one probability, keyed by its class: two outputs of one
+    // class gave it the last one's while a softmax layer counted both. The
+    // outputs are grouped by NormDiscrete@field (NeuralNetwork.html: "the
+    // corresponding target fields"): two targets may share a class text
+    // (y1 and y2 both {a, b}), which is no duplicate. Each group is compared
+    // by its field's dataType (the model's target's, else the DataField's;
+    // a field of neither is compared by text).
+    for (std::size_t first = 0; first < discrete_classes.size(); first++) {
+      const std::string_view field = discrete_classes[first].first;
+      bool seen = false;
+      for (std::size_t k = 0; k < first && !seen; k++) seen = discrete_classes[k].first == field;
+      if (seen) continue;
+      std::vector<const std::string*> group;
+      for (const auto& [f, c] : discrete_classes)
+        if (f == field) group.push_back(&c);
+      if (group.size() < 2) continue;
+      const std::string name(field);
+      DataType datatype(DataType::DataTypeValue::STRING);  // a field of neither: by text
+      if (name == target_field.name)
+        datatype = target_field.datatype;
+      else if (const auto it = data_dictionary.datafields.find(name); it != data_dictionary.datafields.end())
+        datatype = it->second.datatype;
+      cpmml::bind::require_one_entry_per_class(
+          group, [](const std::string* c) { return std::string_view(*c); }, datatype, "NeuralNetwork",
+          [&name] { return "NeuralOutputs of field " + cpmml::bind::detail::quoted_escaped(name); },
+          "NeuralNetwork.html: \"the scoring procedure must apply the inverse of the normalization in order to "
+          "map the neuron activation to a value in the original domain\", and the inverse of two NormDiscrete "
+          "outputs of one value of one target field maps two activations onto one class");
+    }
   }
 
   // --- Forward pass ---

@@ -56,6 +56,20 @@ class ScoreDistribution {
     // class are a load error (bind/load_scope.h
     // require_distinct_target_classes).
     cpmml::bind::require_distinct_target_classes(score_distribution_nodes, "value", "the ScoreDistributions of a Node");
+    // P6.39 (B106, D84): one ScoreDistribution per class (bind/load_scope.h
+    // require_one_entry_per_class). Each is one class's share of the Node's
+    // records, keyed by its class: two of one class gave it the last one's
+    // count while the total counted both.
+    cpmml::bind::require_one_entry_per_class(
+        result, [](const ScoreDistribution& sd) { return std::string_view(sd.value_string); }, target_type, "TreeModel",
+        [&] {
+          const pugi::xml_node node = score_distribution_nodes.front().xml().parent();
+          return node.attribute("id") ? "Node " + cpmml::bind::detail::quoted_escaped(node.attribute("id").value()) +
+                                            " ScoreDistributions"
+                                      : std::string("a Node's ScoreDistributions");
+        },
+        "TreeModel.html, ScoreDistribution: \"If the Node holds an enumeration, each entry of the enumeration is "
+        "stored in one ScoreDistribution element\"");
 
     return result;
   }
