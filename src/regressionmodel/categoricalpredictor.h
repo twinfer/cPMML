@@ -61,12 +61,46 @@ class CategoricalPredictor {
     texts.reserve(nodes.size());
     for (const auto& node : nodes) texts.push_back(node.required_attribute("value"));
     texts = cpmml::bind::category_texts(nodes.front(), nodes.front().required_attribute("name"), std::move(texts));
+    // Design item P6.40 (B109; decision (14w), D88): one CategoricalPredictor
+    // per value of its field. Regression.html: "a RegressionTable ... must not
+    // have multiple CategoricalPredictors with the same pair of name and
+    // value". One value is one key (the same text, or two texts of one value
+    // of the field's type: "1" and "1.0", "0" and "-0", "true" and "1"; NaN
+    // twice, decided 2026-11-20 after P6.7 (a)), the key the input is looked
+    // up by: two of them kept the last coefficient, silently. A value
+    // P6.6b's distinct guard keeps apart ("a" beside "a ") is another key.
+    std::size_t nan_at = nodes.size();
+    std::unordered_map<double, std::size_t> position;
     for (std::size_t i = 0; i < nodes.size(); i++) {
       const double key = cpmml::ContainerKey::of_constant(Value::document(texts[i], datatype));
+      std::size_t first = nodes.size();
+      if (key != key) {
+        if (nan_at < nodes.size()) first = nan_at;
+        nan_at = i;
+      } else if (const auto [it, inserted] = position.emplace(key, i); !inserted) {
+        first = it->second;
+      }
+      if (first < nodes.size()) throw_value_twice(nodes, first, i);
       result[key] = nodes[i].required_double_attribute("coefficient");
     }
 
     return result;
+  }
+
+  [[noreturn]] [[gnu::cold]] static void throw_value_twice(const std::vector<XmlNode>& nodes, std::size_t i,
+                                                           std::size_t j) {
+    // The table's position among its model's RegressionTables, for the message.
+    std::size_t table = 1;
+    const pugi::xml_node node = nodes[j].xml().parent();
+    for (pugi::xml_node s = node.previous_sibling("RegressionTable"); s; s = s.previous_sibling("RegressionTable"))
+      table++;
+    cpmml::bind::throw_entry_twice(
+        "RegressionModel: RegressionTable " + std::to_string(table) + " CategoricalPredictors " +
+            std::to_string(i + 1) + " and " + std::to_string(j + 1) + " of field " +
+            cpmml::bind::detail::quoted_escaped(nodes[j].required_attribute("name")),
+        "value", nodes[i].required_attribute("value"), nodes[j].required_attribute("value"), "",
+        "Regression.html: \"it must not have multiple CategoricalPredictors with the same pair of name and value\"",
+        "one entry per value: P6.40, D88");
   }
 
   static std::vector<CategoricalPredictor> to_categoricalpredictors(

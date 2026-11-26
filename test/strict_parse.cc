@@ -42,6 +42,7 @@
 #include <limits>
 #include <locale>
 #include <map>
+#include <optional>
 #include <pugixml.hpp>
 #include <string>
 #include <tuple>
@@ -5587,6 +5588,196 @@ static void one_entry_per_class() {
               R"(<Node score="a"><True/></Node></Node></TreeModel></PMML>)"));
 }
 
+// Design item P6.40 (decision (14w), B108-B110, D87, D88): the silent merges
+// P6.39 left are load errors under its rule (one entry per value, the same
+// text or two texts of one value of the type). Probes
+// p6l/p6_40_duplicate_category_merges/probe, JPMML 1.7.7: it loads every
+// SupportVectorMachine and CategoricalPredictor case (D87, D88) and refuses
+// two Targets of one field.
+static void duplicate_category_merges() {
+  const auto dd = [](const std::string& y_type, const std::string& y_values) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="categorical" dataType=")" +
+           y_type + "\">" + y_values + "</DataField>\n  </DataDictionary>";
+  };
+  const std::string mining =
+      R"(<MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>)";
+  const auto error_is = [](const std::string& error, const std::string& what, const std::string& rule) {
+    return contains(error, "E-KEY-DUPLICATE: ") && contains(error, what) && contains(error, rule);
+  };
+
+  // SupportVectorMachine: machines (targetCategory, alternateTargetCategory
+  // or absent) with absoluteValue b; value x + b.
+  struct Machine {
+    std::string target;
+    std::optional<std::string> alternate;
+    std::string b;
+  };
+  const auto svm = [&](const std::string& y_type, const std::string& y_values, const std::vector<Machine>& machines,
+                       const std::string& method = "OneAgainstOne", const std::string& model_attrs = "") {
+    std::string m;
+    for (const auto& machine : machines)
+      m += R"(<SupportVectorMachine targetCategory=")" + machine.target + "\"" +
+           (machine.alternate ? R"( alternateTargetCategory=")" + *machine.alternate + "\"" : std::string()) +
+           R"(><SupportVectors numberOfSupportVectors="1"><SupportVector vectorId="1"/></SupportVectors><Coefficients numberOfCoefficients="1" absoluteValue=")" +
+           machine.b + R"("><Coefficient value="1"/></Coefficients></SupportVectorMachine>)";
+    return dd(y_type, y_values) + R"(<SupportVectorMachineModel functionName="classification" classificationMethod=")" +
+           method + "\"" + model_attrs + ">" + mining +
+           R"(<LinearKernelType/><VectorDictionary numberOfVectors="1"><VectorFields numberOfFields="1"><FieldRef field="x"/></VectorFields><VectorInstance id="1"><Array type="real" n="1">1</Array></VectorInstance></VectorDictionary>)" +
+           m + "</SupportVectorMachineModel></PMML>";
+  };
+  const std::string ab = R"(<Value value="a"/><Value value="b"/>)";
+  const std::string pair = "targetCategory and alternateTargetCategory name class ";
+  const std::string svm_rule = "two classes per machine: P6.40, D87";
+  // A binary machine of one class (svm_bin_aa: base and JPMML predict a
+  // whatever x, P(a) 1.0).
+  CHECK(error_is(load_error(svm("string", ab, {{"a", "a", "0.25"}})),
+                 "SupportVectorMachineModel: SupportVectorMachine 1's " + pair + "\"a\" of target \"y\" twice (Support",
+                 svm_rule));
+  // One-against-one, the second machine (svm_ovo_aa).
+  CHECK(error_is(load_error(svm("string", ab + R"(<Value value="c"/>)",
+                                {{"a", "b", "0.25"}, {"a", "a", "-0.5"}, {"b", "c", "0.1"}})),
+                 "SupportVectorMachine 2's " + pair + "\"a\"", svm_rule));
+  // Two texts of one value: an integer's 1 and 1.0, a double's 0 and -0, a
+  // boolean's true and 1, a float's 0.1 and 0.100000001, NaN twice.
+  CHECK(error_is(load_error(svm("integer", "", {{"1", "1.0", "0.25"}})),
+                 pair + "\"1\" of target \"y\" twice (written \"1\" and \"1.0\")", svm_rule));
+  CHECK(error_is(load_error(svm("double", "", {{"0", "-0", "0.25"}})), "(written \"0\" and \"-0\")", svm_rule));
+  CHECK(error_is(load_error(svm("boolean", "", {{"true", "1", "0.25"}})), "(written \"true\" and \"1\")", svm_rule));
+  CHECK(error_is(load_error(svm("float", "", {{"0.1", "0.100000001", "0.25"}})), "(written \"0.1\"", svm_rule));
+  CHECK(error_is(load_error(svm("double", "", {{"NaN", "NaN", "0.25"}})), pair + "\"NaN\"", svm_rule));
+  // alternateBinaryTargetCategory supplying the targetCategory (svm_altbin).
+  CHECK(error_is(load_error(svm("string", ab, {{"a", std::nullopt, "0.25"}}, "OneAgainstOne",
+                                R"( alternateBinaryTargetCategory="a")")),
+                 pair + "\"a\"", svm_rule));
+  // Trailing blanks: P6.28's message, first.
+  CHECK(contains(load_error(svm("string", ab, {{"a", "a ", "0.25"}})), "of the categorical string target once read"));
+  // Loads: two classes, a string target's 1 and 1.0, a double's 0.1 and 0.2.
+  CHECK(loads(svm("string", ab, {{"a", "b", "0.25"}})));
+  CHECK(loads(svm("string", "", {{"1", "1.0", "0.25"}})));
+  CHECK(loads(svm("double", "", {{"0.1", "0.2", "0.25"}})));
+  CHECK(loads(svm("float", "", {{"0.1", "0.2", "0.25"}})));
+  CHECK(loads(svm("string", ab + R"(<Value value="c"/>)", {{"a", "b", "0.25"}, {"a", "c", "-0.5"}, {"b", "c", "0.1"}})));
+  // One-against-one across machines keeps P6.37's rewrite: 0 and -0 in two
+  // machines are one class (B104), not an error.
+  CHECK(loads(svm("double", "", {{"0", "1", "0.25"}, {"-0", "2", "-0.5"}, {"1", "2", "0.1"}})));
+  {
+    cpmml::Model model = load(svm("string", ab, {{"a", "b", "0.25"}}));
+    CHECK(model.evaluate({{"x", "2"}}).as_string() == "b");  // svm_bin_ab: JPMML b, a, b at x = 2, -2, 0
+    CHECK(model.evaluate({{"x", "-2"}}).as_string() == "a");
+  }
+
+  // One-against-all: one machine per class (svm_ova_aa: base and JPMML
+  // predict a, P(a) the last machine's 1.5 at x = 2 in base).
+  const std::string ova_rule = "one machine per class: P6.40, D87";
+  CHECK(error_is(load_error(svm("string", ab, {{"a", std::nullopt, "0.25"}, {"a", std::nullopt, "-0.5"},
+                                               {"b", std::nullopt, "0.1"}},
+                                "OneAgainstAll")),
+                 "SupportVectorMachineModel: SupportVectorMachines 1 and 2 name class \"a\" of target \"y\" twice "
+                 "(SupportVectorMachine.html, one-against-all",
+                 ova_rule));
+  CHECK(error_is(load_error(svm("integer", "", {{"1", std::nullopt, "0.25"}, {"2", std::nullopt, "0.1"},
+                                                {"1.0", std::nullopt, "-0.5"}},
+                                "OneAgainstAll")),
+                 "SupportVectorMachines 1 and 3 name class \"1\" of target \"y\" twice (written \"1\" and \"1.0\")",
+                 ova_rule));
+  CHECK(loads(svm("string", ab, {{"a", std::nullopt, "0.25"}, {"b", std::nullopt, "0.1"}}, "OneAgainstAll")));
+  // An alternateTargetCategory on a one-against-all machine is not read as
+  // a second class of the machine.
+  CHECK(loads(svm("string", ab, {{"a", "a", "0.25"}, {"b", "b", "0.1"}}, "OneAgainstAll")));
+  {
+    cpmml::Model model =
+        load(svm("string", ab, {{"a", std::nullopt, "0.25"}, {"b", std::nullopt, "0.1"}}, "OneAgainstAll"));
+    CHECK(model.evaluate({{"x", "2"}}).as_string() == "b");  // the smallest value wins (maxWins false)
+  }
+
+  // CategoricalPredictor: one per value of its field in one RegressionTable.
+  const auto cp = [&](const std::string& c_type, const std::vector<std::pair<std::string, std::string>>& predictors,
+                      const std::string& second_table = "") {
+    std::string t;
+    for (const auto& [value, coefficient] : predictors)
+      t += R"(<CategoricalPredictor name="c" value=")" + value + R"(" coefficient=")" + coefficient + "\"/>";
+    std::string tables = R"(<RegressionTable intercept="0">)" + t + "</RegressionTable>";
+    std::string function = "regression", target = R"(optype="continuous" dataType="double")";
+    if (!second_table.empty()) {
+      tables = R"(<RegressionTable intercept="0" targetCategory="p">)" + second_table + "</RegressionTable>" +
+               R"(<RegressionTable intercept="0" targetCategory="q">)" + t + "</RegressionTable>";
+      function = "classification";
+      target = R"(optype="categorical" dataType="string")";
+    }
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="c" optype="categorical" dataType=")" +
+           c_type + R"("/>
+    <DataField name="y" )" +
+           target + R"(/>
+  </DataDictionary>
+  <RegressionModel functionName=")" +
+           function + "\"" + (second_table.empty() ? "" : R"( normalizationMethod="softmax")") +
+           R"(><MiningSchema><MiningField name="c"/><MiningField name="y" usageType="target"/></MiningSchema>)" +
+           tables + "</RegressionModel></PMML>";
+  };
+  const std::string cp_rule = "one entry per value: P6.40, D88";
+  // cp_aa: base 2.0 at c = a (the last), JPMML 1.0 (the first).
+  CHECK(error_is(load_error(cp("string", {{"a", "1"}, {"a", "2"}, {"b", "4"}})),
+                 "RegressionModel: RegressionTable 1 CategoricalPredictors 1 and 2 of field \"c\" name value \"a\" "
+                 "twice (Regression.html: \"it must not have multiple CategoricalPredictors with the same pair of "
+                 "name and value\"",
+                 cp_rule));
+  CHECK(error_is(load_error(cp("integer", {{"1", "1"}, {"2", "4"}, {"1.0", "2"}})),
+                 "CategoricalPredictors 1 and 3 of field \"c\" name value \"1\" twice (written \"1\" and \"1.0\")",
+                 cp_rule));
+  CHECK(error_is(load_error(cp("double", {{"0", "1"}, {"-0", "2"}})), "(written \"0\" and \"-0\")", cp_rule));
+  CHECK(error_is(load_error(cp("boolean", {{"true", "1"}, {"1", "2"}})), "(written \"true\" and \"1\")", cp_rule));
+  CHECK(error_is(load_error(cp("float", {{"0.1", "1"}, {"0.100000001", "2"}})), "(written \"0.1\"", cp_rule));
+  CHECK(error_is(load_error(cp("double", {{"NaN", "1"}, {"2", "4"}, {"NaN", "2"}})),
+                 "CategoricalPredictors 1 and 3 of field \"c\" name value \"NaN\" twice", cp_rule));
+  // The second RegressionTable's, numbered so.
+  CHECK(error_is(load_error(cp("string", {{"a", "1"}, {"a", "2"}}, R"(<CategoricalPredictor name="c" value="a" coefficient="1"/>)")),
+                 "RegressionTable 2 CategoricalPredictors 1 and 2", cp_rule));
+  // Loads: one value per entry; one value in two tables; a string field's 1
+  // and 1.0; P6.6b's distinct guard keeps "a" and "a " apart (cp_blank: base
+  // and JPMML 1.0 at c = a).
+  CHECK(loads(cp("string", {{"a", "1"}, {"b", "4"}})));
+  CHECK(loads(cp("string", {{"a", "1"}}, R"(<CategoricalPredictor name="c" value="a" coefficient="1"/>)")));
+  CHECK(loads(cp("string", {{"1", "1"}, {"1.0", "2"}})));
+  CHECK(loads(cp("double", {{"0.1", "1"}, {"0.2", "2"}, {"NaN", "3"}})));
+  {
+    cpmml::Model model = load(cp("string", {{"a", "1"}, {"a ", "2"}, {"b", "4"}}));
+    CHECK(model.evaluate({{"c", "a"}}).as_double() == 1.0);
+    CHECK(model.evaluate({{"c", "b"}}).as_double() == 4.0);
+  }
+
+  // Targets: one Target per field (tv_two_targets: base read the first and
+  // dropped the second; JPMML refuses, "Element Target is not valid").
+  const auto targets = [&](const std::string& t) {
+    return dd("string", ab) + R"(<TreeModel functionName="classification">)" + mining + "<Targets>" + t +
+           R"(</Targets><Node score="a"><True/><Node score="b"><SimplePredicate field="x" operator="greaterThan" value="0"/></Node></Node></TreeModel></PMML>)";
+  };
+  const std::string tv = R"(<TargetValue value="a" priorProbability="0.3"/><TargetValue value="b" priorProbability="0.7"/>)";
+  CHECK(error_is(load_error(targets("<Target field=\"y\">" + tv + "</Target><Target field=\"y\">" + tv + "</Target>")),
+                 "Targets: Targets 1 and 2 name field \"y\" twice (Targets.html", "one Target per field: P6.40"));
+  CHECK(error_is(load_error(targets("<Target>" + tv + "</Target><Target field=\"y\"/>")),
+                 "Targets: Targets 1 and 2 name field \"y\" twice", "one Target per field: P6.40"));
+  CHECK(loads(targets("<Target field=\"y\">" + tv + "</Target>")));
+  // A Target's TargetValues: already P6.39's rule, the identity of (12u),
+  // (h) and (n) included.
+  const auto values = [&](const std::string& y_type, const std::string& t) {
+    return dd(y_type, "") + R"(<TreeModel functionName="classification">)" + mining + "<Targets><Target field=\"y\">" +
+           t + R"(</Target></Targets><Node score="1"><True/></Node></TreeModel></PMML>)";
+  };
+  CHECK(contains(load_error(values("boolean", R"(<TargetValue value="true" priorProbability="0.3"/><TargetValue value="1" priorProbability="0.7"/>)")),
+                 "TargetValues 1 and 2 name class \"true\" twice (written \"true\" and \"1\")"));
+  CHECK(contains(load_error(values("double", R"(<TargetValue value="0" priorProbability="0.3"/><TargetValue value="-0" priorProbability="0.7"/>)")),
+                 "TargetValues 1 and 2 name class \"0\" twice (written \"0\" and \"-0\")"));
+  CHECK(contains(load_error(values("string", R"(<TargetValue value="a" priorProbability="0.3"/><TargetValue value="a " priorProbability="0.7"/>)")),
+                 "E-KEY-DUPLICATE: TargetValue \"a \" and \"a\""));
+}
+
 int main() {
   segment_scope_fields();
   bound_predicates();
@@ -5631,6 +5822,7 @@ int main() {
   target_category_blanks();
   knn_direct_training_cells();
   one_entry_per_class();
+  duplicate_category_merges();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;

@@ -164,6 +164,55 @@ class SupportVectorMachineModel : public InternalModel {
       }
     }
 
+    // Design item P6.40 (B108; decision (14w), D87): one class per entry, by
+    // the identity of P6.39 (bind/load_scope.h same_target_class: the same
+    // text, or two texts of one value of a non-string target, "1" and "1.0",
+    // "0" and "-0", "true" and "1"). A binary or one-against-one machine
+    // separates two classes: SupportVectorMachine.html, "each SVM is trained
+    // on data from two classes. The first class is represented by the
+    // targetCategory attribute and the second class by the
+    // alternateTargetCategory attribute", so a machine whose two name one
+    // class is a load error (it voted for that class whatever its value).
+    // One-against-all has one machine per class: "for n classes, there are
+    // exactly n SupportVectorMachine elements", and the targetCategory "gives
+    // the corresponding class label", so two machines of one class are a load
+    // error (the class's figure was the last machine's, its prediction the
+    // best of both). Before the P6.37 rewrite below, which would make the
+    // texts equal; after alternateBinaryTargetCategory and the
+    // DataDictionary's alternate are filled in, so they are checked too.
+    if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION) {
+      const DataType& target = mining_schema.target.datatype;
+      const std::string of = " of target " + cpmml::bind::detail::quoted_escaped(mining_schema.target.name);
+      if (votes_by_threshold()) {
+        for (std::size_t i = 0; i < machines.size(); i++) {
+          const SvmMachine& m = machines[i];
+          if (!m.target_category.empty() && !m.alternate_category.empty() &&
+              cpmml::bind::same_target_class(m.target_category, m.alternate_category, target))
+            cpmml::bind::throw_entry_twice(
+                "SupportVectorMachineModel: SupportVectorMachine " + std::to_string(i + 1) +
+                    "'s targetCategory and alternateTargetCategory",
+                "class", m.target_category, m.alternate_category, of,
+                "SupportVectorMachine.html: \"each SVM is trained on data from two classes. The first class is "
+                "represented by the targetCategory attribute and the second class by the alternateTargetCategory "
+                "attribute\"",
+                "two classes per machine: P6.40, D87");
+        }
+      } else {
+        for (std::size_t j = 1; j < machines.size(); j++)
+          for (std::size_t i = 0; i < j; i++) {
+            const std::string& a = machines[i].target_category;
+            const std::string& b = machines[j].target_category;
+            if (!a.empty() && !b.empty() && cpmml::bind::same_target_class(a, b, target))
+              cpmml::bind::throw_entry_twice("SupportVectorMachineModel: SupportVectorMachines " +
+                                                 std::to_string(i + 1) + " and " + std::to_string(j + 1),
+                                             "class", a, b, of,
+                                             "SupportVectorMachine.html, one-against-all: \"In this method, for n "
+                                             "classes, there are exactly n SupportVectorMachine elements\"",
+                                             "one machine per class: P6.40, D87");
+          }
+      }
+    }
+
     // Design item P6.37 (B104; decision (12u), D83): a class is a value of
     // the target, so two targetCategory or alternateTargetCategory texts that
     // name one value of a non-string target ("0" and "-0" of a double or

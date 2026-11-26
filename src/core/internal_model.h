@@ -698,10 +698,29 @@ class InternalModel {
   static inline Target get_target(const XmlNode& node, const MiningSchema& mining_schema,
                                   const TransformationDictionary& transformation_dictionary,
                                   const MiningFunction& mining_function) {
-    if (node.exists_child("Targets"))
+    if (node.exists_child("Targets")) {
+      // Design item P6.40 (B110; decision (14w)): one Target per field. The
+      // engine reads the first Target, so a second Target of the same field
+      // (Target@field, absent naming the model's target) was dropped,
+      // silently, with its priors, defaultValue and rescaling. Targets.html:
+      // "The same field can have different target specifications in
+      // different models", one in each; a load error (JPMML 1.7.7 refuses it
+      // too: "Element Target is not valid").
+      const std::vector<XmlNode> targets = node.get_child("Targets").get_childs("Target");
+      const auto field_of = [&](const XmlNode& t) { return t.get_attribute("field", mining_schema.target.name); };
+      for (std::size_t j = 1; j < targets.size(); j++)
+        for (std::size_t i = 0; i < j; i++)
+          if (field_of(targets[i]) == field_of(targets[j]))
+            cpmml::bind::throw_entry_twice("Targets: Targets " + std::to_string(i + 1) + " and " +
+                                               std::to_string(j + 1),
+                                           "field", field_of(targets[i]), field_of(targets[j]), "",
+                                           "Targets.html: \"The same field can have different target specifications "
+                                           "in different models\"",
+                                           "one Target per field: P6.40");
       if (node.get_child("Targets").exists_child("Target"))
         return Target(node.get_child("Targets").get_child("Target"), mining_schema, transformation_dictionary,
                       mining_function);
+    }
 
     return Target();
   }

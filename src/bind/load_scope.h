@@ -736,16 +736,29 @@ inline bool same_target_class(std::string_view a, std::string_view b, const Data
 // the PCells of one parameter (GeneralRegression.html, its own check);
 // NaiveBayes keeps its own messages (P6.34, D80-D82) for the same rule. One
 // comparison per pair, no allocation unless it throws.
-[[noreturn]] [[gnu::cold]] inline void throw_class_twice(std::string_view model, const std::string& table,
-                                                         std::size_t i, std::size_t j, std::string_view first,
-                                                         std::string_view second, std::string_view basis) {
+// The message of every "one entry per value" load error (P6.39, P6.40):
+// `entries` names the two entries ("RegressionModel: RegressionTables 1 and
+// 2"), `noun` what they name ("class", "value"), `of` the field when the
+// message names it (` of target "y"`), `first` and `second` the two texts
+// as written; `rule` is the design rule the error enforces.
+[[noreturn]] [[gnu::cold]] inline void throw_entry_twice(const std::string& entries, std::string_view noun,
+                                                         std::string_view first, std::string_view second,
+                                                         std::string_view of, std::string_view basis,
+                                                         std::string_view rule) {
   throw cpmml::ParsingException(
-      std::string(code::kKeyDuplicate) + ": " + std::string(model) + ": " + table + " " + std::to_string(i + 1) +
-      " and " + std::to_string(j + 1) + " name class " + detail::quoted_escaped(first) + " twice" +
+      std::string(code::kKeyDuplicate) + ": " + entries + " name " + std::string(noun) + " " +
+      detail::quoted_escaped(first) + std::string(of) + " twice" +
       (first == second
            ? std::string()
            : " (written " + detail::quoted_escaped(first) + " and " + detail::quoted_escaped(second) + ")") +
-      " (" + std::string(basis) + "; one entry per class: P6.39, D84)");
+      " (" + std::string(basis) + "; " + std::string(rule) + ")");
+}
+
+[[noreturn]] [[gnu::cold]] inline void throw_class_twice(std::string_view model, const std::string& table,
+                                                         std::size_t i, std::size_t j, std::string_view first,
+                                                         std::string_view second, std::string_view basis) {
+  throw_entry_twice(std::string(model) + ": " + table + " " + std::to_string(i + 1) + " and " + std::to_string(j + 1),
+                    "class", first, second, "", basis, "one entry per class: P6.39, D84");
 }
 
 template <typename Entries, typename TextOf, typename TableName>
