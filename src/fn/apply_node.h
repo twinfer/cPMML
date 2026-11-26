@@ -370,6 +370,18 @@ class ApplyNode : public Expression {
       // P6.3: the comparison reads each operand as its static type
       // (core/compare.h); unknown is TypeId::Missing (as stored).
       for (const auto& t : argument_types) bound.argument_type.push_back(t ? *t : TypeId::Missing);
+      // P6.22 (decided 2026-11-21, (9k)): an ordering of a field the model
+      // reads as categorical, on either side, is a load error, as the binder
+      // reports it (Binder::check_order_operand, E-CATEGORICAL-ORDERING).
+      // DataDictionary.html: "Categorical field values can only be tested
+      // for equality, while ordinal field values in addition have an order
+      // defined". In a TransformationDictionary DerivedField, by the view of
+      // each model that evaluates it (decision (10m), load_scope.h).
+      if (ordering)
+        for (pugi::xml_node argument : apply.xml().children())
+          if (argument.type() == pugi::node_element && std::strcmp(argument.name(), "FieldRef") == 0)
+            cpmml::bind::check_categorical_ordering(apply, "Apply \"" + std::string(sig.name) + "\"",
+                                                    XmlNode(argument), argument.attribute("field").value());
       // §2.7: an ordering follows the declared Values of an ordinal field
       // operand that lists them, of any type (P6.12; DataDictionary.html:
       // "For ordinal fields, if a sequence of Value elements is given, the

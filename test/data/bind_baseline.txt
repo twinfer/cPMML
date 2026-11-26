@@ -1,6 +1,6 @@
 # Binder report-mode baseline (test/bind_report.cc, docs/design/typed-core.md §3.7).
 # Regenerate with: bind_report.exe <source-dir> --update
-# documents: 636
+# documents: 642
 # E-REQUIRED: 1
 # E-SCOPE-UNRESOLVED: 1
 # E-TYPE-PARAM: 5
@@ -12,12 +12,12 @@
 # W-CATEGORY-TRAILING-BLANKS: 229
 # W-FORWARD-REF: 10
 # W-NAME-SHADOWS-MININGFIELD: 7
-# W-NAME-SHADOWS-TD: 4
-# W-ORDER-CATEGORICAL: 4
+# W-NAME-SHADOWS-TD: 5
+# W-ORDINAL-STRING-NO-VALUES: 2
 # W-OUTLIERS-NOT-NUMERIC: 3
 # W-OUTPUT-NO-DATATYPE: 4
 # W-SCOPE-FLAT: 1
-# W-SCOPE-IMPLICIT: 8
+# W-SCOPE-IMPLICIT: 7
 # W-SLOT-WIDENED: 7
 # W-TEXT-WIDENED: 37
 # W-VALUE-NOT-OF-TYPE: 6
@@ -187,10 +187,9 @@ test/data/model/fix_cast_output_types.zip:15	W-CAST-NARROWING	1	RegressionModel	
 test/data/model/fix_cast_output_types.zip:16	W-CAST-NARROWING	1	RegressionModel	OutputField "oi2": declares integer over its expression of type double: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_cast_td_widened_slot.zip:9	W-CAST-NARROWING	1		DerivedField "di": declares integer over an expression of type double: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_cast_td_widened_slot.zip:13	W-SLOT-WIDENED	1	RegressionModel	MiningField "j": missingValueReplacement="2.5" is not an integer: the slot of integer field "j" is widened to double (§3.4, N3, D22)
-test/data/model/fix_compare_mining_optype.zip:15	W-ORDER-CATEGORICAL	1	TreeModel	Apply "lessThan" in OutputField "a_p": Apply "lessThan" orders categorical field "p" (DataDictionary.html: "Categorical field values can only be tested for equality"; accepted, Q6)
-test/data/model/fix_compare_mining_optype.zip:20	W-ORDER-CATEGORICAL	1	TreeModel	SimplePredicate "p": operator "lessThan" orders categorical field "p" (DataDictionary.html: "Categorical field values can only be tested for equality"; accepted, Q6)
-test/data/model/fix_compare_typed_probes.zip:42	W-ORDER-CATEGORICAL	1	RegressionModel	Apply "lessThan" in OutputField "c_s_lt_b": Apply "lessThan" orders categorical field "s" (DataDictionary.html: "Categorical field values can only be tested for equality"; accepted, Q6)
-test/data/model/fix_compare_typed_probes.zip:43	W-ORDER-CATEGORICAL	1	RegressionModel	Apply "greaterOrEqual" in OutputField "c_s_ge_b": Apply "greaterOrEqual" orders categorical field "s" (DataDictionary.html: "Categorical field values can only be tested for equality"; accepted, Q6)
+test/data/model/fix_compare_categorical_td_operand_shadowed.zip:32	W-NAME-SHADOWS-TD	1	RegressionModel	DerivedField "f": LocalTransformations DerivedField name "f" is already a TransformationDictionary DerivedField (FieldScope.html: LocalTransformations names "must be unique from any other names in their scope"; accepted, P2.1)
+test/data/model/fix_compare_typed_probes.zip:42	W-ORDINAL-STRING-NO-VALUES	1	RegressionModel	Apply "lessThan" in OutputField "c_s_lt_b": Apply "lessThan" orders ordinal string field "s" that has no Value elements (DataDictionary.html: "Ordinal DataFields of type string must always specify the order explicitly"; code-unit order, Q6)
+test/data/model/fix_compare_typed_probes.zip:43	W-ORDINAL-STRING-NO-VALUES	1	RegressionModel	Apply "greaterOrEqual" in OutputField "c_s_ge_b": Apply "greaterOrEqual" orders ordinal string field "s" that has no Value elements (DataDictionary.html: "Ordinal DataFields of type string must always specify the order explicitly"; code-unit order, Q6)
 test/data/model/fix_datafield_interval_union_asis_outlier_extreme.zip:29	W-SLOT-WIDENED	1	RegressionModel "fix_datafield_interval_union_asis_outlier_extreme"	MiningField "i": an asExtremeValues bound is not an integer: the slot of integer field "i" is widened to double (§3.4, N3, D22)
 test/data/model/fix_datafield_interval_union_asmissing_outlier_extreme.zip:29	W-SLOT-WIDENED	1	RegressionModel "fix_datafield_interval_union_asmissing_outlier_extreme"	MiningField "i": an asExtremeValues bound is not an integer: the slot of integer field "i" is widened to double (§3.4, N3, D22)
 test/data/model/fix_datafield_invalid_value_not_of_type.zip:5	W-VALUE-NOT-OF-TYPE	1		Value in DataField "i": Value@value="abc" (property="invalid") of integer field "i" is not a value of that type: it is no value of the field and makes no input invalid (an input of that text is malformed for the type; DataDictionary.html: "The dataType reuses names and semantics of atomic types in XML Schema"; P6.15)
@@ -206,7 +205,6 @@ test/data/model/fix_derived_cast_novalue.zip:18	W-CAST-NARROWING	1		DerivedField
 test/data/model/fix_derived_string_input_cast.zip:10	W-CAST-NARROWING	1		DerivedField "dd": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_derived_string_input_cast.zip:11	W-CAST-NARROWING	1		DerivedField "db": declares boolean over an expression of type string: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_derivedfield_shadow.zip:26	W-NAME-SHADOWS-TD	1	RegressionModel "Shadow"	DerivedField "d": LocalTransformations DerivedField name "d" is already a TransformationDictionary DerivedField (FieldScope.html: LocalTransformations names "must be unique from any other names in their scope"; accepted, P2.1)
-test/data/model/fix_derivedfield_shadow.zip:31	W-SCOPE-IMPLICIT	1	RegressionModel "Shadow"	NumericPredictor "d": TransformationDictionary DerivedField "d" reads DataField "z", which is not a MiningField of this model (FieldScope.html: an instantiated TD field "can only reference: MiningFields from the MiningSchema of that model element"; accepted, Q3)
 test/data/model/fix_document_category_constant_trailing_blanks.zip:9	W-CATEGORY-TRAILING-BLANKS	1		Constant in DerivedField "td": Apply "equal" Constant="a " of categorical string field "c" has trailing blanks (DataDictionary.html: "categorical values in PMML must not have trailing blanks"); it is read as "a", as the input is, unless its table already has that key (P6.6b, D62)
 test/data/model/fix_document_category_constant_trailing_blanks.zip:18	W-CATEGORY-TRAILING-BLANKS	1	RegressionModel	Constant in OutputField "o_eq": Apply "equal" Constant="a " of categorical string field "c" has trailing blanks (DataDictionary.html: "categorical values in PMML must not have trailing blanks"); it is read as "a", as the input is, unless its table already has that key (P6.6b, D62)
 test/data/model/fix_document_category_constant_trailing_blanks.zip:19	W-CATEGORY-TRAILING-BLANKS	1	RegressionModel	Constant in OutputField "o_eqs": Apply "equal" Constant="a\t" of categorical string field "c" has trailing blanks (DataDictionary.html: "categorical values in PMML must not have trailing blanks"); it is read as "a", as the input is, unless its table already has that key (P6.6b, D62)

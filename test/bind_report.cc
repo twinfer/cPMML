@@ -505,9 +505,169 @@ void rule_cases() {
          pmml(kNum, tree(kTree, "<SimplePredicate field=\"x\" operator=\"isMissing\" value=\"1\"/>")), {"E-FORBIDDEN"});
   expect("predicate-value-required", "TreeModel.html: \"With all other operators ... the attribute value is required\"",
          pmml(kNum, tree(kTree, "<SimplePredicate field=\"x\" operator=\"lessThan\"/>")), {"E-REQUIRED"});
-  expect("order-categorical", "DataDictionary.html: \"Categorical field values can only be tested for equality\" (Q6)",
+  expect("order-categorical",
+         "DataDictionary.html: \"Categorical field values can only be tested for equality\" (P6.22, decided "
+         "2026-11-21 (9k): a load error; Q6 had made it a warning)",
          pmml(kNum, tree(kTree, "<SimplePredicate field=\"s\" operator=\"lessThan\" value=\"a\"/>")),
-         {"W-ORDER-CATEGORICAL"});
+         {"E-CATEGORICAL-ORDERING"});
+  // P6.22: the field the model reads, by the binding the reference resolves
+  // to (as D47): either operand of a built-in, a MiningField's optype over
+  // the DataField's, a DerivedField's and an OutputField's declared optype;
+  // equality, an expression of the field and an OutputField without optype
+  // are no ordering of a categorical field.
+  {
+    const std::string cat = kNum + field("ci", "integer", "categorical");
+    const auto out = [&](const std::string& mining, const std::string& expr, const std::string& extra = "",
+                         const std::string& outputs = "") {
+      return pmml(cat, regression(kMining + mining,
+                                  extra + "<Output>" + outputs +
+                                      "<OutputField name=\"t\" dataType=\"boolean\" feature=\"transformedValue\">" +
+                                      expr + "</OutputField></Output>"));
+    };
+    expect("categorical-ordering-apply", "DataDictionary.html: categorical \"can only be tested for equality\"",
+           out(mf("ci"), call("lessOrEqual", ref("ci") + constant("2"))), {"E-CATEGORICAL-ORDERING"});
+    expect("categorical-ordering-apply-right", "P6.22: either operand (JPMML 1.7.7 tests its first only)",
+           out(mf("ci"), call("greaterThan", constant("2") + ref("ci"))), {"E-CATEGORICAL-ORDERING"});
+    expect("categorical-ordering-same-field", "P6.22: one error for the field on both sides",
+           out(mf("ci"), call("lessThan", ref("ci") + ref("ci"))), {"E-CATEGORICAL-ORDERING"});
+    expect("categorical-ordering-mining-override",
+           "MiningSchema.html: optype \"overrides the corresponding value in the DataField\"",
+           out(mf("ci", "optype=\"ordinal\""), call("lessThan", ref("ci") + constant("2"))), {});
+    expect("categorical-ordering-mining-made",
+           "MiningSchema.html: optype \"overrides the corresponding value in the DataField\"",
+           pmml(cat, regression(mf("x") + mf("i", "optype=\"categorical\"") + mf("y", "usageType=\"target\""),
+                                "<Output><OutputField name=\"t\" dataType=\"boolean\" feature=\"transformedValue\">" +
+                                    call("lessThan", ref("i") + constant("2")) + "</OutputField></Output>")),
+           {"E-CATEGORICAL-ORDERING"});
+    expect("categorical-ordering-derived", "Transformations.html: a DerivedField's declared optype",
+           out(mf("ci"), call("lessThan", ref("d") + constant("2")), lt(derived("d", "integer", ref("i"), "categorical"))),
+           {"E-CATEGORICAL-ORDERING"});
+    expect("categorical-ordering-output", "Output.html: an OutputField's declared optype",
+           out(mf("ci"), call("lessThan", ref("q") + constant("2")), "",
+               "<OutputField name=\"q\" optype=\"categorical\" dataType=\"integer\" feature=\"transformedValue\">" +
+                   ref("i") + "</OutputField>"),
+           {"E-CATEGORICAL-ORDERING"});
+    expect("categorical-ordering-output-no-optype", "P6.22: an OutputField without optype is no categorical field",
+           out(mf("ci"), call("lessThan", ref("q") + constant("2")), "",
+               "<OutputField name=\"q\" dataType=\"integer\" feature=\"transformedValue\">" + ref("ci") +
+                   "</OutputField>"),
+           {});
+    expect("categorical-ordering-equal", "DataDictionary.html: categorical values \"can only be tested for equality\"",
+           out(mf("ci"), call("equal", ref("ci") + constant("2"))), {});
+    expect("categorical-ordering-expression", "P6.22: an expression of the field is no field operand",
+           out(mf("ci"), call("lessThan", call("+", ref("ci") + constant("0")) + constant("2"))), {});
+    // An error, not Q6's warning, in the words the engine throws.
+    const Binder b(out(mf("ci"), call("lessThan", ref("ci") + constant("2"))));
+    const auto& all = b.diagnostics().all();
+    check(all.size() == 1 && all[0].severity == cpmml::bind::Severity::Error &&
+              all[0].message ==
+                  "Apply \"lessThan\" in OutputField \"t\": Apply \"lessThan\": categorical field \"ci\" cannot be ordered (DataDictionary.html: \"Categorical "
+                  "field values can only be tested for equality, while ordinal field values in addition have an "
+                  "order defined\"; P6.22)",
+          "categorical-ordering-severity", "P6.22: E-CATEGORICAL-ORDERING is an error\n" + dump(b));
+    // Decision (10m): a TransformationDictionary DerivedField ordering a
+    // DataField is checked by each model element with a MiningField of the
+    // field, in that model's view (view_of); one error per such model.
+    const std::string td_lt = td(derived("e", "boolean", call("lessThan", ref("ci") + constant("2")), "categorical"));
+    const std::string td_li = td(derived("e", "boolean", call("lessThan", ref("i") + constant("2")), "categorical"));
+    expect("categorical-ordering-td", "DataDictionary.html: categorical \"can only be tested for equality\"",
+           pmml(cat, td_lt + regression(kMining + mf("ci"))), {"E-CATEGORICAL-ORDERING"});
+    expect("categorical-ordering-td-mining-continuous",
+           "P6.22 (10m): the evaluating model's MiningField \"overrides the corresponding value in the DataField\"",
+           pmml(cat, td_lt + regression(kMining + mf("ci", "optype=\"continuous\""))), {});
+    expect("categorical-ordering-td-mining-made",
+           "P6.22 (10m): the evaluating model's MiningField \"overrides the corresponding value in the DataField\"",
+           pmml(cat, td_li + regression(mf("x") + mf("i", "optype=\"categorical\"") + mf("y", "usageType=\"target\""))),
+           {"E-CATEGORICAL-ORDERING"});
+    expect("categorical-ordering-td-not-evaluated",
+           "P6.22 (10m): a model without a MiningField of the field does not evaluate the DerivedField",
+           pmml(cat, td_lt + regression(kMining)), {});
+    expect("categorical-ordering-td-two-models", "P6.22 (10m): one error per model that reads the field as categorical",
+           pmml(cat, td_lt + regression(kMining + mf("ci"), "", "m1") +
+                         regression(kMining + mf("ci", "optype=\"continuous\""), "", "m2") +
+                         regression(kMining + mf("ci", "optype=\"categorical\""), "", "m3")),
+           {"E-CATEGORICAL-ORDERING", "E-CATEGORICAL-ORDERING"});
+    const auto segment = [&](const std::string& parent_ci, const std::string& segment_ci) {
+      return pmml(cat, td_lt + "<MiningModel functionName=\"regression\">\n<MiningSchema>" + kMining +
+                           mf("ci", parent_ci) + "</MiningSchema>\n<Segmentation multipleModelMethod=\"selectFirst\">"
+                           "<Segment id=\"s1\"><True/>" +
+                           regression(kMining + mf("ci", segment_ci)) + "</Segment></Segmentation>\n</MiningModel>\n");
+    };
+    expect("categorical-ordering-td-segment-inherits",
+           "P6.22 (10m): a segment MiningField without optype has its parent's",
+           segment("optype=\"continuous\"", ""), {});
+    expect("categorical-ordering-td-segment-override",
+           "P6.22 (10m): the segment's MiningField \"overrides the corresponding value\"",
+           segment("optype=\"continuous\"", "optype=\"categorical\""), {"E-CATEGORICAL-ORDERING"});
+    // The model evaluates the DerivedField by the engine's rule
+    // (bind/evaluation_order.h, core/dagbuilder.h): every input, followed
+    // through other DerivedFields, is a MiningField of the model. A model
+    // with a MiningField of ci but not of the other input x drops it.
+    const std::string mining_ci_no_x = mf("i") + mf("s") + mf("b") + mf("y", "usageType=\"target\"") + mf("ci");
+    const std::string td_two = td(derived("e", "boolean", call("lessThan", ref("ci") + ref("x")), "categorical"));
+    expect("categorical-ordering-td-two-inputs-one-missing",
+           "P6.22 (10m): a model whose MiningSchema lacks an input of the DerivedField does not evaluate it",
+           pmml(cat, td_two + regression(mining_ci_no_x)), {});
+    expect("categorical-ordering-td-two-inputs", "P6.22 (10m): both inputs are MiningFields: evaluated, the error",
+           pmml(cat, td_two + regression(kMining + mf("ci"))), {"E-CATEGORICAL-ORDERING"});
+    // Through another DerivedField: e reads ci and h, h reads x.
+    const std::string td_chain = td(derived("h", "double", ref("x")) +
+                                    derived("e", "boolean", call("lessThan", ref("ci") + ref("h")), "categorical"));
+    expect("categorical-ordering-td-chain-missing",
+           "P6.22 (10m): an input missing through another DerivedField drops the DerivedField",
+           pmml(cat, td_chain + regression(mining_ci_no_x)), {});
+    expect("categorical-ordering-td-chain", "P6.22 (10m): the chain's inputs are MiningFields: the error",
+           pmml(cat, td_chain + regression(kMining + mf("ci"))), {"E-CATEGORICAL-ORDERING"});
+    // A LocalTransformations DerivedField of the same name is the one the
+    // model evaluates, not the TD's (W-NAME-SHADOWS-TD).
+    expect("categorical-ordering-td-shadowed", "P6.22 (10m): the model evaluates its LocalTransformations field",
+           pmml(cat, td_lt + regression(kMining + mf("ci"), lt(derived("e", "boolean", constant("true"))))),
+           {"W-NAME-SHADOWS-TD"});
+    // A TD DerivedField operand is read in the evaluating model's view too:
+    // f = FieldRef(i), categorical, e = lessThan(f, 2); a model without a
+    // MiningField of i drops f and so e (fixture
+    // fix_compare_categorical_td_operand_not_mining); with i, the error.
+    const std::string td_f = td(derived("f", "integer", ref("i"), "categorical") +
+                                derived("e", "boolean", call("lessThan", ref("f") + constant("2")), "categorical"));
+    const std::string mining_no_i = mf("x") + mf("s") + mf("b") + mf("y", "usageType=\"target\"") + mf("ci");
+    expect("categorical-ordering-td-operand-not-evaluated",
+           "P6.22 (10m): a model that drops the TD DerivedField operand does not evaluate the ordering",
+           pmml(cat, td_f + regression(mining_no_i)), {});
+    expect("categorical-ordering-td-operand", "P6.22 (10m): a categorical TD DerivedField operand, evaluated",
+           pmml(cat, td_f + regression(kMining + mf("ci"))), {"E-CATEGORICAL-ORDERING"});
+    // A LocalTransformations DerivedField f shadows the TD's f that e reads:
+    // the model computes its own f into the slot, so its optype decides
+    // (fixture fix_compare_categorical_td_operand_shadowed).
+    const auto td_cf = [&](const std::string& optype) {
+      return td(derived("f", "integer", ref("i"), optype) +
+                derived("e", "boolean", call("lessThan", ref("ci") + ref("f")), "categorical"));
+    };
+    const auto local_f = [&](const std::string& optype) {
+      return lt(derived("f", "integer", "<Constant dataType=\"integer\">2</Constant>", optype));
+    };
+    expect("categorical-ordering-td-operand-shadowed",
+           "P6.22 (10m): the model's LocalTransformations f, ordinal, shadows the categorical TD f",
+           pmml(cat, td_cf("categorical") + regression(kMining + mf("ci", "optype=\"ordinal\""), local_f("ordinal"))),
+           {"W-NAME-SHADOWS-TD"});
+    expect("categorical-ordering-td-operand-shadowed-categorical",
+           "P6.22 (10m): the model's LocalTransformations f, categorical, shadows the continuous TD f",
+           pmml(cat, td_cf("continuous") +
+                         regression(kMining + mf("ci", "optype=\"ordinal\""), local_f("categorical"))),
+           {"W-NAME-SHADOWS-TD", "E-CATEGORICAL-ORDERING"});
+    // The shadowed TD f reads i, which this model does not mine; the model
+    // evaluates its own f, so instantiating e reads no TD f and no i: no
+    // W-SCOPE-IMPLICIT (fixture fix_compare_categorical_td_operand_shadowed).
+    expect("categorical-ordering-td-operand-shadowed-no-implicit",
+           "P6.22: a TD DerivedField shadowed by the model's LocalTransformations field is not instantiated there",
+           pmml(cat, td_cf("categorical") +
+                         regression(mf("x") + mf("s") + mf("b") + mf("y", "usageType=\"target\"") +
+                                        mf("ci", "optype=\"ordinal\""),
+                                    local_f("ordinal") +
+                                        "<Output><OutputField name=\"oe\" dataType=\"boolean\" "
+                                        "feature=\"transformedValue\">" +
+                                        ref("e") + "</OutputField></Output>")),
+           {"W-NAME-SHADOWS-TD"});
+  }
   expect("ordinal-string-no-values", "DataDictionary.html: ordinal strings \"must always specify the order\" (Q6)",
          pmml(kNum + field("o", "string", "ordinal"),
               tree(kTree + mf("o"), "<SimplePredicate field=\"o\" operator=\"lessThan\" value=\"a\"/>")),
@@ -828,15 +988,15 @@ void rule_cases() {
          {"E-TYPE-BOOLEAN-MIXED", "E-TYPE-BOOLEAN-MIXED"});
   expect("untyped-in-string-field",
          "D21: outside a boolean field an untyped parameter's element keeps the field's type (P2.8b1: base and "
-         "JPMML 1.7.7 read it as a string), so lessThan against a string field orders two strings "
-         "(W-ORDER-CATEGORICAL for the categorical s, Q6), not E-TYPE-ORDER-MIXED",
+         "JPMML 1.7.7 read it as a string), so lessThan against a string field orders two strings, not "
+         "E-TYPE-ORDER-MIXED (E-CATEGORICAL-ORDERING for the categorical s, P6.22)",
          in_model(derived("u", "string",
                           call("if", call("lessThan", mapvalues("s", row("a", "1") + row("b", "01")) + ref("s")) +
                                          constant("y") + constant("n")),
                           "categorical") +
                   derived("v", "string", call("concat", mapvalues("s", row("a", "01")) + constant("x")),
                           "categorical")),
-         {"W-ORDER-CATEGORICAL"});
+         {"E-CATEGORICAL-ORDERING"});
   expect("untyped-typed-parameter",
          "D21: the parameter's dataType (BuiltinFunctions.html stringLength: <ParameterField dataType=\"string\"/>)",
          in_model(derived("u", "integer", call("stringLength", mapvalues("s", row("a", "abc"))))), {});

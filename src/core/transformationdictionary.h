@@ -90,6 +90,11 @@ class TransformationDictionary {
     }
   }
 
+  // The names a LocalTransformations DerivedField took (add_derived_field):
+  // a model's own, or of a MiningModel it is a segment of (P6.22,
+  // bind::check_td_orderings_in).
+  const std::unordered_set<std::string>& local_fields() const { return local_names; }
+
  private:
   // The model element each TD DerivedField was built again in (P6.6b,
   // read_categories_in); absent: built in the TD's own scope.

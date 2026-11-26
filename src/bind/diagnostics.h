@@ -29,9 +29,10 @@
  * In report mode (P1.2) nothing fails: test/bind_report.cc writes every
  * diagnostic of every fixture to test/data/bind_baseline.txt. The codes are
  * the design's where it names one (E-SCOPE-UNRESOLVED, E-TYPE-ORDER-MIXED,
- * W-SCOPE-IMPLICIT, W-FORWARD-REF, W-ORDER-CATEGORICAL,
- * W-ORDINAL-STRING-NO-VALUES, W-SLOT-WIDENED, E-ORDINAL-VALUE-UNKNOWN for
- * D47); the others are listed below
+ * W-SCOPE-IMPLICIT, W-FORWARD-REF, W-ORDINAL-STRING-NO-VALUES,
+ * W-SLOT-WIDENED, E-ORDINAL-VALUE-UNKNOWN for D47, E-CATEGORICAL-ORDERING
+ * for P6.22, which replaced Q6's W-ORDER-CATEGORICAL); the others are listed
+ * below
  * with the rule each stands for.
  *
  * Since P2.1 the engine binds every document at load through
@@ -96,6 +97,10 @@ inline constexpr std::string_view kTypeBooleanMixed = "E-TYPE-BOOLEAN-MIXED";
 // with Values against a document string that is none of them ("the sequence
 // defines the ascending order": the value has no place in it).
 inline constexpr std::string_view kOrdinalValueUnknown = "E-ORDINAL-VALUE-UNKNOWN";
+// DataDictionary.html / P6.22 (decided 2026-11-21, (9k)): an ordering of a
+// field the model reads as categorical ("Categorical field values can only be
+// tested for equality"). Q6 had made it the warning W-ORDER-CATEGORICAL.
+inline constexpr std::string_view kCategoricalOrdering = "E-CATEGORICAL-ORDERING";
 // An argument outside its parameter's category (§4.1): a string to a
 // numeric parameter, a double to an integer parameter.
 inline constexpr std::string_view kTypeParam = "E-TYPE-PARAM";
@@ -116,8 +121,6 @@ inline constexpr std::string_view kNormOrder = "E-NORM-ORDER";
 inline constexpr std::string_view kScopeImplicit = "W-SCOPE-IMPLICIT";
 // Q4 / D12: a forward reference other than the allowed one.
 inline constexpr std::string_view kForwardRef = "W-FORWARD-REF";
-// Q6: ordering over a categorical operand.
-inline constexpr std::string_view kOrderCategorical = "W-ORDER-CATEGORICAL";
 // Q6: ordering over an ordinal string field without Values.
 inline constexpr std::string_view kOrdinalNoValues = "W-ORDINAL-STRING-NO-VALUES";
 // §3.4 / D22: a document value that is not an integer, written into an

@@ -1346,10 +1346,17 @@ static void ordering() {
   // number as text), either order.
   CHECK(output_error(R"(<Apply function="equal"><FieldRef field="s"/><Constant>10</Constant></Apply>)").empty());
   CHECK(output_error(R"(<Apply function="notEqual"><Constant>3</Constant><FieldRef field="s"/></Apply>)").empty());
-  // string x string ordering (Q6: a warning in report mode, D19).
-  CHECK(output_error(R"(<Apply function="lessThan"><FieldRef field="s"/><Constant dataType="string">10</Constant></Apply>)")
+  // string x string ordering, by code units (D19); of the continuous string
+  // sc, since the categorical s is not ordered (P6.22, E-CATEGORICAL-ORDERING).
+  CHECK(output_error(R"(<Apply function="lessThan"><FieldRef field="sc"/><Constant dataType="string">10</Constant></Apply>)",
+                     sc)
             .empty());
-  CHECK(output_error(R"(<Apply function="lessThan"><FieldRef field="sc"/><FieldRef field="s"/></Apply>)", sc).empty());
+  CHECK(output_error(R"(<Apply function="lessThan"><FieldRef field="sc"/><Apply function="uppercase"><FieldRef field="s"/></Apply></Apply>)",
+                     sc)
+            .empty());
+  CHECK(contains(
+      output_error(R"(<Apply function="lessThan"><FieldRef field="s"/><Constant dataType="string">10</Constant></Apply>)"),
+      "E-CATEGORICAL-ORDERING: Apply \"lessThan\" in RegressionModel: categorical field \"s\" cannot be ordered"));
   // number x number in the promoted type (§2.5, D1).
   CHECK(output_error(R"(<Apply function="lessThan"><FieldRef field="i"/><FieldRef field="d"/></Apply>)").empty());
   CHECK(output_error(R"(<Apply function="greaterOrEqual"><Constant>10</Constant><FieldRef field="d"/></Apply>)").empty());
@@ -2156,7 +2163,10 @@ static void boolean_mixed() {
                  "compares integer with boolean"));
   // Controls: boolean against boolean, and the other types among themselves.
   CHECK(load_error(doc(R"(<Apply function="equal"><FieldRef field="b"/><Constant dataType="boolean">true</Constant></Apply>)")).empty());
-  CHECK(load_error(doc(R"(<Apply function="lessThan"><FieldRef field="b"/><FieldRef field="b"/></Apply>)")).empty());
+  // (Ordering the categorical b is no type mix: it fails as a categorical
+  // ordering, P6.22.)
+  CHECK(contains(load_error(doc(R"(<Apply function="lessThan"><FieldRef field="b"/><FieldRef field="b"/></Apply>)")),
+                 "E-CATEGORICAL-ORDERING: Apply \"lessThan\" in RegressionModel: categorical field \"b\""));
   CHECK(load_error(doc(R"(<Apply function="isIn"><FieldRef field="b"/><Constant dataType="boolean">true</Constant><Constant dataType="boolean">0</Constant></Apply>)")).empty());
   // An untyped Constant true is a string (Transformations.html, Constant: a
   // Constant is a number only when it "consists solely of numbers"), so it
@@ -2182,7 +2192,8 @@ static void boolean_mixed() {
 // the same comparisons per record ('Values "high" and "zzz" cannot be
 // ordered', EvaluationException), not at load.
 static void ordinal_value_unknown() {
-  const auto doc = [](const std::string& expression, const std::string& td = "", const std::string& mining_o = "") {
+  const auto doc = [](const std::string& expression, const std::string& td = "", const std::string& mining_o = "",
+                      const std::string& mining_s = "") {
     return std::string(R"(<?xml version="1.0" encoding="UTF-8"?>
 <PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
   <DataDictionary>
@@ -2196,7 +2207,8 @@ static void ordinal_value_unknown() {
   <RegressionModel functionName="regression">
     <MiningSchema><MiningField name="o"/><MiningField name="k")" +
            mining_o +
-           R"(/><MiningField name="n"/><MiningField name="s"/><MiningField name="y" usageType="target"/></MiningSchema>
+           R"(/><MiningField name="n"/><MiningField name="s")" + mining_s +
+           R"(/><MiningField name="y" usageType="target"/></MiningSchema>
     <Output>
       <OutputField name="t" dataType="string" feature="transformedValue">)" +
            expression + R"(</OutputField>
@@ -2248,8 +2260,9 @@ static void ordinal_value_unknown() {
           R"(<TransformationDictionary><DerivedField name="od" optype="ordinal" dataType="string"><Value value="a"/><Value value="b"/><FieldRef field="s"/></DerivedField></TransformationDictionary>)")),
       "\"c\" is not a Value of ordinal field \"od\" (Values \"a\", \"b\";"));
   // Controls that load: a Value; equality and isIn; a missing Constant; an
-  // ordinal field without Values (code units, Q6); a categorical field; a
-  // categorical DataField's Values do not order it; two fields.
+  // ordinal field without Values (code units, Q6); two fields. (A
+  // categorical field, with or without Values, is not ordered at all since
+  // P6.22: E-CATEGORICAL-ORDERING, categorical_ordering below.)
   CHECK(load_error(doc(R"(<Apply function="lessThan"><FieldRef field="o"/><Constant>mid</Constant></Apply>)")).empty());
   CHECK(
       load_error(doc(R"(<Apply function="lessThan"><Constant>high</Constant><FieldRef field="o"/></Apply>)")).empty());
@@ -2264,15 +2277,14 @@ static void ordinal_value_unknown() {
           doc(R"(<Apply function="lessThan"><FieldRef field="o"/><Constant dataType="string" missing="true">zzz</Constant></Apply>)"))
           .empty());
   CHECK(load_error(doc(R"(<Apply function="lessThan"><FieldRef field="n"/><Constant>zzz</Constant></Apply>)")).empty());
-  CHECK(load_error(doc(R"(<Apply function="lessThan"><FieldRef field="s"/><Constant>zzz</Constant></Apply>)")).empty());
-  CHECK(
-      load_error(doc(R"(<Apply function="lessThan"><FieldRef field="k"/><Constant>high</Constant></Apply>)")).empty());
-  CHECK(load_error(doc(R"(<Apply function="lessThan"><FieldRef field="o"/><FieldRef field="s"/></Apply>)")).empty());
+  CHECK(load_error(doc(R"(<Apply function="lessThan"><FieldRef field="o"/><FieldRef field="n"/></Apply>)")).empty());
   // A string computed per record outside the Values stays indeterminate
-  // (missing, P6.3): o against the input of s.
+  // (missing, P6.3): o against the input of s, which its MiningField makes
+  // ordinal (a categorical s is not ordered, P6.22).
   {
     const cpmml::Model model =
-        load(doc(R"(<Apply function="lessThan"><FieldRef field="o"/><FieldRef field="s"/></Apply>)"));
+        load(doc(R"(<Apply function="lessThan"><FieldRef field="o"/><FieldRef field="s"/></Apply>)", "", "",
+                 " optype=\"ordinal\""));
     const auto t = [&](const std::string& o, const std::string& s) {
       cpmml::Input in;
       in["o"] = o;
@@ -2342,6 +2354,485 @@ static void ordinal_value_unknown() {
                      "SimplePredicate field=\"o\" operator=\"greaterOrEqual\" in MiningModel: value \"top\" is not a "
                      "Value of ordinal field \"o\""));
   CHECK(load_error(with("mid")).empty());
+}
+
+// ---- P6.22: an ordering of a categorical field is a load error -----------
+//
+// Decided 2026-11-21 (9k). DataDictionary.html: "The fields are separated
+// into different types depending on which operations are defined on the
+// values; this is defined by the attribute optype. Categorical field values
+// can only be tested for equality, while ordinal field values in addition
+// have an order defined." So an ordering (lessThan, lessOrEqual,
+// greaterThan, greaterOrEqual: a built-in or a SimplePredicate operator)
+// with an operand that is a field the model reads as categorical, with or
+// without Values, on either side, is E-CATEGORICAL-ORDERING at load, naming
+// the comparison, the model and the field. The field is the binding the
+// FieldRef resolves to, as for D47: the model's MiningField overrides the
+// DataField's optype (MiningSchema.html, optype: "The attribute value
+// overrides the corresponding value in the DataField"), a segment's
+// MiningField without optype has its parent's, a DerivedField's and an
+// OutputField's declared optype count, an OutputField without optype is no
+// categorical field; in a TransformationDictionary DerivedField each model
+// element that evaluates the DerivedField (the engine's DAG rule) decides by
+// its own view of the field (decision (10m): Binder::categorical_in_view, a
+// DataField through view_of as P6.6b's category values, a TD DerivedField by
+// its optype unless a LocalTransformations DerivedField shadows it). Each refused
+// document loads on base 0b8eefb (Q6: the warning W-ORDER-CATEGORICAL, the
+// strings ordered by code units). JPMML 1.7.7 refuses the same comparisons
+// per record, its first operand only ("Categorical value cannot be used in
+// comparison operations", EvaluationException; probed 2026-11-21).
+static void categorical_ordering() {
+  const auto doc = [](const std::string& expression, const std::string& td = "", const std::string& mining = "",
+                      const std::string& outputs = "") {
+    return std::string(R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="ci" optype="categorical" dataType="integer"/>
+    <DataField name="cs" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/></DataField>
+    <DataField name="k" optype="continuous" dataType="integer"/>
+    <DataField name="o" optype="ordinal" dataType="string"><Value value="low"/><Value value="high"/></DataField>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>)") +
+           td + R"(
+  <RegressionModel functionName="regression">
+    <MiningSchema>)" +
+           (mining.empty() ? std::string(R"(<MiningField name="ci"/><MiningField name="cs"/><MiningField name="k"/>)")
+                           : mining) +
+           R"(<MiningField name="o"/><MiningField name="y" usageType="target"/></MiningSchema>
+    <Output>)" + outputs +
+           R"(
+      <OutputField name="t" dataType="string" feature="transformedValue">)" +
+           expression + R"(</OutputField>
+    </Output>
+    <RegressionTable intercept="1"/>
+  </RegressionModel>
+</PMML>)";
+  };
+  const std::string code = "E-CATEGORICAL-ORDERING: ";
+  const auto basis = [](const std::string& field) {
+    return "categorical field \"" + field +
+           "\" cannot be ordered (DataDictionary.html: \"Categorical field values can only be tested for equality, "
+           "while ordinal field values in addition have an order defined\"; P6.22)";
+  };
+  // Every ordering, the field on the left; the full message.
+  for (const std::string f : {"lessThan", "lessOrEqual", "greaterThan", "greaterOrEqual"})
+    CHECK(load_error(doc("<Apply function=\"" + f + "\"><FieldRef field=\"ci\"/><Constant>2</Constant></Apply>")) ==
+          code + "Apply \"" + f + "\" in RegressionModel: " + basis("ci"));
+  // On the right (JPMML 1.7.7 orders it there: it tests its first operand).
+  CHECK(load_error(doc(R"(<Apply function="lessThan"><Constant>2</Constant><FieldRef field="ci"/></Apply>)")) ==
+        code + "Apply \"lessThan\" in RegressionModel: " + basis("ci"));
+  // With Values; against another field; both operands the field.
+  CHECK(load_error(doc(R"(<Apply function="greaterThan"><FieldRef field="cs"/><Constant>a</Constant></Apply>)")) ==
+        code + "Apply \"greaterThan\" in RegressionModel: " + basis("cs"));
+  CHECK(load_error(doc(R"(<Apply function="lessThan"><FieldRef field="k"/><FieldRef field="ci"/></Apply>)")) ==
+        code + "Apply \"lessThan\" in RegressionModel: " + basis("ci"));
+  CHECK(load_error(doc(R"(<Apply function="lessThan"><FieldRef field="ci"/><FieldRef field="ci"/></Apply>)")) ==
+        code + "Apply \"lessThan\" in RegressionModel: " + basis("ci"));
+  // A continuous DataField made categorical by its MiningField.
+  CHECK(load_error(doc(R"(<Apply function="lessThan"><FieldRef field="k"/><Constant>2</Constant></Apply>)", "",
+                       R"(<MiningField name="ci"/><MiningField name="cs"/><MiningField name="k" optype="categorical"/>)")) ==
+        code + "Apply \"lessThan\" in RegressionModel: " + basis("k"));
+  // A categorical DerivedField (TD or local), and a TD body ordering a
+  // categorical DataField.
+  const std::string td_d =
+      R"(<TransformationDictionary><DerivedField name="d" optype="categorical" dataType="integer"><FieldRef field="k"/></DerivedField></TransformationDictionary>)";
+  CHECK(load_error(doc(R"(<Apply function="lessOrEqual"><FieldRef field="d"/><Constant>2</Constant></Apply>)", td_d)) ==
+        code + "Apply \"lessOrEqual\" in RegressionModel: " + basis("d"));
+  const std::string td_lt =
+      R"(<TransformationDictionary><DerivedField name="e" optype="categorical" dataType="boolean"><Apply function="lessThan"><FieldRef field="ci"/><Constant>2</Constant></Apply></DerivedField></TransformationDictionary>)";
+  const std::string td_error =
+      code + "Apply \"lessThan\" in TransformationDictionary DerivedField \"e\", evaluated by RegressionModel: ";
+  CHECK(load_error(doc(R"(<FieldRef field="e"/>)", td_lt)) == td_error + basis("ci"));
+  // Decision (10m): the model evaluating the TD DerivedField decides by its
+  // view of the DataField. Its MiningField makes ci continuous: it loads and
+  // orders ci by value (JPMML 1.7.7 too, probe td_mf_cont: true, false for
+  // ci = 1, 3); makes the continuous k categorical: the error; the model has
+  // no MiningField of ci (it does not evaluate e, dagbuilder.h): it loads.
+  {
+    const std::string mining =
+        R"(<MiningField name="ci" optype="continuous"/><MiningField name="cs"/><MiningField name="k"/>)";
+    CHECK(load_error(doc(R"(<FieldRef field="e"/>)", td_lt, mining)).empty());
+    const cpmml::Model model = load(doc(R"(<FieldRef field="e"/>)", td_lt, mining));
+    const auto t = [&](int ci) {
+      cpmml::Input in;
+      in["ci"] = std::to_string(ci);
+      in["cs"] = std::string("a");
+      in["k"] = std::string("1");
+      in["o"] = std::string("low");
+      const auto out = model.evaluate(in).str_outputs();
+      const auto it = out.find("t");
+      return it == out.end() ? std::string("none") : it->second;
+    };
+    CHECK(t(1) == "true" && t(3) == "false");
+  }
+  const std::string td_k =
+      R"(<TransformationDictionary><DerivedField name="e" optype="categorical" dataType="boolean"><Apply function="lessThan"><FieldRef field="k"/><Constant>2</Constant></Apply></DerivedField></TransformationDictionary>)";
+  CHECK(load_error(doc(R"(<FieldRef field="cs"/>)", td_k)).empty());
+  CHECK(load_error(doc(R"(<FieldRef field="cs"/>)", td_k,
+                       R"(<MiningField name="ci"/><MiningField name="cs"/><MiningField name="k" optype="categorical"/>)")) ==
+        td_error + basis("k"));
+  CHECK(load_error(doc(R"(<FieldRef field="cs"/>)", td_lt, R"(<MiningField name="cs"/><MiningField name="k"/>)"))
+            .empty());
+  // The model evaluates the TD DerivedField by the engine's rule (its DAG,
+  // core/dagbuilder.h, bind/evaluation_order.h): every input, followed
+  // through other DerivedFields, is a MiningField of the model. A model with
+  // a MiningField of ci but not of the other input k drops e: no error, also
+  // when its Output reads e (no value, B14); with k, the error. The same
+  // through another DerivedField, h = FieldRef(k).
+  {
+    const std::string no_k = R"(<MiningField name="ci"/><MiningField name="cs"/>)";
+    const std::string td_two =
+        R"(<TransformationDictionary><DerivedField name="e" optype="categorical" dataType="boolean"><Apply function="lessThan"><FieldRef field="ci"/><FieldRef field="k"/></Apply></DerivedField></TransformationDictionary>)";
+    const std::string td_chain =
+        R"(<TransformationDictionary><DerivedField name="h" optype="continuous" dataType="integer"><FieldRef field="k"/></DerivedField><DerivedField name="e" optype="categorical" dataType="boolean"><Apply function="lessThan"><FieldRef field="ci"/><FieldRef field="h"/></Apply></DerivedField></TransformationDictionary>)";
+    for (const std::string& t : {td_two, td_chain}) {
+      CHECK(load_error(doc(R"(<FieldRef field="cs"/>)", t, no_k)).empty());
+      CHECK(load_error(doc(R"(<FieldRef field="e"/>)", t, no_k)).empty());
+      CHECK(load_error(doc(R"(<FieldRef field="cs"/>)", t)) == td_error + basis("ci"));
+    }
+    const cpmml::Model model = load(doc(R"(<FieldRef field="e"/>)", td_chain, no_k));
+    cpmml::Input in;
+    in["ci"] = std::string("1");
+    in["cs"] = std::string("a");
+    in["k"] = std::string("5");
+    in["o"] = std::string("low");
+    CHECK(model.evaluate(in).str_outputs().count("t") == 0);
+    // A LocalTransformations DerivedField e shadows the TD's: the model
+    // evaluates its own e, not the ordering.
+    const std::string table = R"(<RegressionTable intercept="1"/>)";
+    std::string local = doc(R"(<FieldRef field="e"/>)", td_lt);
+    local.replace(local.find(table), table.size(),
+                  R"(<LocalTransformations><DerivedField name="e" optype="categorical" dataType="boolean"><Constant dataType="boolean">true</Constant></DerivedField></LocalTransformations>)" + table);
+    CHECK(load_error(local).empty());
+  }
+  // A TD DerivedField operand is read in the evaluating model's view too.
+  // f = FieldRef(k), categorical, and e = lessThan(FieldRef f, 2): a model
+  // without a MiningField of k drops f and so e, and loads (base c838421 and
+  // JPMML 1.7.7 score it, fixture fix_compare_categorical_td_operand_not_mining);
+  // with k it evaluates e: the error.
+  {
+    const std::string td_f =
+        R"(<TransformationDictionary><DerivedField name="f" optype="categorical" dataType="integer"><FieldRef field="k"/></DerivedField><DerivedField name="e" optype="categorical" dataType="boolean"><Apply function="lessThan"><FieldRef field="f"/><Constant>2</Constant></Apply></DerivedField></TransformationDictionary>)";
+    const std::string no_k = R"(<MiningField name="ci"/><MiningField name="cs"/>)";
+    CHECK(load_error(doc(R"(<FieldRef field="cs"/>)", td_f, no_k)).empty());
+    CHECK(load_error(doc(R"(<FieldRef field="e"/>)", td_f, no_k)).empty());
+    CHECK(load_error(doc(R"(<FieldRef field="cs"/>)", td_f)) == td_error + basis("f"));
+  }
+  // A LocalTransformations DerivedField f of the model shadows the TD's f:
+  // the model computes its own f into the slot e reads, so its optype
+  // decides. TD f categorical, local f ordinal, ci made ordinal by its
+  // MiningField: loads and orders (JPMML 1.7.7 too, fixture
+  // fix_compare_categorical_td_operand_shadowed); TD f continuous, local f
+  // categorical: the error.
+  {
+    const auto shadowed = [&](const std::string& td_optype, const std::string& local_optype) {
+      const std::string td =
+          R"(<TransformationDictionary><DerivedField name="f" optype=")" + td_optype +
+          R"(" dataType="integer"><FieldRef field="k"/></DerivedField><DerivedField name="e" optype="categorical" dataType="boolean"><Apply function="lessThan"><FieldRef field="ci"/><FieldRef field="f"/></Apply></DerivedField></TransformationDictionary>)";
+      std::string d = doc(R"(<FieldRef field="e"/>)", td,
+                          R"(<MiningField name="ci" optype="ordinal"/><MiningField name="cs"/><MiningField name="k"/>)");
+      const std::string table = R"(<RegressionTable intercept="1"/>)";
+      d.replace(d.find(table), table.size(),
+                R"(<LocalTransformations><DerivedField name="f" optype=")" + local_optype +
+                    R"(" dataType="integer"><Constant dataType="integer">2</Constant></DerivedField></LocalTransformations>)" +
+                    table);
+      return d;
+    };
+    CHECK(load_error(shadowed("categorical", "ordinal")).empty());
+    const cpmml::Model model = load(shadowed("categorical", "ordinal"));
+    const auto t = [&](int ci) {
+      cpmml::Input in;
+      in["ci"] = std::to_string(ci);
+      in["cs"] = std::string("a");
+      in["k"] = std::string("7");
+      in["o"] = std::string("low");
+      const auto out = model.evaluate(in).str_outputs();
+      const auto it = out.find("t");
+      return it == out.end() ? std::string("none") : it->second;
+    };
+    CHECK(t(1) == "true" && t(3) == "false");
+    CHECK(load_error(shadowed("continuous", "categorical")) == td_error + basis("f"));
+  }
+  // An OutputField declared categorical; one without optype is not.
+  CHECK(load_error(doc(R"(<Apply function="greaterOrEqual"><FieldRef field="q"/><Constant>2</Constant></Apply>)", "",
+                       "",
+                       R"(<OutputField name="q" optype="categorical" dataType="integer" feature="transformedValue"><FieldRef field="k"/></OutputField>)")) ==
+        code + "Apply \"greaterOrEqual\" in RegressionModel: " + basis("q"));
+  CHECK(load_error(doc(R"(<Apply function="greaterOrEqual"><FieldRef field="q"/><Constant>2</Constant></Apply>)", "",
+                       "",
+                       R"(<OutputField name="q" dataType="integer" feature="transformedValue"><FieldRef field="ci"/></OutputField>)"))
+            .empty());
+  // Controls that load: equality and isIn; an expression of the field (no
+  // field operand); the field made ordinal or continuous by its MiningField;
+  // an ordinal field.
+  CHECK(load_error(doc(R"(<Apply function="equal"><FieldRef field="ci"/><Constant>2</Constant></Apply>)")).empty());
+  CHECK(load_error(doc(R"(<Apply function="notEqual"><FieldRef field="cs"/><Constant>a</Constant></Apply>)")).empty());
+  CHECK(load_error(doc(R"(<Apply function="isIn"><FieldRef field="ci"/><Constant>2</Constant></Apply>)")).empty());
+  CHECK(load_error(doc(
+                       R"(<Apply function="lessThan"><Apply function="+"><FieldRef field="ci"/><Constant>0</Constant></Apply><Constant>2</Constant></Apply>)"))
+            .empty());
+  CHECK(load_error(doc(R"(<Apply function="lessThan"><FieldRef field="o"/><Constant>high</Constant></Apply>)")).empty());
+  {
+    const std::string mining =
+        R"(<MiningField name="ci" optype="ordinal"/><MiningField name="cs"/><MiningField name="k"/>)";
+    CHECK(load_error(doc(R"(<Apply function="lessThan"><FieldRef field="ci"/><Constant>2</Constant></Apply>)", "",
+                         mining))
+              .empty());
+    const cpmml::Model model =
+        load(doc(R"(<Apply function="lessThan"><FieldRef field="ci"/><Constant>2</Constant></Apply>)", "", mining));
+    const auto t = [&](int ci) {
+      cpmml::Input in;
+      in["ci"] = std::to_string(ci);
+      in["cs"] = std::string("a");
+      in["k"] = std::string("1");
+      in["o"] = std::string("low");
+      const auto out = model.evaluate(in).str_outputs();
+      const auto it = out.find("t");
+      return it == out.end() ? std::string("none") : it->second;
+    };
+    CHECK(t(1) == "true" && t(3) == "false");
+  }
+  CHECK(load_error(doc(R"(<Apply function="lessThan"><FieldRef field="ci"/><Constant>2</Constant></Apply>)", "",
+                       R"(<MiningField name="ci" optype="continuous"/><MiningField name="cs"/><MiningField name="k"/>)"))
+            .empty());
+
+  // A SimplePredicate: in a tree (BoundPredicates), in a segment's tree and
+  // in a Segment's own predicate (the Predicate tree).
+  const auto tree = [](const std::string& predicate, const std::string& c_optype = "categorical",
+                       const std::string& mining_c = "") {
+    return std::string(R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="c" optype=")") +
+           c_optype + R"(" dataType="integer"/>
+    <DataField name="y" optype="categorical" dataType="string"/>
+  </DataDictionary>
+  <TreeModel functionName="classification">
+    <MiningSchema><MiningField name="c")" +
+           mining_c + R"(/><MiningField name="y" usageType="target"/></MiningSchema>
+    <Node score="r"><True/><Node score="T">)" +
+           predicate + R"(</Node><Node score="F"><True/></Node></Node>
+  </TreeModel>
+</PMML>)";
+  };
+  for (const std::string op : {"lessThan", "lessOrEqual", "greaterThan", "greaterOrEqual"})
+    CHECK(load_error(tree("<SimplePredicate field=\"c\" operator=\"" + op + "\" value=\"2\"/>")) ==
+          code + "SimplePredicate field=\"c\" operator=\"" + op + "\" in TreeModel: " + basis("c"));
+  CHECK(contains(load_error(tree(R"(<SimplePredicate field="c" operator="lessThan" value="2"/>)", "continuous",
+                                 " optype=\"categorical\"")),
+                 code + "SimplePredicate field=\"c\" operator=\"lessThan\" in TreeModel: " + basis("c")));
+  // An ordinal DataField made categorical by its MiningField (the old
+  // fix_compare_mining_optype p, which was ordered by code units).
+  CHECK(contains(load_error(tree(R"(<SimplePredicate field="c" operator="lessThan" value="2"/>)", "ordinal",
+                                 " optype=\"categorical\"")),
+                 code + "SimplePredicate field=\"c\" operator=\"lessThan\" in TreeModel: " + basis("c")));
+  CHECK(load_error(tree(R"(<SimplePredicate field="c" operator="equal" value="2"/>)")).empty());
+  CHECK(load_error(tree(R"(<SimplePredicate field="c" operator="notEqual" value="2"/>)")).empty());
+  CHECK(load_error(tree(R"(<SimplePredicate field="c" operator="isMissing"/>)")).empty());
+  CHECK(load_error(tree(R"(<SimplePredicate field="c" operator="lessThan" value="2"/>)", "categorical",
+                        " optype=\"ordinal\""))
+            .empty());
+  {
+    const cpmml::Model model =
+        load(tree(R"(<SimplePredicate field="c" operator="greaterThan" value="2"/>)", "categorical",
+                  " optype=\"continuous\""));
+    const auto t = [&](const std::string& c) {
+      cpmml::Input in;
+      in["c"] = c;
+      return model.evaluate(in).as_string();
+    };
+    CHECK(t("1") == "F" && t("3") == "T");
+  }
+
+  const auto mining_model = [](const std::string& parent_c, const std::string& segment_c,
+                               const std::string& segment_predicate, const std::string& node_predicate) {
+    return std::string(R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="c" optype="continuous" dataType="integer"/>
+    <DataField name="y" optype="categorical" dataType="string"/>
+  </DataDictionary>
+  <MiningModel functionName="classification">
+    <MiningSchema><MiningField name="c")") +
+           parent_c + R"(/><MiningField name="y" usageType="target"/></MiningSchema>
+    <Segmentation multipleModelMethod="selectFirst"><Segment id="s1">)" +
+           segment_predicate + R"(
+      <TreeModel functionName="classification">
+        <MiningSchema><MiningField name="c")" +
+           segment_c + R"(/><MiningField name="y" usageType="target"/></MiningSchema>
+        <Node score="r"><True/><Node score="T">)" +
+           node_predicate + R"(</Node><Node score="F"><True/></Node></Node>
+      </TreeModel></Segment></Segmentation>
+  </MiningModel>
+</PMML>)";
+  };
+  const std::string lt2 = R"(<SimplePredicate field="c" operator="lessThan" value="2"/>)";
+  // The segment's MiningField without optype has the parent's categorical.
+  CHECK(contains(load_error(mining_model(" optype=\"categorical\"", "", "<True/>", lt2)),
+                 code + "SimplePredicate field=\"c\" operator=\"lessThan\" in MiningModel > Segment \"s1\" > "
+                        "TreeModel: " +
+                     basis("c")));
+  // The Segment's own predicate reads the parent's MiningField.
+  CHECK(contains(load_error(mining_model(" optype=\"categorical\"", " optype=\"continuous\"", lt2, "<True/>")),
+                 code + "SimplePredicate field=\"c\" operator=\"lessThan\" in MiningModel: " + basis("c")));
+  // The segment's MiningField makes it categorical, or continuous again.
+  CHECK(contains(load_error(mining_model("", " optype=\"categorical\"", "<True/>", lt2)),
+                 code + "SimplePredicate field=\"c\" operator=\"lessThan\" in MiningModel > Segment \"s1\""));
+  CHECK(load_error(mining_model(" optype=\"categorical\"", " optype=\"continuous\"", "<True/>", lt2)).empty());
+
+  // Decision (10m), a TransformationDictionary DerivedField in a MiningModel:
+  // every model element with a MiningField of the field evaluates it, each
+  // by its own view (a segment's MiningField without optype has its
+  // parent's).
+  const auto td_model = [](const std::string& c_optype, const std::string& parent_c, const std::string& segment_c) {
+    return std::string(R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="c" optype=")") +
+           c_optype + R"(" dataType="integer"/>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>
+  <TransformationDictionary><DerivedField name="d" optype="categorical" dataType="boolean"><Apply function="lessThan"><FieldRef field="c"/><Constant>2</Constant></Apply></DerivedField></TransformationDictionary>
+  <MiningModel functionName="regression">
+    <MiningSchema><MiningField name="c")" +
+           parent_c + R"(/><MiningField name="y" usageType="target"/></MiningSchema>
+    <Output><OutputField name="o" dataType="string" feature="transformedValue"><FieldRef field="d"/></OutputField></Output>
+    <Segmentation multipleModelMethod="selectFirst"><Segment id="s1"><True/>
+      <RegressionModel functionName="regression">
+        <MiningSchema><MiningField name="c")" +
+           segment_c + R"(/><MiningField name="y" usageType="target"/></MiningSchema>
+        <RegressionTable intercept="1"><NumericPredictor name="c" coefficient="1"/></RegressionTable>
+      </RegressionModel></Segment></Segmentation>
+  </MiningModel>
+</PMML>)";
+  };
+  const std::string td_at = code + "Apply \"lessThan\" in TransformationDictionary DerivedField \"d\", evaluated by ";
+  // The parent makes c continuous and the segment inherits it: loads (JPMML
+  // 1.7.7, probe td_seg_inh_cont, orders it: true, false, false for c = 1,
+  // 2, 3), and scores as JPMML.
+  CHECK(load_error(td_model("categorical", " optype=\"continuous\"", "")).empty());
+  {
+    const cpmml::Model model = load(td_model("categorical", " optype=\"continuous\"", ""));
+    const auto o = [&](const std::string& c) {
+      cpmml::Input in;
+      in["c"] = c;
+      const auto out = model.evaluate(in).str_outputs();
+      const auto it = out.find("o");
+      return it == out.end() ? std::string("none") : it->second;
+    };
+    CHECK(o("1") == "true" && o("2") == "false" && o("3") == "false");
+  }
+  // The parent makes c categorical, the segment inherits it (the parent is
+  // the first model to fail; JPMML refuses, td_seg_inh_cat).
+  CHECK(load_error(td_model("continuous", " optype=\"categorical\"", "")) ==
+        td_at + "MiningModel: " + basis("c"));
+  // The segment's own MiningField makes c categorical: the segment fails,
+  // although only the parent's Output reads d (JPMML 1.7.7 evaluates d
+  // there only and orders it, td_seg_ovr_cat; recorded in D79).
+  CHECK(load_error(td_model("categorical", " optype=\"continuous\"", " optype=\"categorical\"")) ==
+        td_at + "MiningModel > Segment \"s1\" > RegressionModel: " + basis("c"));
+  // The segment makes c continuous under a categorical parent: the parent
+  // fails (JPMML refuses, td_seg_ovr_cont).
+  CHECK(load_error(td_model("continuous", " optype=\"categorical\"", " optype=\"continuous\"")) ==
+        td_at + "MiningModel: " + basis("c"));
+  // A categorical DataField c, a parent MiningField without optype, the
+  // segment's MiningField optype="continuous", and d read only by the
+  // segment's Output: the parent's DAG evaluates d with its categorical view,
+  // so the parent fails. JPMML 1.7.7 evaluates d in the segment only and
+  // scores it (od = true, false for c = 1, 3; probe
+  // p6j/p6_22_categorical_ordering/probe/seg_cont.pmml): a departure, D79.
+  {
+    std::string doc = td_model("categorical", "", " optype=\"continuous\"");
+    const std::string parent_output =
+        R"(<Output><OutputField name="o" dataType="string" feature="transformedValue"><FieldRef field="d"/></OutputField></Output>)";
+    doc.erase(doc.find(parent_output), parent_output.size());
+    const std::string table = R"(<RegressionTable intercept="1">)";
+    doc.insert(doc.find(table),
+               R"(<Output><OutputField name="od" optype="categorical" dataType="boolean" feature="transformedValue"><FieldRef field="d"/></OutputField></Output>)");
+    CHECK(load_error(doc) == td_at + "MiningModel: " + basis("c"));
+  }
+
+  // A model whose view differs from the TD's for a category read (s made
+  // ordinal, the Constant "a " with a trailing blank) builds d again in its
+  // view (TransformationDictionary::read_categories_in); without a
+  // MiningField of c it does not evaluate d, so the ordering of c is no error
+  // there either (base 0b8eefb and JPMML 1.7.7 score py = 2, 3, probe
+  // rb_nomf); with a MiningField of c it is.
+  const auto rebuild = [](const std::string& mining_c) {
+    return std::string(R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="s" optype="categorical" dataType="string"/>
+    <DataField name="c" optype="categorical" dataType="integer"/>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>
+  <TransformationDictionary><DerivedField name="d" optype="categorical" dataType="boolean"><Apply function="and"><Apply function="equal"><FieldRef field="s"/><Constant dataType="string">a </Constant></Apply><Apply function="lessThan"><FieldRef field="c"/><Constant>2</Constant></Apply></Apply></DerivedField></TransformationDictionary>
+  <RegressionModel functionName="regression">
+    <MiningSchema><MiningField name="s" optype="ordinal"/>)") +
+           mining_c + R"(<MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+    <Output><OutputField name="py" optype="continuous" dataType="double" feature="predictedValue"/></Output>
+    <RegressionTable intercept="1"><NumericPredictor name="x" coefficient="1"/></RegressionTable>
+  </RegressionModel>
+</PMML>)";
+  };
+  CHECK(load_error(rebuild("")).empty());
+  {
+    const cpmml::Model model = load(rebuild(""));
+    const auto py = [&](const std::string& s, const std::string& x) {
+      cpmml::Input in;
+      in["s"] = s;
+      in["x"] = x;
+      return model.evaluate(in).as_double();
+    };
+    CHECK(py("a", "1") == 2.0 && py("b", "2") == 3.0);
+  }
+  CHECK(load_error(rebuild(R"(<MiningField name="c"/>)")) == td_at + "RegressionModel: " + basis("c"));
+}
+
+// ---- B95: a DerivedField over a dropped DerivedField is dropped -------------
+//
+// Found by P6.22 (decision (10m), whose ordering check shares the engine's
+// rule for the DerivedFields a model evaluates, bind/evaluation_order.h).
+// The engine drops a DerivedField an input of which, followed through other
+// DerivedFields, its MiningSchema does not list (B14, open, P7b.3). Before
+// P6.22 core/dagbuilder.h kept a DerivedField whose DerivedField input was
+// dropped while it recursed into it, so the outcome followed the dictionary's
+// iteration order (an unordered_map's): with f = FieldRef(x), x not in the
+// MiningSchema, and d = FieldRef(f, mapMissingTo 7), the base build gives
+// o = d the value 7 when f is written before d and none when d is written
+// first (libc++, probe p6h/p6_22_categorical_ordering/quirk r1, r2). One rule now: d is dropped in either order. (JPMML 1.7.7 refuses
+// both documents: 'Field "x" is not defined'; the spec makes them invalid,
+// FieldScope.html: TD DerivedFields instantiated in a model element "can only
+// reference: MiningFields from the MiningSchema of that model element".)
+static void dag_dropped_input_order() {
+  const auto doc = [](bool d_first) {
+    const std::string f = R"(<DerivedField name="f" optype="continuous" dataType="double"><FieldRef field="x"/></DerivedField>)";
+    const std::string d =
+        R"(<DerivedField name="d" optype="continuous" dataType="double"><FieldRef field="f" mapMissingTo="7"/></DerivedField>)";
+    return std::string(R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="c" optype="continuous" dataType="double"/>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>
+  <TransformationDictionary>)") +
+           (d_first ? d + f : f + d) + R"(</TransformationDictionary>
+  <RegressionModel functionName="regression">
+    <MiningSchema><MiningField name="c"/><MiningField name="y" usageType="target"/></MiningSchema>
+    <Output><OutputField name="o" optype="continuous" dataType="double" feature="transformedValue"><FieldRef field="d"/></OutputField></Output>
+    <RegressionTable intercept="1"><NumericPredictor name="c" coefficient="1"/></RegressionTable>
+  </RegressionModel>
+</PMML>)";
+  };
+  for (const bool d_first : {true, false}) {
+    const cpmml::Model model = load(doc(d_first));
+    cpmml::Input in;
+    in["c"] = std::string("1");
+    const cpmml::Result result = model.evaluate(in);
+    CHECK(result.num_outputs().count("o") == 0 && result.str_outputs().count("o") == 0);
+  }
 }
 
 // ---- P6.12: an ordinal field of any type is ordered by its Values ---------
@@ -3974,6 +4465,8 @@ int main() {
   document_category_blanks();
   ordinal_value_unknown();
   ordinal_numeric_order();
+  categorical_ordering();
+  dag_dropped_input_order();
   document_empty_cells();
   prepare_results();
   nan_value_lists();

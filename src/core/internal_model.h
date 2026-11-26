@@ -109,6 +109,10 @@ class InternalModel {
         derivedfields_dag(DagBuilder::build(mining_schema, this->transformation_dictionary)),
         local_derivedfields(get_local_derivedfields(node)),
         is_scorable(check_scorable(node)) {
+    // P6.22, (10m): the orderings, in the TD DerivedFields this model
+    // evaluates (its DAG), of a field this model reads as categorical
+    // (bind::check_td_orderings_in).
+    cpmml::bind::check_td_orderings_in(node, derivedfields_dag, this->transformation_dictionary.local_fields());
     set_shown();
     reads_actual_target = declares_residual();
   }

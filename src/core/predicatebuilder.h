@@ -92,6 +92,18 @@ class PredicateBuilder {
             cpmml::bind::category_text(node, node.required_attribute("field"), node.required_attribute("value")),
             datatype);
         std::shared_ptr<const cpmml::compare::OrdinalOrder> ordinal;
+        // P6.22 (decided 2026-11-21, (9k)): an ordering of a field the model
+        // reads as categorical is a load error, as the binder reports it
+        // (Binder::bind_simple_predicate, E-CATEGORICAL-ORDERING).
+        // DataDictionary.html: "Categorical field values can only be tested
+        // for equality, while ordinal field values in addition have an order
+        // defined".
+        if (op != Op::EQUAL && op != Op::NOT_EQUAL && cpmml::bind::is_categorical_field(binding))
+          throw cpmml::ParsingException(cpmml::bind::categorical_ordering_message(
+              node,
+              "SimplePredicate field=\"" + node.required_attribute("field") + "\" operator=\"" +
+                  node.required_attribute("operator") + "\"",
+              node.required_attribute("field")));
         // (The optype test first: most predicates are of no ordinal field.)
         if (op != Op::EQUAL && op != Op::NOT_EQUAL && binding->type.optype == cpmml::bind::OpType::Ordinal)
           if (auto declared = cpmml::bind::ordinal_declaration(binding)) {

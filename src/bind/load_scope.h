@@ -160,6 +160,26 @@ class LoadScope {
   void note_td_category_read(pugi::xml_node derived, pugi::xml_node from, const std::string& name) const {
     td_category_reads_.push_back(TdCategoryRead{derived, from, name});
   }
+  // Design item P6.22, decision (10m). An ordering in a
+  // TransformationDictionary DerivedField with a FieldRef operand: whether
+  // it orders a categorical field depends on the model that evaluates the
+  // DerivedField (Binder::categorical_in_view: for a DataField that model's
+  // MiningField, whose optype "overrides the corresponding value in the
+  // DataField", MiningSchema.html, a segment's MiningField without optype
+  // having its parent's; for any name a LocalTransformations DerivedField of
+  // the model that shadows it), and only a model that evaluates the
+  // DerivedField evaluates the ordering. Built in the TD's own scope, the ordering is
+  // recorded (check_categorical_ordering) and every model element that
+  // evaluates the DerivedField checks it in its own view
+  // (check_td_orderings_in).
+  struct TdOrdering {
+    pugi::xml_node at;    // the Apply
+    pugi::xml_node from;  // its FieldRef operand
+    std::string element;  // 'Apply "lessThan"'
+    std::string name;     // the field the FieldRef names
+  };
+  const std::vector<TdOrdering>& td_orderings() const { return td_orderings_; }
+  void note_td_ordering(TdOrdering ordering) const { td_orderings_.push_back(std::move(ordering)); }
   // The model element whose view a TD DerivedField is being built again in,
   // or an empty node (the TD's own scope).
   pugi::xml_node view() const { return view_; }
@@ -211,6 +231,7 @@ class LoadScope {
   Binder binder_;
   mutable std::unique_ptr<pugi::xml_document> blanks_doc_;  // lone_blanks, parsed on demand
   mutable std::vector<TdCategoryRead> td_category_reads_;   // P6.6b
+  mutable std::vector<TdOrdering> td_orderings_;            // P6.22
   mutable pugi::xml_node view_;                             // P6.6b, InView
 };
 
@@ -327,6 +348,91 @@ inline std::string ordinal_value_message(const XmlNode& at, const std::string& e
   return std::string(code::kOrdinalValueUnknown) + ": " + element + " in " +
          (model.empty() ? std::string("the TransformationDictionary") : model) + ": " + value_word +
          ordinal_value_unknown(value, field, values);
+}
+
+// The load error of an ordering of a field the model reads as categorical
+// (P6.22; raised by the Apply constructor, fn/apply_node.h, and by the
+// PredicateBuilder), in the binder's words for E-CATEGORICAL-ORDERING
+// (Binder::check_order_operand): 'E-CATEGORICAL-ORDERING: Apply "lessThan" in
+// TreeModel: categorical field "c" cannot be ordered (DataDictionary.html:
+// ...)'. `element` names the comparison, `at` is its node.
+inline std::string categorical_ordering_message(const XmlNode& at, const std::string& element,
+                                                std::string_view field) {
+  const LoadScope* scope = LoadScope::current();
+  const std::string model = scope ? scope->binder().scope_label(at.xml()) : std::string();
+  return std::string(code::kCategoricalOrdering) + ": " + element + " in " +
+         (model.empty() ? std::string("the TransformationDictionary") : model) + ": " + categorical_ordering(field);
+}
+
+// The same error for an ordering in the TransformationDictionary DerivedField
+// that `at` is in, evaluated by the model element `model` (P6.22, (10m)):
+// 'E-CATEGORICAL-ORDERING: Apply "lessThan" in TransformationDictionary
+// DerivedField "d", evaluated by TreeModel: categorical field "c" ...'.
+inline std::string td_categorical_ordering_message(pugi::xml_node at, const std::string& element,
+                                                   std::string_view field, pugi::xml_node model) {
+  const LoadScope* scope = LoadScope::current();
+  const std::string label = scope ? scope->binder().scope_label(model) : std::string();
+  return std::string(code::kCategoricalOrdering) + ": " + element + " in TransformationDictionary DerivedField " +
+         detail::quoted(td_derived_field(at).attribute("name").value()) + ", evaluated by " +
+         (label.empty() ? std::string(model.name()) : label) + ": " + categorical_ordering(field);
+}
+
+// Design item P6.22 (decided 2026-11-21, (9k)): the FieldRef `from` (naming
+// `name`), an operand of the ordering `at` (`element` names it), is a load
+// error when the field it refers to is one the model reads as categorical,
+// by the binding of the D47 operands (ordinal_declaration): the model's
+// MiningField, a DerivedField's or an OutputField's declared optype
+// (binder.h is_categorical_field). DataDictionary.html: "Categorical field
+// values can only be tested for equality, while ordinal field values in
+// addition have an order defined".
+//
+// Decision (10m): in a TransformationDictionary DerivedField a reference
+// reads its field as the model evaluating the DerivedField does
+// (Binder::categorical_in_view: a DataField through that model's MiningField,
+// by Binder::view_of, the one function P6.6b's category values use; a TD
+// DerivedField by its optype, unless a LocalTransformations DerivedField of
+// the model shadows it, whose value the model computes into the name's slot
+// and whose optype then decides). A model that does not evaluate the
+// DerivedField does not evaluate the ordering, whatever the field. The TD is
+// built first in its own scope (InternalEvaluator), where the ordering is
+// recorded; every model element checks the recorded orderings of the TD
+// DerivedFields it evaluates once its DAG is built (check_td_orderings_in).
+// Built again in a model's view (TransformationDictionary::read_categories_in)
+// the DerivedField adds nothing: that model checks it with the others.
+inline void check_categorical_ordering(const XmlNode& at, const std::string& element, const XmlNode& from,
+                                       const std::string& name) {
+  const LoadScope* scope = LoadScope::current();
+  if (!scope) return;
+  const Binder& binder = scope->binder();
+  const Binding* b = binder.lookup(from.xml(), name);
+  if (b && td_derived_field(from.xml())) {
+    if (!scope->view()) scope->note_td_ordering(LoadScope::TdOrdering{at.xml(), from.xml(), element, name});
+    return;
+  }
+  if (is_categorical_field(b)) throw cpmml::ParsingException(categorical_ordering_message(at, element, name));
+}
+
+// P6.22, (10m): the TD orderings check_categorical_ordering recorded, in the
+// view of the model element `model`, for each TD DerivedField the model
+// evaluates: `evaluated` is its DAG (core/dagbuilder.h, the rule of
+// bind/evaluation_order.h: a DerivedField every input of which, followed
+// through other DerivedFields, its MiningSchema lists; FieldScope.html, TD
+// DerivedFields "instantiated inside a model element ... can only reference:
+// MiningFields from the MiningSchema of that model element"), `local` the
+// names a LocalTransformations DerivedField of the model, or of a MiningModel
+// it is a segment of, took from the TD (the model evaluates that one, not the
+// TD's). A model that drops the DerivedField does not evaluate the ordering.
+template <class Evaluated, class Local>
+inline void check_td_orderings_in(const XmlNode& model, const Evaluated& evaluated, const Local& local) {
+  const LoadScope* scope = LoadScope::current();
+  if (!scope || scope->td_orderings().empty()) return;
+  const Binder& binder = scope->binder();
+  for (const LoadScope::TdOrdering& t : scope->td_orderings()) {
+    const std::string derived = td_derived_field(t.at).attribute("name").value();
+    if (local.count(derived) || std::find(evaluated.begin(), evaluated.end(), derived) == evaluated.end()) continue;
+    if (binder.categorical_in_view(t.from, t.name, model.xml()))
+      throw cpmml::ParsingException(td_categorical_ordering_message(t.at, t.element, t.name, model.xml()));
+  }
 }
 
 // ---------------------------------------------------------------- category values (P6.6b)

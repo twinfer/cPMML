@@ -64,6 +64,7 @@
 #include <vector>
 
 #include "bind/diagnostics.h"
+#include "bind/evaluation_order.h"
 #include "fn/table.h"
 #include "bind/scope.h"
 #include "bind/typing.h"
@@ -496,6 +497,33 @@ inline std::string ordinal_value_unknown(std::string_view value, std::string_vie
          "defines the ascending order\": a value outside it has no place in the order, D47)";
 }
 
+// Design item P6.22 (decided 2026-11-21, (9k)): an ordering (lessThan,
+// lessOrEqual, greaterThan, greaterOrEqual, as a built-in or a SimplePredicate
+// operator) with an operand that is a field the model reads as categorical is
+// a load error, E-CATEGORICAL-ORDERING. DataDictionary.html: "The fields are
+// separated into different types depending on which operations are defined
+// on the values; this is defined by the attribute optype. Categorical field
+// values can only be tested for equality, while ordinal field values in
+// addition have an order defined." The field is the binding the reference
+// resolves to where it is (the D47 operands, `ordinal_values`): a DataField's
+// optype, overridden by the model's MiningField (MiningSchema.html, optype:
+// "The attribute value overrides the corresponding value in the DataField"),
+// a segment's MiningField without optype having its parent's, a DerivedField's
+// or an OutputField's declared optype (an OutputField without optype is not
+// known to be categorical). Q6 had made it the warning W-ORDER-CATEGORICAL.
+// The words after "<code>: <where>: ", shared by the binder and the engine
+// (load_scope.h categorical_ordering_message).
+inline std::string categorical_ordering(std::string_view field) {
+  return "categorical field " + detail::quoted(field) +
+         " cannot be ordered (DataDictionary.html: \"Categorical field values can only be tested for equality, "
+         "while ordinal field values in addition have an order defined\"; P6.22)";
+}
+
+// Whether the binding `b` is a field of optype categorical (P6.22).
+inline bool is_categorical_field(const Binding* b) {
+  return b && b->type.optype && *b->type.optype == OpType::Categorical;
+}
+
 class Binder {
  public:
   // Report: every element is bound (test/bind_report.cc, §3.7). Load: the
@@ -582,6 +610,23 @@ class Binder {
   // model has no MiningField of it (nothing overrides its optype there) or
   // `model` is empty (the TD's own scope), and what the reference names when
   // it is no DataField (a DerivedField's value is no input).
+  // Design item P6.22, decision (10m): whether the field `name` that the
+  // reference at `from`, in a TransformationDictionary DerivedField, reads is
+  // categorical when the model element `model` (bound) evaluates that
+  // DerivedField: a LocalTransformations DerivedField of the name in the
+  // model's dictionary (its own, or of a MiningModel it is a segment of),
+  // which the engine computes into the name's slot whether or not it shadows
+  // a TD DerivedField or a MiningField, by its declared optype; else
+  // view_of's binding (a DataField through the model's MiningField, a TD
+  // DerivedField by its own optype).
+  bool categorical_in_view(pugi::xml_node from, std::string_view name, pugi::xml_node model) const {
+    const auto it = element_scopes_.find(model.internal_object());
+    if (it == element_scopes_.end())
+      throw std::logic_error(std::string("Binder::categorical_in_view: model element ") + model.name() +
+                             " was not bound");
+    return categorical_in_view(*it->second, from, name);
+  }
+
   const Binding* view_of(pugi::xml_node from, std::string_view name, pugi::xml_node model) const {
     const Binding* b = lookup(from, name);
     if (!b || !model || b->origin != Origin::DataField) return b;
@@ -890,6 +935,14 @@ class Binder {
     std::string what;
   };
   std::vector<TdCategoryBlank> td_category_blanks_;
+  // P6.22, (10m): the TD orderings of a DataField check_order_operand deferred.
+  struct TdOrdering {
+    Ctx ctx;
+    pugi::xml_node node;
+    const Binding* field;
+    std::string what;
+  };
+  std::vector<TdOrdering> td_orderings_;
 
   // The pre-pass that fills widened_sources_ (bind_pmml), run after the
   // DataDictionary and the TransformationDictionary's names are declared and
@@ -1307,6 +1360,7 @@ class Binder {
       note_unsupported(doc_ctx, child, "not a PMML child the binder knows");
     }
     flush_td_category_blanks();
+    flush_td_categorical_orderings();
     flush_unsupported(*document_);
   }
 
@@ -1529,6 +1583,13 @@ class Binder {
   // appear earlier in the TransformationDictionary."
   void instantiate(const Ctx& ctx, pugi::xml_node node, Scope& model, const Binding& td) {
     if (!model.td_instances.insert(&td).second) return;
+    // P6.22: a LocalTransformations DerivedField of the name in the model's
+    // dictionary (its own, or of a MiningModel it is a segment of) shadows
+    // the TD one (W-NAME-SHADOWS-TD): the engine computes the local field
+    // into the name's slot (TransformationDictionary::put), so the TD
+    // definition is not instantiated in this model and its reads are not
+    // the model's (categorical_in_view reads the name the same way).
+    if (local_dictionary_field(model, td.name)) return;
     for (const Binding* r : td.reads) {
       if (r->origin == Origin::DerivedField) {
         instantiate(ctx, node, model, *r);
@@ -2130,18 +2191,28 @@ class Binder {
   }
 
   // ---------------------------------------------------------------- Apply (§4)
-  // Q6: ordering over an operand whose field defines no order.
+  // Q6, P6.22: ordering over an operand whose field defines no order.
   void check_order_operand(Ctx& ctx, pugi::xml_node node, const Binding* field, const std::string& what) {
     if (!field || !field->type.optype) return;
-    if (*field->type.optype == OpType::Categorical) {
-      // DataDictionary.html: "Categorical field values can only be tested
-      // for equality" (Q6: a warning).
-      warning(code::kOrderCategorical, ctx, node,
-              what + " orders categorical field " + detail::quoted(field->name) +
-                  " (DataDictionary.html: \"Categorical field values can only be tested for equality\"; accepted, "
-                  "Q6)");
-    } else if (*field->type.optype == OpType::Ordinal && field->type.type == TypeId::String &&
-               !field->type.has_values) {
+    if (td_derived_field(node)) {
+      // P6.22, decision (10m): a TransformationDictionary body is evaluated
+      // by each model with its own view of the field it names
+      // (categorical_in_view: a DataField through its MiningField, whose
+      // optype "overrides the corresponding value in the DataField",
+      // MiningSchema.html; a TD DerivedField, or a LocalTransformations
+      // DerivedField of the model that shadows the name): checked once the
+      // models are bound, for the models that evaluate the DerivedField
+      // (flush_td_categorical_orderings; the engine's load_scope.h
+      // check_td_orderings_in).
+      td_orderings_.push_back(TdOrdering{ctx, node, field, what});
+    } else if (is_categorical_field(field)) {
+      // P6.22 (decided 2026-11-21, (9k)): DataDictionary.html "Categorical
+      // field values can only be tested for equality", a load error (the
+      // engine's: fn/apply_node.h, core/predicatebuilder.h).
+      error(code::kCategoricalOrdering, ctx, node, what + ": " + categorical_ordering(field->name));
+      return;
+    }
+    if (*field->type.optype == OpType::Ordinal && field->type.type == TypeId::String && !field->type.has_values) {
       // DataDictionary.html: "Ordinal DataFields of type string must always
       // specify the order explicitly via respective Value elements".
       warning(code::kOrdinalNoValues, ctx, node,
@@ -2175,7 +2246,7 @@ class Binder {
     }
     if (ordering) {
       check_order_operand(ctx, node, a.field, what);
-      check_order_operand(ctx, node, b.field, what);
+      if (b.field != a.field) check_order_operand(ctx, node, b.field, what);
     }
   }
 
@@ -3377,6 +3448,137 @@ class Binder {
       if (trimmed) warn_category_blanks(t.ctx, t.node, t.field->name, t.text, t.what);
     }
     td_category_blanks_.clear();
+  }
+  // The TD orderings check_order_operand deferred (P6.22, decision (10m)):
+  // an error for each model element of the document that evaluates the
+  // DerivedField the ordering is in (evaluated_derived_fields, the engine's
+  // rule) and whose view of the field (view_of, as flush_td_category_blanks
+  // reads it) is categorical, or, in a document without models, when the
+  // DataField is (the engine's: load_scope.h check_td_orderings_in).
+  // Report mode only: in Load mode the engine raises the error itself.
+  void flush_td_categorical_orderings() {
+    if (mode_ == Mode::Load || td_orderings_.empty()) {
+      td_orderings_.clear();
+      return;
+    }
+    std::unordered_map<const Scope*, std::unordered_set<std::string>> evaluated;
+    for (const Scope& s : scopes_)
+      if (s.kind == Scope::Kind::Model && evaluates_derived_fields(s)) {
+        const std::vector<std::string> order = evaluated_derived_fields(s);
+        evaluated[&s] = std::unordered_set<std::string>(order.begin(), order.end());
+      }
+    for (const TdOrdering& t : td_orderings_) {
+      const std::string message = located(t.ctx, t.node, t.what + ": " + categorical_ordering(t.field->name));
+      const pugi::xml_node derived = td_derived_field(t.node);
+      const std::string name = derived.attribute("name").value();
+      bool any_model = false;
+      for (const Scope& s : scopes_) {
+        if (s.kind != Scope::Kind::Model) continue;
+        any_model = true;
+        const auto it = evaluated.find(&s);
+        if (it == evaluated.end() || !it->second.count(name) || dictionary_field(s, name) != derived) continue;
+        if (categorical_in_view(s, t.node, t.field->name))
+          add(Severity::Error, code::kCategoricalOrdering, &s, t.node, message);
+      }
+      if (!any_model && is_categorical_field(t.field))
+        add(Severity::Error, code::kCategoricalOrdering, nullptr, t.node, message);
+    }
+    td_orderings_.clear();
+  }
+  // Whether the engine evaluates DerivedFields for the model element of `s`
+  // (an InternalModel, core/internal_model.h): every model element but an
+  // AnomalyDetectionModel, which hands the TransformationDictionary to its
+  // inner model (anomalydetectionevaluator.h).
+  static bool evaluates_derived_fields(const Scope& s) {
+    return std::strcmp(s.element.name(), "AnomalyDetectionModel") != 0;
+  }
+  // The DerivedField of the name `name` in the dictionary the engine gives
+  // the model element of `s` (InternalModel::transformation_dictionary): the
+  // TransformationDictionary's, overridden by the LocalTransformations of
+  // each MiningModel `s` is a segment of, outermost first, then by its own
+  // (a segment's model copies its MiningModel's dictionary,
+  // ensemblemodel.h; an AnomalyDetectionModel's inner model gets the TD
+  // only). An empty node: no such DerivedField.
+  // A LocalTransformations DerivedField is read from the document: one that
+  // shadows a name is not declared (shadow_warning), but the engine adds it,
+  // the later of two of one name winning (TransformationDictionary::put).
+  pugi::xml_node dictionary_field(const Scope& s, const std::string& name) const {
+    if (const pugi::xml_node local = local_dictionary_field(s, name)) return local;
+    const auto it = document_->td_fields.find(name);
+    return it == document_->td_fields.end() ? pugi::xml_node() : it->second->declaration;
+  }
+  // The LocalTransformations part of dictionary_field: the DerivedField of
+  // the name `name` in the LocalTransformations of the model element of `s`
+  // or of a MiningModel it is a segment of, the innermost winning, or an
+  // empty node.
+  static pugi::xml_node local_dictionary_field(const Scope& s, std::string_view name) {
+    for (const Scope* c = &s;; c = c->enclosing) {
+      pugi::xml_node found;
+      for (pugi::xml_node df : c->element.child("LocalTransformations").children("DerivedField"))
+        if (name == df.attribute("name").value()) found = df;
+      if (found) return found;
+      if (!c->enclosing || c->enclosing->kind != Scope::Kind::Model ||
+          std::strcmp(c->enclosing->element.name(), "MiningModel") != 0)
+        break;
+    }
+    return {};
+  }
+  // P6.22, (10m): categorical_in_view for the model element of `s`.
+  bool categorical_in_view(const Scope& s, pugi::xml_node from, std::string_view name) const {
+    if (const pugi::xml_node local = local_dictionary_field(s, name))
+      return std::strcmp(local.attribute("optype").value(), "categorical") == 0;
+    return is_categorical_field(view_of(from, name, s.element));
+  }
+  // Design item P6.22, decision (10m): the DerivedFields the engine
+  // evaluates for the model element of `s`, by the rule its DAG builder
+  // uses (bind/evaluation_order.h, core/dagbuilder.h): a DerivedField of the
+  // model's dictionary (dictionary_field) whose every input
+  // (expression_inputs, the engine's Expression::inputs) is a DerivedField
+  // of that dictionary the model evaluates or a field its MiningSchema
+  // lists (MiningSchema::references: any MiningField, DataField or not).
+  std::vector<std::string> evaluated_derived_fields(const Scope& s) const {
+    std::vector<std::string> names;
+    for (const auto& [name, binding] : document_->td_fields) names.push_back(name);
+    for (const Scope* c = &s;; c = c->enclosing) {
+      for (pugi::xml_node df : c->element.child("LocalTransformations").children("DerivedField"))
+        names.emplace_back(df.attribute("name").value());
+      if (!c->enclosing || c->enclosing->kind != Scope::Kind::Model ||
+          std::strcmp(c->enclosing->element.name(), "MiningModel") != 0)
+        break;
+    }
+    std::unordered_set<std::string> listed;
+    for (pugi::xml_node mf : s.element.child("MiningSchema").children("MiningField"))
+      listed.insert(mf.attribute("name").value());
+    return evaluation_order(
+        names,
+        [&](const std::string& name) {
+          std::vector<std::string> inputs;
+          expression_inputs(dictionary_field(s, name), inputs);
+          return inputs;
+        },
+        [&](const std::string& name) { return static_cast<bool>(dictionary_field(s, name)); },
+        [&](const std::string& name) { return listed.count(name) > 0; },
+        // A cycle is E-CYCLE (check_cycles); here the field is dropped.
+        [](const std::string&) {});
+  }
+  // The names the expression of the DerivedField `derived` reads, as the
+  // engine's Expression::inputs has them: the field of a FieldRef,
+  // NormContinuous, NormDiscrete, Discretize and FieldColumnPair, a
+  // TextIndex's textField, under any Apply (src/expression/*.h).
+  static void expression_inputs(pugi::xml_node node, std::vector<std::string>& inputs) {
+    for (pugi::xml_node c = node.first_child(); c; c = c.next_sibling()) {
+      if (c.type() != pugi::node_element) continue;
+      const std::string_view n = c.name();
+      if (n == "Extension" || n == "Value" || n == "InlineTable" || n == "TableLocator" || n == "DiscretizeBin" ||
+          n == "TextIndexNormalization")
+        continue;
+      if (n == "FieldRef" || n == "NormContinuous" || n == "NormDiscrete" || n == "Discretize" ||
+          n == "FieldColumnPair")
+        inputs.emplace_back(c.attribute("field").value());
+      else if (n == "TextIndex")
+        inputs.emplace_back(c.attribute("textField").value());
+      expression_inputs(c, inputs);
+    }
   }
   // Decided 2026-11-21, (h): a string value of `element` (a Constant, a
   // Discretize, a MapValues, a FieldRef's or an `if` Apply's mapMissingTo or
