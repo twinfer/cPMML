@@ -366,11 +366,25 @@ class InternalModel {
   // MiningFields from the MiningSchema of that model element"), the copy of
   // it this model built in its own view among them
   // (TransformationDictionary::read_categories_in).
+  //
+  // Design item P6.41 (B83): a segment MiningField of a DataField with a
+  // treatment of its own (MiningField::treats_enclosing_value) applies it to
+  // the enclosing value (a step, ensemblemodel/segment_scope.h), so every
+  // TransformationDictionary DerivedField whose value depends on it is
+  // evaluated again in the segment too ("DerivedFields from the
+  // TransformationDictionary can only reference: MiningFields from the
+  // MiningSchema of that model element"); a LocalTransformations DerivedField
+  // of an enclosing model is that model's field and is not (`treated`).
   void scope_under(const std::vector<std::string>& parent_dag, const MiningSchema& parent_schema) {
     segment_blanks.clear();
-    std::unordered_set<std::string> reread;  // the fields read again, and what depends on them
+    std::unordered_set<std::string> reread;   // the fields read again, and what depends on them
+    std::unordered_set<std::string> treated;  // the fields this segment treats, and what depends on them
     for (const auto& mf : mining_schema.miningfields) {
-      if (!mf.reads_categories() || mf.field_usage_type.value == FieldUsageType::FieldUsageTypeValue::TARGET) continue;
+      const auto usage = mf.field_usage_type.value;
+      if (usage != FieldUsageType::FieldUsageTypeValue::TARGET && usage != FieldUsageType::FieldUsageTypeValue::GROUP &&
+          mf.treats_enclosing_value())
+        treated.insert(mf.name);
+      if (!mf.reads_categories() || usage == FieldUsageType::FieldUsageTypeValue::TARGET) continue;
       if (parent_schema.contains(mf.name) && parent_schema[mf.name].reads_categories()) continue;
       segment_blanks.push_back(mf.index);
       reread.insert(mf.name);
@@ -383,7 +397,14 @@ class InternalModel {
         for (const auto& input : transformation_dictionary[name].expression->inputs)
           if (reread.count(input)) depends = true;
       if (depends) reread.insert(name);
-      if (depends || local_derivedfields.count(name) || !evaluated.count(name)) segment_dag.push_back(name);
+      bool own = false;
+      if (!treated.empty() &&
+          (local_derivedfields.count(name) || !transformation_dictionary.local_fields().count(name))) {
+        for (const auto& input : transformation_dictionary[name].expression->inputs)
+          if (treated.count(input)) own = true;
+        if (own) treated.insert(name);
+      }
+      if (depends || own || local_derivedfields.count(name) || !evaluated.count(name)) segment_dag.push_back(name);
     }
     // An empty name first marks the inputs to read again (in_segment_scope,
     // ChainScope), so that a segment without them takes the path it took

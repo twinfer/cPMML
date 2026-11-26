@@ -3233,6 +3233,39 @@ static void derived_referenced_forest() {
   check("forest_td optype", doc(R"( optype="continuous")", R"( optype="continuous")", R"("d")"), {d, d, none});
   // A tree MiningField of x with an optype of its own: each tree's d.
   check("forest_td own view", doc("", R"( optype="continuous")", R"("d")"), {none, d, d});
+  // Design item P6.41 (B83): a tree MiningField of x with a treatment of its
+  // own applies it to the MiningModel's x (a step first in segment_dag,
+  // ensemblemodel/segment_scope.h bind_input_steps), so d over it is each
+  // tree's instance, after the step (FieldScope.html: TransformationDictionary
+  // DerivedFields "can only reference: MiningFields from the MiningSchema of
+  // that model element"). One without a treatment of its own (an explicit
+  // returnInvalid, outliers asIs, bounds alone, missingValueTreatment, which
+  // is "for information only, unless the value is returnInvalid", a value
+  // cPMML does not support, EnumSupport::UNSUPPORTED) passes x on: d stays the MiningModel's.
+  const Names stepped{std::string(1, '\x1f') + "input step of x", "d"};
+  check("forest_td replacement", doc("", R"( missingValueReplacement="0.25")", R"("d")"), {none, d, stepped});
+  check("forest_td asMissing", doc("", R"( invalidValueTreatment="asMissing")", R"("d")"), {none, d, stepped});
+  check("forest_td extreme", doc("", R"( outliers="asExtremeValues" lowValue="-5" highValue="5")", R"("d")"),
+        {none, d, stepped});
+  check("forest_td returnInvalid", doc("", R"( invalidValueTreatment="returnInvalid")", R"("d")"), {d, d, none});
+  check("forest_td outliers asIs", doc("", R"( outliers="asIs" lowValue="0" highValue="1")", R"("d")"), {d, d, none});
+  check("forest_td bounds", doc("", R"( lowValue="0" highValue="1")", R"("d")"), {d, d, none});
+  check("forest_td mvt", doc("", R"( missingValueTreatment="asMean")", R"("d")"), {d, d, none});
+  // invalidValueTreatment="asIs" alone over x, which declares no missing
+  // marker: its steps keep every value, so no step
+  // (MiningField::treats_enclosing_value); with a marker it is one
+  // (fix_segment_active_asis_marker).
+  check("forest_td asIs", doc("", R"( invalidValueTreatment="asIs")", R"("d")"), {d, d, none});
+  {
+    std::string marked = doc("", R"( invalidValueTreatment="asIs")", R"("d")");
+    const std::string plain = R"(<DataField name="x" optype="continuous" dataType="double"/>)";
+    marked.replace(marked.find(plain), plain.size(),
+                   R"(<DataField name="x" optype="continuous" dataType="double"><Value value="-999" property="missing"/></DataField>)");
+    check("forest_td asIs marker", marked, {none, d, stepped});
+  }
+  // A tree that splits on x itself and treats it: the step only.
+  check("forest_x replacement", doc("", R"( missingValueReplacement="0.25")", R"("x")"),
+        {none, none, Names{stepped[0]}});
   // d unreferenced: instantiated nowhere (every tree's body is walked).
   check("forest_x", doc("", "", R"("x")"), {none, none, none});
   // References spelled otherwise in the text: between single quotes, and
@@ -3242,6 +3275,42 @@ static void derived_referenced_forest() {
   check("forest_x charref", doc("", "", R"("x")",
                                 R"(<DerivedField name="&#100;" optype="continuous" dataType="double"><Apply function="*"><FieldRef field="x"/><Constant dataType="double">2</Constant></Apply></DerivedField>)"),
         {none, none, none});
+}
+
+// Design item P6.41 (B83): a LocalTransformations DerivedField of the
+// MiningModel is the MiningModel's field, computed from the MiningModel's
+// value of its inputs (FieldScope.html: a sub-model's MiningSchema "can refer
+// to any fields defined within the parent model's scope, including ...
+// DerivedFields defined in the LocalTransformations of the parent model"),
+// so a segment that treats x reads the MiningModel's d = 2x, not one over
+// its own x (JPMML 1.7.7 refuses the document: "Field "d" is not defined"),
+// whether the segment lists d or reads it unlisted (Q3); a
+// TransformationDictionary d is the segment's own instance over its x
+// (fix_segment_active_derived).
+static void segment_active_parent_local() {
+  const auto doc = [](const std::string& extra) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>
+  <MiningModel functionName="regression"><MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+    <LocalTransformations><DerivedField name="d" optype="continuous" dataType="double"><Apply function="*"><FieldRef field="x"/><Constant dataType="double">2</Constant></Apply></DerivedField></LocalTransformations>
+    <Segmentation multipleModelMethod="selectFirst"><Segment id="1"><True/>
+      <RegressionModel functionName="regression"><MiningSchema><MiningField name="x" missingValueReplacement="5"/>)" +
+           extra + R"(<MiningField name="y" usageType="target"/></MiningSchema>
+        <RegressionTable intercept="1"><NumericPredictor name="d" coefficient="1"/></RegressionTable>
+      </RegressionModel></Segment></Segmentation></MiningModel></PMML>)";
+  };
+  for (const std::string extra : {std::string(), std::string(R"(<MiningField name="d"/>)")}) {
+    const cpmml::Model model = load(doc(extra));
+    cpmml::Input in;
+    in["x"] = std::string("50");
+    CHECK(model.evaluate(in).as_double() == 101);
+    in.erase("x");
+    CHECK(model.evaluate(in).as_string().empty());
+  }
 }
 
 // Design item P6.38 (redo): what a model element references is read by a walk
@@ -5808,6 +5877,7 @@ int main() {
   dag_dropped_input_order();
   derived_referenced_only();
   derived_referenced_forest();
+  segment_active_parent_local();
   derived_referenced_names();
   document_empty_cells();
   prepare_results();

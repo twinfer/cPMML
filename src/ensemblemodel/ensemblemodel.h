@@ -63,6 +63,9 @@ class EnsembleModel : public InternalModel {
       // What this MiningModel's scope has evaluated by the time a segment runs:
       // its whole derivedfields_dag (see InternalModel::scope_under).
       model->scope_under(InternalModel::derivedfields_dag, InternalModel::mining_schema);
+      // P6.41 (B83): the treatments of its MiningFields of DataFields
+      // (segment_scope.h).
+      bind_input_steps(*model);
       // P6.32 (B87): the treatments of its MiningFields of this model's
       // DerivedFields and, in a modelChain, of the earlier segments'
       // OutputFields (segment_scope.h).

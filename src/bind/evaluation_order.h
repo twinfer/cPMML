@@ -632,6 +632,40 @@ class OuterModel {
   std::optional<std::unordered_map<std::string_view, pugi::xml_node>> fields_;
 };
 
+// The LocalTransformations DerivedField that `from` is in, or an empty node.
+inline pugi::xml_node local_derived_field(pugi::xml_node from) {
+  using evaluation_detail::is;
+  for (pugi::xml_node n = from; n && n.type() == pugi::node_element; n = n.parent())
+    if (is(n, "DerivedField") && n.parent() && is(n.parent(), "LocalTransformations")) return n;
+  return {};
+}
+
+// Whether the segment MiningField element `mf` of a DataField can change the
+// value of the enclosing scope it is applied to (design item P6.41, B83): a
+// missingValueReplacement, an invalidValueTreatment other than returnInvalid
+// or an outlier treatment other than asIs; invalidValueTreatment="asIs" alone
+// keeps every value but a missing marker by value, so only over a DataField
+// that declares one. The document-side mirror of
+// MiningField::treats_enclosing_value (core/miningfield.h), for
+// segment_needs: such a MiningField gives the segment its own value of the
+// field; any other passes the value on.
+inline bool mining_field_treats(pugi::xml_node mf) {
+  if (mf.attribute("missingValueReplacement")) return true;
+  if (const pugi::xml_attribute a = mf.attribute("outliers"); a && std::strcmp(a.value(), "asIs") != 0) return true;
+  const pugi::xml_attribute a = mf.attribute("invalidValueTreatment");
+  if (!a || std::strcmp(a.value(), "returnInvalid") == 0) return false;
+  if (std::strcmp(a.value(), "asIs") != 0) return true;
+  const char* const name = mf.attribute("name").value();
+  for (pugi::xml_node df = mf.root().first_element_by_path("PMML/DataDictionary").child("DataField"); df;
+       df = df.next_sibling("DataField"))
+    if (std::strcmp(df.attribute("name").value(), name) == 0) {
+      for (pugi::xml_node v = df.child("Value"); v; v = v.next_sibling("Value"))
+        if (std::strcmp(v.attribute("property").value(), "missing") == 0) return true;
+      return false;
+    }
+  return false;
+}
+
 // What the segment model element `segment` needs from its MiningModel
 // (`outer`), among the names of the MiningModel's dictionary (`outer_has`):
 //  - the fields its MiningSchema lists;
@@ -686,14 +720,20 @@ inline void segment_needs(pugi::xml_node segment, const NameFilter& outer_has, N
     bool unlisted = false;  // an input the segment's MiningSchema does not list: it cannot instantiate it
     bool differs = false;   // an input the MiningModel does not list, or reads in another view
     NameSet seen{name};
-    std::vector<std::string_view> pending{name};
+    // Each name with whether every DerivedField from `name` to it is a
+    // TransformationDictionary one (P6.41): a LocalTransformations
+    // DerivedField of the MiningModel is the MiningModel's field, read in its
+    // scope, so a treatment of the segment does not reach through it.
+    std::vector<std::pair<std::string_view, bool>> pending{{name, true}};
     while (!pending.empty()) {
-      const std::string_view at = pending.back();
+      const auto [at, through_td] = pending.back();
       pending.pop_back();
       if (own_local(at)) return Reads::Unknown;  // the segment's own field: decided by its own order below
-      for_each_expression_input(outer.dictionary().field(at), [&](std::string_view in) {
+      const pugi::xml_node field = outer.dictionary().field(at);
+      const bool td = through_td && !local_derived_field(field);
+      for_each_expression_input(field, [&](std::string_view in) {
         if (own_has(in)) {
-          if (seen.insert(in).second) pending.push_back(in);
+          if (seen.insert(in).second) pending.emplace_back(in, td);
           return;
         }
         pugi::xml_node mine;
@@ -711,6 +751,13 @@ inline void segment_needs(pugi::xml_node segment, const NameFilter& outer_has, N
         if (const pugi::xml_attribute optype = mine.attribute("optype");
             optype && std::strcmp(optype.value(), theirs.attribute("optype").value()) != 0)
           differs = true;
+        // P6.41 (B83): a segment MiningField with a treatment of its own
+        // gives the segment its own value of the field, so a
+        // TransformationDictionary DerivedField over it is the segment's
+        // instance (FieldScope.html: "DerivedFields from the
+        // TransformationDictionary can only reference: MiningFields from the
+        // MiningSchema of that model element").
+        if (td && mining_field_treats(mine)) differs = true;
       });
     }
     if (unlisted) return Reads::Outer;  // Q3: the MiningModel's value, as before P6.38
@@ -842,14 +889,6 @@ inline std::vector<std::string> instantiated_derived_fields(pugi::xml_node model
 
 inline std::vector<std::string> instantiated_derived_fields(pugi::xml_node model) {
   return instantiated_derived_fields(model, model_dictionary(model));
-}
-
-// The LocalTransformations DerivedField that `from` is in, or an empty node.
-inline pugi::xml_node local_derived_field(pugi::xml_node from) {
-  using evaluation_detail::is;
-  for (pugi::xml_node n = from; n && n.type() == pugi::node_element; n = n.parent())
-    if (is(n, "DerivedField") && n.parent() && is(n.parent(), "LocalTransformations")) return n;
-  return {};
 }
 
 // Whether a model element instantiates the LocalTransformations DerivedField

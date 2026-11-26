@@ -184,13 +184,34 @@ class MiningField : public DataField {
   // (written or by default), no outlier treatment but asIs. Such a field does
   // not judge the value again, so a value its enclosing model kept asIs is
   // used as it is; any other goes through MiningSchema::prepare_value. JPMML
-  // 1.7.7 alike (P6.27). Read for a segment's target (P6.27, B82); the
-  // other MiningFields of a segment are P7b.2's.
+  // 1.7.7 alike (P6.27). Read for a segment's target (P6.27, B82), its
+  // MiningFields of fields that are no DataField (P6.32, B87) and of
+  // DataFields (P6.41, B83; bind::mining_field_treats is the document-side
+  // mirror, for the binder's and the DAG's segment_needs).
   inline bool passes_through() const {
     return !hasMissingReplacement &&
            invalidvalue_treatmentmethod.value == InvalidValueTreatmentMethod::InvalidValueTreatmentMethodValue::RETURN_INVALID &&
            (!hasOutlierTreatment ||
             outliertreatmentmethod.value == OutlierTreatmentMethod::OutlierTreatmentMethodValue::AS_IS);
+  }
+
+  // Whether this MiningField, applied to a value of the enclosing scope
+  // (MiningSchema::prepare_value), can change it: it does not pass the value
+  // on (passes_through), and it is not invalidValueTreatment="asIs" alone
+  // (no missingValueReplacement, no outlier treatment but asIs) over a field
+  // without missing markers by value, whose steps keep every value as it is
+  // (handle_missing gives a missing value, handle_invalid and handle_outlier
+  // under asIs the value itself), so that it makes no step and no sample copy
+  // per record (design item P6.41, B83; a tree ensemble's trees often list
+  // every input asIs). bind::mining_field_treats is its document-side mirror.
+  inline bool treats_enclosing_value() const {
+    if (passes_through()) return false;
+    if (!hasMissingReplacement &&
+        invalidvalue_treatmentmethod.value == InvalidValueTreatmentMethod::InvalidValueTreatmentMethodValue::AS_IS &&
+        (!hasOutlierTreatment ||
+         outliertreatmentmethod.value == OutlierTreatmentMethod::OutlierTreatmentMethodValue::AS_IS))
+      return !missing_values.empty() || nan_missing;
+    return true;
   }
 
   // The text of an input as the field reads it (P6.6). DataDictionary.html:

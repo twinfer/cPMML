@@ -96,12 +96,57 @@ class ScopeStep : public Expression {
     Value value = sample[field.index].value;
     // The default returnInvalid, as an explicit one throws it
     // (MiningField::handle_invalid). A DerivedField or OutputField has no
-    // Values, so no value reaches it today.
+    // Values, so only a DataField's step (bind_input_steps, P6.41) gets here.
     if (MiningSchema::prepare_value(field, value))
       throw cpmml::InvalidValueException("Invalid value for field: " + field.name);
     return value;
   }
 };
+
+// ---- a segment's MiningFields of DataFields (design item P6.41, B83)
+//
+// The same for a segment MiningField of a DataField: before P6.41 the segment
+// read its MiningModel's slot as it was, so `<MiningField name="x"
+// missingValueReplacement="5"/>` under a MiningModel that lists x without one
+// gave no prediction for a missing x (JPMML 1.7.7: the replacement).
+// FieldScope.html: "Within a model element, all data must flow in through its
+// MiningSchema"; "values handled at the top-level (i.e., values that don't
+// pass through the MiningSchema "asIs") will not make it to sub-models". Its
+// MiningField is the one MiningSchema's constructor built from the
+// DataDictionary (Values, Intervals, missing markers), so the step judges the
+// enclosing value as the target's actual value is judged (P6.27,
+// InternalModel::write_actual): a missing value takes missingValueReplacement,
+// a marker by value is missing, an invalid one invalidValueTreatment (the
+// default returnInvalid fails the record), a valid one the outlier treatment.
+// A MiningField without a treatment of its own (passes_through) makes no step,
+// so a segment of bare MiningFields (the benchmark forests list hundreds)
+// scores as before; nor does one whose steps keep every value as it is
+// (invalidValueTreatment="asIs" alone over a field without missing markers:
+// MiningField::treats_enclosing_value; the benchmark's ensemble_*_dectree list
+// every input so). A step goes first in segment_dag, after the segment_blanks
+// marker (the field read without its trailing blanks, then treated, as
+// MiningSchema::prepare_field orders them), so every DerivedField the segment
+// evaluates (InternalModel::scope_under: those over a treated field among
+// them) reads the treated value. Target and group fields make no step, as in
+// MiningSchema::prepare (the target is P6.27's).
+CPMML_LOAD_SECTION inline void bind_input_steps(InternalModel& model) {
+  for (const MiningField& field : model.mining_schema.miningfields) {
+    const auto usage = field.field_usage_type.value;
+    if (usage == FieldUsageType::FieldUsageTypeValue::TARGET || usage == FieldUsageType::FieldUsageTypeValue::GROUP)
+      continue;
+    if (!field.treats_enclosing_value()) continue;
+    std::vector<std::string>& dag = model.segment_dag;
+    const size_t at = !dag.empty() && dag.front().empty() ? 1 : 0;
+    DerivedField step;
+    step.name = std::string(1, '\x1f') + "input step of " + field.name;
+    step.optype = field.optype;
+    step.datatype = field.datatype;
+    step.index = field.index;
+    step.expression = std::make_shared<ScopeStep>(field);
+    dag.insert(dag.begin() + static_cast<std::ptrdiff_t>(at), step.name);
+    model.transformation_dictionary.put(step);
+  }
+}
 
 // In a modelChain, the OutputField `name` of the segments before the one
 // being built, `earlier`, the last one of that name (a later one shadows an
