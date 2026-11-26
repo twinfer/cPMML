@@ -113,10 +113,31 @@ class NaiveBayesModel : public InternalModel {
   }
 
  private:
+  // P6.34 verification: the identity of a class text of the target, the value
+  // it names. A classification model over a non-string target presents its
+  // classes as values of the target's type (InternalModel::present,
+  // label_text: "1" and "1.0" of an integer target are both 1, written "1",
+  // and their probabilities add up; "true" and "1" of a boolean one are
+  // true), so two texts that name one value are one class (§3.4 K1: an
+  // integer field's "1.0" is the number 1). A string target's class is its
+  // text, read without trailing blanks (P6.28, target_category_text). A text
+  // that is no value of the type is its own identity, as label_text keeps it.
+  std::string class_identity(const std::string& cls) const {
+    return shown == Shown::LABEL ? std::string(label_text(cls)) : cls;
+  }
+
+  // " (written "a" and "b")" when the two texts of one duplicate differ.
+  static std::string written_as(const std::string& first, const std::string& second) {
+    if (first == second) return {};
+    return " (written " + cpmml::bind::detail::quoted_escaped(first) + " and " +
+           cpmml::bind::detail::quoted_escaped(second) + ")";
+  }
+
   void parse_output(const XmlNode& node) {
     const XmlNode bo = node.get_child("BayesOutput");
     double total = 0.0;
     std::vector<std::pair<std::string, double>> counts;
+    std::vector<std::string> identities;  // class_identity of each of `classes`
     // P6.28: two classes read as one are a load error (bind/load_scope.h
     // require_distinct_target_classes), here and in the tables below.
     const auto output_counts = bo.get_child("TargetValueCounts").get_childs("TargetValueCount");
@@ -127,6 +148,28 @@ class NaiveBayesModel : public InternalModel {
       // of the model (the PairCounts' and TargetValueStats' below).
       const std::string cls = cpmml::bind::target_category_text(tvc, tvc.required_attribute("value"));
       const double cnt = tvc.required_double_attribute("count");
+      // P6.34 (B96, D80): one count per class. NaiveBayes.html: "An element
+      // TargetValueCounts lists, for each value Ti of the target field, the
+      // number of occurrences of that target value in the training data, i.e.
+      // count[Ti]"; "Within BayesOutput, TargetValueCounts lists the total
+      // count of occurrences of each target value". A second count of a class
+      // gives count[Ti] two values, which "P(Ti) = count[Ti]/Sum k count[Tk]"
+      // has no place for: a load error, never two classes of one name whose
+      // probabilities do not sum to 1 (JPMML 1.7.7 multiplies the counts).
+      // A class is a value of the target (class_identity): "1" and "1.0" of an
+      // integer target are one class, as the engine presents them.
+      const std::string identity = class_identity(cls);
+      const auto seen = std::find(identities.begin(), identities.end(), identity);
+      if (seen != identities.end()) {
+        const std::string& first = classes[static_cast<std::size_t>(seen - identities.begin())];
+        throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyDuplicate) +
+                                      ": NaiveBayesModel: the TargetValueCounts of the BayesOutput list class " +
+                                      cpmml::bind::detail::quoted_escaped(cls) + " twice" + written_as(first, cls) +
+                                      " (NaiveBayes.html: TargetValueCounts \"lists, for each value Ti of the "
+                                      "target field, the number of occurrences of that target value in the training "
+                                      "data, i.e. count[Ti]\", one count per class; P6.34, D80)");
+      }
+      identities.push_back(identity);
       classes.push_back(cls);
       counts.emplace_back(cls, cnt);
       total += cnt;
@@ -164,15 +207,80 @@ class NaiveBayesModel : public InternalModel {
         for (const auto& pvc : pair_counts) texts.push_back(pvc.required_attribute("value"));
         texts = di.derived ? cpmml::bind::derived_category_texts(bi.get_child("DerivedField"), std::move(texts))
                            : cpmml::bind::category_texts(bi, field, std::move(texts));
+        // The value each PairCounts was read as, in order (P6.34: a value is
+        // listed once). A NaN key is never found again in `counts`, so a NaN
+        // read is remembered apart.
+        std::vector<double> keys;
+        keys.reserve(pair_counts.size());
+        bool nan_read = false;
         for (std::size_t i = 0; i < pair_counts.size(); i++) {
           const auto& pvc = pair_counts[i];
           const Value input_val = Value::document(texts[i], value_type);
+          const double key = input_val.as_double();
+          // P6.34 (B98, D82): one PairCounts per value. NaiveBayes.html: "For
+          // each discrete predictor field Ii, for each value Iij of that
+          // field, an element PairCounts lists, for each value Tk of the
+          // target field, the number of occurrences of that predictor value
+          // jointly with that target value, i.e. count[IijTk]". Two PairCounts
+          // whose values are one value of the field (the same text; texts
+          // read as one value: "1" and "1.0" of an integer field, §3.4 K1;
+          // not "u" and "u ", which P6.6b's distinct guard keeps apart) give
+          // count[IijTk] two values: a load error, never the last one
+          // silently (JPMML 1.7.7 reads the first and adds both to the class
+          // totals). Two NaN are one value (decided 2026-11-20 after P6.7,
+          // (a); XML Schema Part 2 §3.2.5: "NaN equals itself").
+          const bool is_nan = std::isnan(key);
+          if (is_nan ? nan_read : di.counts.count(key) != 0) {
+            const std::size_t j = static_cast<std::size_t>(
+                std::find_if(keys.begin(), keys.end(),
+                             [key, is_nan](double k) { return is_nan ? std::isnan(k) : k == key; }) -
+                keys.begin());
+            const std::string first = pair_counts[j].required_attribute("value");
+            const std::string second = pvc.required_attribute("value");
+            throw cpmml::ParsingException(
+                std::string(cpmml::bind::code::kKeyDuplicate) + ": NaiveBayesModel: BayesInput \"" + field +
+                "\" has two PairCounts for value " + cpmml::bind::detail::quoted_escaped(texts[i]) +
+                (first == second ? std::string()
+                                 : " (written " + cpmml::bind::detail::quoted_escaped(first) + " and " +
+                                       cpmml::bind::detail::quoted_escaped(second) + ")") +
+                " (NaiveBayes.html: \"for each value Iij of that field, an element PairCounts lists, for each "
+                "value Tk of the target field, the number of occurrences of that predictor value jointly with "
+                "that target value\", one PairCounts per value; P6.34, D82)");
+          }
+          nan_read = nan_read || is_nan;
+          keys.push_back(key);
           const auto pair_value_counts = pvc.get_child("TargetValueCounts").get_childs("TargetValueCount");
           cpmml::bind::require_distinct_target_classes(pair_value_counts, "value",
                                                        "the TargetValueCounts of a PairCounts");
-          for (const auto& tvc : pair_value_counts)
-            di.counts[input_val.as_double()][cpmml::bind::target_category_text(tvc, tvc.required_attribute("value"))] =
-                tvc.required_double_attribute("count");
+          auto& class_counts = di.counts[key];
+          std::vector<std::pair<std::string, std::string>> listed;  // (class_identity, class text)
+          listed.reserve(pair_value_counts.size());
+          for (const auto& tvc : pair_value_counts) {
+            const std::string cls = cpmml::bind::target_category_text(tvc, tvc.required_attribute("value"));
+            // P6.34 (B97, D81): one count per class in a PairCounts.
+            // NaiveBayes.html: "Within PairCounts, TargetValueCounts lists,
+            // for each target value, the count of the joint occurrences of
+            // that target value with a particular discrete input value": a
+            // second count of a class gives count[IijTk] two values, a load
+            // error, never the last one silently (JPMML 1.7.7 multiplies the
+            // two conditional probabilities, both counts in the class total).
+            // A class is a value of the target (class_identity), as in the
+            // BayesOutput: "1" and "1.0" of an integer target are one class.
+            std::string identity = class_identity(cls);
+            const auto seen = std::find_if(listed.begin(), listed.end(),
+                                           [&identity](const auto& l) { return l.first == identity; });
+            if (seen != listed.end())
+              throw cpmml::ParsingException(
+                  std::string(cpmml::bind::code::kKeyDuplicate) + ": NaiveBayesModel: BayesInput \"" + field +
+                  "\" PairCounts " + cpmml::bind::detail::quoted_escaped(texts[i]) + " lists class " +
+                  cpmml::bind::detail::quoted_escaped(cls) + " twice" + written_as(seen->second, cls) +
+                  " (NaiveBayes.html: \"Within PairCounts, TargetValueCounts lists, for each target value, "
+                  "the count of the joint occurrences of that target value with a particular discrete input "
+                  "value\", one count per class; P6.34, D81)");
+            listed.emplace_back(std::move(identity), cls);
+            // Distinct identities are distinct texts: the emplace adds the class.
+            class_counts.emplace(cls, tvc.required_double_attribute("count"));
+          }
         }
         di.class_totals.assign(classes.size(), 0.0);
         for (const auto& [v, cls_map] : di.counts)

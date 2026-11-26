@@ -3945,6 +3945,149 @@ static void naivebayes_stat_classes() {
                  "UniformDistribution is not allowed"));
 }
 
+// Design item P6.34 (B96, B97, B98; D80, D81, D82). NaiveBayes.html: "An
+// element TargetValueCounts lists, for each value Ti of the target field, the
+// number of occurrences of that target value in the training data, i.e.
+// count[Ti]"; "For each discrete predictor field Ii, for each value Iij of
+// that field, an element PairCounts lists, for each value Tk of the target
+// field, the number of occurrences of that predictor value jointly with that
+// target value, i.e. count[IijTk]". One count per class, one PairCounts per
+// value, so a class listed twice in the BayesOutput (B96) or in a PairCounts
+// (B97), and two PairCounts of one value (B98), are load errors
+// (E-KEY-DUPLICATE). Bases 410e950 and ba76dba loaded them: the BayesOutput's
+// class twice as two classes (probabilities not summing to 1), the others
+// keeping the last count. JPMML 1.7.7 multiplies the BayesOutput counts
+// (A 10, B 12, A 5: the prior of A is 50/62), multiplies the conditional
+// probabilities of a PairCounts' class twice (A 3 and A 7 under u:
+// (3/17)(7/17)), and reads the first of two PairCounts of a value while
+// adding both to the class totals.
+static void naivebayes_duplicate_counts() {
+  const auto doc = [](const std::string& s_type, const std::string& pairs, const std::string& output) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="s" )" +
+           s_type + R"(
+    <DataField name="y" optype="categorical" dataType="string"><Value value="A"/><Value value="B"/></DataField>
+  </DataDictionary>
+  <NaiveBayesModel functionName="classification" threshold="0.001">
+    <MiningSchema><MiningField name="s"/><MiningField name="y" usageType="target"/></MiningSchema>
+    <BayesInputs><BayesInput fieldName="s">)" +
+           pairs + R"(</BayesInput></BayesInputs>
+    <BayesOutput fieldName="y"><TargetValueCounts>)" +
+           output + R"(</TargetValueCounts></BayesOutput>
+  </NaiveBayesModel>
+</PMML>)";
+  };
+  const auto tvc = [](const std::string& cls, const std::string& count) {
+    return "<TargetValueCount value=\"" + cls + "\" count=\"" + count + "\"/>";
+  };
+  const auto pc = [](const std::string& value, const std::string& counts) {
+    return "<PairCounts value=\"" + value + "\"><TargetValueCounts>" + counts + "</TargetValueCounts></PairCounts>";
+  };
+  const std::string str = R"(optype="categorical" dataType="string"><Value value="u"/><Value value="v"/></DataField>)";
+  const std::string integer = R"(optype="categorical" dataType="integer"/>)";
+  const std::string dbl = R"(optype="categorical" dataType="double"/>)";
+  const std::string out = tvc("A", "10") + tvc("B", "12");
+  const std::string pairs = pc("u", tvc("A", "3") + tvc("B", "5")) + pc("v", tvc("A", "7") + tvc("B", "7"));
+
+  // The document without a duplicate loads and scores JPMML 1.7.7's P(A)
+  // (probe p6i/p6_34_naivebayes_duplicate_counts/probe/base.pmml): u 0.375,
+  // v 0.5.
+  {
+    const std::string path = write_document(doc(str, pairs, out));
+    cpmml::Model model(path, false);
+    std::remove(path.c_str());
+    cpmml::Input in;
+    for (const auto& [s, p_a] : {std::pair<const char*, double>{"u", 0.375}, {"v", 0.5}}) {
+      in["s"] = std::string(s);
+      CHECK(std::fabs(model.evaluate(in).distribution().at("A") - p_a) < 1e-12);
+    }
+  }
+
+  // B96: the BayesOutput lists a class twice (JPMML: P(A | u) 0.75, the
+  // counts multiplied; base: two classes A, P(A | u) 0.1875 beside P(B | u)
+  // 0.625).
+  const std::string out_dup = load_error(doc(str, pairs, out + tvc("A", "5")));
+  CHECK(contains(out_dup, "E-KEY-DUPLICATE") &&
+        contains(out_dup, "the TargetValueCounts of the BayesOutput list class \"A\" twice"));
+  CHECK(contains(load_error(doc(str, pairs, out + tvc("B", "0"))), "list class \"B\" twice"));
+  // Two texts read as one class keep P6.28's guard and message (D69).
+  CHECK(contains(load_error(doc(str, pairs, tvc("A", "10") + tvc("B", "12") + tvc("B ", "1"))), "E-KEY-DUPLICATE"));
+
+  // B97: a PairCounts lists a class twice (JPMML: P(A | u) 0.12689; base the
+  // last count 7: 0.5).
+  const std::string pair_dup = load_error(
+      doc(str, pc("u", tvc("A", "3") + tvc("A", "7") + tvc("B", "5")) + pc("v", tvc("A", "7") + tvc("B", "7")), out));
+  CHECK(contains(pair_dup, "E-KEY-DUPLICATE") &&
+        contains(pair_dup, "BayesInput \"s\" PairCounts \"u\" lists class \"A\" twice"));
+
+  // P6.34 verification: a class is a value of the target, so two texts of an
+  // integer target's one value ("1", "1.0") are one class twice, in the
+  // BayesOutput (D80; base and the first P6.34 attempt loaded it, the engine
+  // adding up the two classes' probabilities when presenting them as "1":
+  // P(1 | u) 0.37539; JPMML 1.7.7 P(1 | u) 0.23077, probe
+  // p6i/p6_34_naivebayes_duplicate_counts/vprobe/tgt_int_1_10.pmml) and in a
+  // PairCounts (D81; the "1.0" count was never matched to class "1": P(1 | u)
+  // 0.375; JPMML 0.33333, vprobe/tgt_int_pair_1_10.pmml). Distinct values of
+  // the integer target load and score JPMML's P(1 | u) 0.375.
+  {
+    const auto int_target = [&](const std::string& pairs_in, const std::string& output) {
+      std::string d = doc(str, pairs_in, output);
+      const std::string from =
+          R"(<DataField name="y" optype="categorical" dataType="string"><Value value="A"/><Value value="B"/></DataField>)";
+      d.replace(d.find(from), from.size(),
+                R"(<DataField name="y" optype="categorical" dataType="integer"><Value value="1"/><Value value="2"/></DataField>)");
+      return d;
+    };
+    const std::string int_out = tvc("1", "10") + tvc("2", "12");
+    const std::string int_pairs = pc("u", tvc("1", "3") + tvc("2", "5")) + pc("v", tvc("1", "7") + tvc("2", "7"));
+    {
+      const std::string path = write_document(int_target(int_pairs, int_out));
+      cpmml::Model model(path, false);
+      std::remove(path.c_str());
+      cpmml::Input in;
+      in["s"] = std::string("u");
+      CHECK(std::fabs(model.evaluate(in).distribution().at("1") - 0.375) < 1e-12);
+    }
+    const std::string int_out_dup = load_error(int_target(int_pairs, int_out + tvc("1.0", "5")));
+    CHECK(contains(int_out_dup, "E-KEY-DUPLICATE") &&
+          contains(int_out_dup,
+                   "the TargetValueCounts of the BayesOutput list class \"1.0\" twice (written \"1\" and \"1.0\")"));
+    const std::string int_pair_dup = load_error(int_target(
+        pc("u", tvc("1", "3") + tvc("1.0", "7") + tvc("2", "5")) + pc("v", tvc("1", "7") + tvc("2", "7")), int_out));
+    CHECK(contains(int_pair_dup, "E-KEY-DUPLICATE") &&
+          contains(int_pair_dup,
+                   "BayesInput \"s\" PairCounts \"u\" lists class \"1.0\" twice (written \"1\" and \"1.0\")"));
+    // A string target's "1" and "1.0" are two classes.
+    CHECK(loads(doc(str, pairs, out + tvc("1", "2") + tvc("1.0", "3"))));
+  }
+
+  // B98: two PairCounts of one value (JPMML: the first one read, both in the
+  // class totals: P(A | u) 0.27660; base the last one: 0.76923), the same
+  // text or texts read as one value: an integer field's "1.0" beside "1"
+  // (§3.4 K1: 2), a double field's "-0" beside "0", "NaN" twice.
+  const std::string second_u = pc("u", tvc("A", "7") + tvc("B", "1"));
+  const std::string vals_dup = load_error(doc(str, pairs + second_u, out));
+  CHECK(contains(vals_dup, "E-KEY-DUPLICATE") &&
+        contains(vals_dup, "BayesInput \"s\" has two PairCounts for value \"u\" (NaiveBayes.html"));
+  // "u " beside "u" is kept apart by P6.6b's distinct guard
+  // (lexical::without_trailing_blanks_distinct): two values, not this rule's.
+  CHECK(loads(doc(str, pairs + pc("u ", tvc("A", "7")), out)));
+  const auto numbers = [&](const std::string& first, const std::string& second) {
+    return pc(first, tvc("A", "3") + tvc("B", "5")) + pc(second, tvc("A", "7") + tvc("B", "7"));
+  };
+  CHECK(contains(load_error(doc(integer, numbers("1", "1.0"), out)),
+                 "two PairCounts for value \"1.0\" (written \"1\" and \"1.0\")"));
+  CHECK(contains(load_error(doc(dbl, numbers("0", "-0"), out)), "two PairCounts for value \"-0\""));
+  CHECK(contains(load_error(doc(dbl, numbers("NaN", "NaN"), out)), "two PairCounts for value \"NaN\""));
+  // Distinct values, and one class in two PairCounts, load.
+  for (const auto& [type, first, second] :
+       {std::tuple{integer, "1", "2"}, std::tuple{dbl, "0", "NaN"}, std::tuple{dbl, "INF", "-INF"}}) {
+    CHECK(loads(doc(type, numbers(first, second), out)));
+  }
+}
+
 // Design item P6.28, verification (decision (10n); D69, B84). A categorical
 // string target's class texts are read without their trailing blanks
 // (DataDictionary.html: "Trailing blanks in categorical input values are not
@@ -4474,6 +4617,7 @@ int main() {
   text_content();
   naivebayes_distributions();
   naivebayes_stat_classes();
+  naivebayes_duplicate_counts();
   target_category_blanks();
   knn_direct_training_cells();
 
