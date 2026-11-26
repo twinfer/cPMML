@@ -31,6 +31,14 @@ class MiningSchema {
  public:
   std::unordered_map<std::string, MiningField> raw_miningfields;
   std::vector<MiningField> miningfields;
+  // The model's target (design item P6.42, D90): target_name is the name of
+  // its target MiningField (bind::target_mining_field: the first MiningField
+  // of usageType target or predicted in document order, a field that is no
+  // DataField included; empty: none), the binder's Scope::target too; target
+  // is that MiningField when it names a DataField, else empty (a segment's
+  // target that is a DerivedField of the enclosing model or an earlier
+  // segment's OutputField has no MiningField treatment, other_fields).
+  std::string target_name;
   MiningField target;
   size_t target_index = std::numeric_limits<size_t>::max();
   // MiningFields naming no DataField: in a Segment, the OutputFields of the
@@ -44,7 +52,8 @@ class MiningSchema {
   MiningSchema(const XmlNode& node, const DataDictionary& data_dictionary)
       : raw_miningfields(MiningField::to_miningfields(node.get_childs("MiningField"), data_dictionary)),
         miningfields(to_values<std::string, MiningField>(raw_miningfields)),
-        target(get_target(miningfields)),
+        target_name(cpmml::bind::target_mining_field(node.xml()).attribute("name").value()),
+        target(get_target(target_name, raw_miningfields)),
         target_index(target.index),
         other_fields(get_other_fields(node, data_dictionary)) {}
 
@@ -58,12 +67,21 @@ class MiningSchema {
     return result;
   }
 
-  inline static MiningField get_target(const std::vector<MiningField>& miningfields) {
-    for (const auto& miningfield : miningfields) {
-      if (miningfield.field_usage_type == FieldUsageType::FieldUsageTypeValue::TARGET) return miningfield;
-    }
-
-    return MiningField();
+  // The MiningField of the model's target `name` (target_name), or an empty
+  // MiningField when there is none or it names no DataField. It used to be
+  // the first target MiningField naming a DataField in the order of
+  // `miningfields` (an unordered_map's order), so with two target
+  // MiningFields the engine's target was a hash-order choice, and with a
+  // first one naming no DataField the engine took a later one where the
+  // binder took the first (P6.42: the applied Target followed the binder's
+  // target, the rest of the engine its own). MiningSchema.html: target
+  // "field that was used a training target"; JPMML 1.7.7 refuses a model with
+  // two ("Expected 1 target field, got 2 target fields"); cPMML loads it.
+  inline static MiningField get_target(const std::string& name,
+                                       const std::unordered_map<std::string, MiningField>& raw_miningfields) {
+    if (name.empty()) return MiningField();
+    const auto it = raw_miningfields.find(name);
+    return it == raw_miningfields.cend() ? MiningField() : it->second;
   }
 
   inline const MiningField& operator[](const std::string& feature_name) const {

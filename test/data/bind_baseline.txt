@@ -1,6 +1,6 @@
 # Binder report-mode baseline (test/bind_report.cc, docs/design/typed-core.md §3.7).
 # Regenerate with: bind_report.exe <source-dir> --update
-# documents: 668
+# documents: 674
 # E-REQUIRED: 1
 # E-SCOPE-UNRESOLVED: 1
 # E-TYPE-PARAM: 5
@@ -17,8 +17,9 @@
 # W-OUTLIERS-NOT-NUMERIC: 3
 # W-OUTPUT-NO-DATATYPE: 4
 # W-SCOPE-FLAT: 1
-# W-SCOPE-IMPLICIT: 7
+# W-SCOPE-IMPLICIT: 8
 # W-SLOT-WIDENED: 7
+# W-TARGET-IGNORED: 8
 # W-TEXT-WIDENED: 37
 # W-VALUE-NOT-OF-TYPE: 6
 benchmark/data/model/AuditTree.xml:88	W-NAME-SHADOWS-MININGFIELD	1	TreeModel "RPart_Model"	OutputField "as.factor(TARGET_Adjusted)": OutputField name "as.factor(TARGET_Adjusted)" is already a MiningField of this model (FieldScope.html: names "must be unique from any other names in their scope"; accepted, decided 2026-11-18)
@@ -537,6 +538,13 @@ test/data/model/fix_target_category_trailing_blanks_tree.zip:21	W-CATEGORY-TRAIL
 test/data/model/fix_target_category_trailing_blanks_tree.zip:22	W-CATEGORY-TRAILING-BLANKS	1	TreeModel	ScoreDistribution: ScoreDistribution@value="b " names a class of categorical string target "y" and has trailing blanks (DataDictionary.html: "categorical values in PMML must not have trailing blanks"); it is read as "b", as the target is (P6.28, D69)
 test/data/model/fix_target_category_trailing_blanks_tree.zip:24	W-CATEGORY-TRAILING-BLANKS	1	TreeModel	Node: Node@score="b\t" names a class of categorical string target "y" and has trailing blanks (DataDictionary.html: "categorical values in PMML must not have trailing blanks"); it is read as "b", as the target is (P6.28, D69)
 test/data/model/fix_target_category_trailing_blanks_tree.zip:27	W-CATEGORY-TRAILING-BLANKS	1	TreeModel	ScoreDistribution: ScoreDistribution@value="b\t" names a class of categorical string target "y" and has trailing blanks (DataDictionary.html: "categorical values in PMML must not have trailing blanks"); it is read as "b", as the target is (P6.28, D69)
+test/data/model/fix_target_field_classification.zip:22	W-TARGET-IGNORED	1	TreeModel "t"	Target "s": is not the model's target "y": not applied to the prediction (Targets.html: min, max, rescaleFactor, rescaleConstant and castInteger transform "the predicted value"; P6.42, D90)
+test/data/model/fix_target_field_derived_first.zip:28	W-TARGET-IGNORED	1	MiningModel > Segment "1" > RegressionModel	Target "y": is not the model's target "d": not applied to the prediction (Targets.html: min, max, rescaleFactor, rescaleConstant and castInteger transform "the predicted value"; P6.42, D90)
+test/data/model/fix_target_field_regression.zip:17	W-TARGET-IGNORED	1	TreeModel "t"	Target "x": is not the model's target "y": not applied to the prediction (Targets.html: min, max, rescaleFactor, rescaleConstant and castInteger transform "the predicted value"; P6.42, D90)
+test/data/model/fix_target_field_segment_undeclared.zip:23	W-TARGET-IGNORED	1	MiningModel "m" > Segment "1" > TreeModel "t"	Target "s": names a field the model's MiningSchema lists, not as a target (MiningSchema.html: "active: field used as input", "supplementary: field holding additional descriptive information"): not applied to the prediction (Targets.html: min, max, rescaleFactor, rescaleConstant and castInteger transform "the predicted value"; P6.42, D90)
+test/data/model/fix_target_field_segment_undeclared.zip:27	W-SCOPE-IMPLICIT	1	MiningModel "m" > Segment "1" > TreeModel "t"	Target "y": field "y" is not in this model's scope; it is a MiningField of MiningModel "m" (FieldScope.html: "Within a model element, all data must flow in through its MiningSchema"; accepted as a pass-through, Q3)
+test/data/model/fix_target_field_segments.zip:17	W-TARGET-IGNORED	3	MiningModel "m" (+2 more)	Target "x": is not the model's target "y": not applied to the prediction (Targets.html: min, max, rescaleFactor, rescaleConstant and castInteger transform "the predicted value"; P6.42, D90)
+test/data/model/fix_target_field_without_field.zip:18	W-TARGET-IGNORED	1	TreeModel "t"	Target "x": is not the model's target "y": not applied to the prediction (Targets.html: min, max, rescaleFactor, rescaleConstant and castInteger transform "the predicted value"; P6.42, D90)
 test/data/model/fix_td_fieldref_widened_slot.zip:14	W-SLOT-WIDENED	1	RegressionModel	MiningField "j": missingValueReplacement="2.5" is not an integer: the slot of integer field "j" is widened to double (§3.4, N3, D22)
 test/data/model/fix_tree_integer_decimal_text.zip:10	W-TEXT-WIDENED	2	TreeModel	SimplePredicate "x": value="2.5" of integer field "x" is an xs:double literal, read as double (§3.4 rule 2, D22)
 test/data/model/fix_typed_derived_conversions.zip:18	W-CAST-NARROWING	1		DerivedField "td": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)

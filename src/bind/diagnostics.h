@@ -191,6 +191,15 @@ inline constexpr std::string_view kCategoryTrailingBlanks = "W-CATEGORY-TRAILING
 // has none and the treatment treats nothing (P6.26, B81, D67; JPMML 1.7.7
 // fails the evaluation).
 inline constexpr std::string_view kOutliersNotNumeric = "W-OUTLIERS-NOT-NUMERIC";
+// A Target that does not describe the model's predicted field (design item
+// P6.42, D90): one naming another field than the model's target MiningField,
+// or, in a model without one, a field its MiningSchema lists (not as a
+// target) or one of several fields the Targets name; or a second Target of
+// the model's target after a Target without field. Targets.html: min, max, the
+// rescaling and castInteger transform "the predicted value"; the Target is
+// not applied. A warning, not an error: such documents load (JPMML 1.7.7
+// ignores the Target too).
+inline constexpr std::string_view kTargetIgnored = "W-TARGET-IGNORED";
 
 // The binder does not type this element yet.
 inline constexpr std::string_view kUnsupportedElement = "U-ELEMENT";

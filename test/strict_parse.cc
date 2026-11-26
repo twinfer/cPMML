@@ -5847,6 +5847,174 @@ static void duplicate_category_merges() {
                  "E-KEY-DUPLICATE: TargetValue \"a \" and \"a\""));
 }
 
+// Design item P6.42 (D90): the Target applied to the prediction is the one of
+// the model's target field (Targets.html: min, max, the rescaling and
+// castInteger transform "the predicted value"; priorProbability "is used if
+// the prediction logic itself did not produce a result"). get_target read the
+// first Target whatever its field. Probes p6m/p6_42_get_target_field/probe*,
+// JPMML 1.7.7 (it ignores every Target but the one of the target field, a
+// Target without field included, D90). The fixtures fix_target_field_* cover
+// the scored cases; these are the load-time ones.
+static void target_of_prediction() {
+  const auto doc = [](const std::string& dictionary, const std::string& mining, const std::string& targets) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/></DataField>)" +
+           dictionary + R"(
+  </DataDictionary>
+  <TreeModel functionName="classification" noTrueChildStrategy="returnNullPrediction"><MiningSchema><MiningField name="x"/>)" +
+           mining + "</MiningSchema><Targets>" + targets +
+           R"(</Targets><Node><True/><Node score="a"><SimplePredicate field="x" operator="greaterThan" value="0"/></Node></Node></TreeModel></PMML>)";
+  };
+  const std::string target = R"(<MiningField name="y" usageType="target"/>)";
+  const std::string w = R"(<DataField name="w" optype="categorical" dataType="string"/>)";
+  const std::string a = R"(<TargetValue value="a" priorProbability="0.6"/><TargetValue value="b" priorProbability="0.4"/>)";
+  const std::string b = R"(<TargetValue value="b" priorProbability="0.7"/><TargetValue value="a" priorProbability="0.3"/>)";
+  const cpmml::Input below{{"x", "-2"}};  // no Node predicts: the priors do
+  const auto predicts = [&](const std::string& document) {
+    cpmml::Model model = load(document);
+    const auto result = model.evaluate(below);
+    return result.empty() ? std::string("N/A") : result.as_string();
+  };
+  // A target MiningField: its Target, wherever it is, or the Target without
+  // field; a Target of another field, an input (x) or a DataField outside the
+  // MiningSchema (w), is not applied, also when it is the only one.
+  CHECK(predicts(doc("", target, "<Target field=\"x\">" + a + "</Target><Target field=\"y\">" + b + "</Target>")) == "b");
+  CHECK(predicts(doc("", target, "<Target field=\"y\">" + b + "</Target><Target field=\"x\">" + a + "</Target>")) == "b");
+  CHECK(predicts(doc("", target, "<Target field=\"x\">" + a + "</Target><Target>" + b + "</Target>")) == "b");
+  CHECK(predicts(doc("", target, "<Target field=\"x\">" + a + "</Target>")) == "N/A");
+  CHECK(predicts(doc(w, target, "<Target field=\"w\">" + a + "</Target>")) == "N/A");
+  // No target MiningField: the Target without field; else the one Target of a
+  // field the MiningSchema does not list (y); an input's Target (x) is not
+  // applied; two such Targets leave the target undetermined, none applies.
+  CHECK(predicts(doc("", "", "<Target field=\"y\">" + a + "</Target><Target>" + b + "</Target>")) == "b");
+  CHECK(predicts(doc("", "", "<Target field=\"x\">" + a + "</Target><Target field=\"y\">" + b + "</Target>")) == "b");
+  CHECK(predicts(doc("", "", "<Target field=\"x\">" + a + "</Target>")) == "N/A");
+  CHECK(predicts(doc(w, "", "<Target field=\"w\">" + a + "</Target><Target field=\"y\">" + b + "</Target>")) == "N/A");
+  // Two target MiningFields: the model's target is the first in document
+  // order (MiningSchema::get_target; the binder's too, so its
+  // W-TARGET-IGNORED names the Target the engine drops); JPMML 1.7.7 refuses
+  // such a model. Both orders, so that no other order passes.
+  const std::string z = R"(<DataField name="z" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/></DataField>)";
+  const std::string yz = target + R"(<MiningField name="z" usageType="target"/>)";
+  const std::string zy = R"(<MiningField name="z" usageType="target"/>)" + target;
+  CHECK(predicts(doc(z, yz, "<Target field=\"y\">" + b + "</Target>")) == "b");
+  CHECK(predicts(doc(z, yz, "<Target field=\"z\">" + b + "</Target>")) == "N/A");
+  CHECK(predicts(doc(z, zy, "<Target field=\"z\">" + b + "</Target>")) == "b");
+  CHECK(predicts(doc(z, zy, "<Target field=\"y\">" + b + "</Target>")) == "N/A");
+  // The applied Target's own load errors apply to it wherever it stands (it
+  // was never read when it came second: decision (14w), P6.39's D84), and a
+  // Target that is not applied is not read as the target's.
+  const std::string dup = R"(<TargetValue value="a" priorProbability="0.3"/><TargetValue value="a" priorProbability="0.7"/>)";
+  CHECK(contains(load_error(doc("", target, "<Target field=\"x\"/><Target field=\"y\">" + dup + "</Target>")),
+                 "E-KEY-DUPLICATE: Targets: Target \"y\" TargetValues 1 and 2 name class \"a\" twice"));
+  CHECK(loads(doc("", target, "<Target field=\"x\">" + dup + "</Target><Target field=\"y\">" + b + "</Target>")));
+  // A Target naming no field in scope: Targets.html, "The attribute field
+  // must refer to a name of a DataField or DerivedField" (unchanged).
+  CHECK(contains(load_error(doc("", target, "<Target field=\"zz\"/><Target field=\"y\">" + b + "</Target>")),
+                 "E-SCOPE-UNRESOLVED"));
+
+  // The model's target is its first target MiningField in document order
+  // whatever field it names (bind::target_mining_field), one definition for
+  // the engine and the binder: a segment's target MiningField d, a
+  // DerivedField of its MiningModel (FieldScope.html: "The MiningSchema of a
+  // particular model can refer to any fields available in the enclosing
+  // scope of its parent model"), is the target its Targets describe. The
+  // unverified P6.42 attempt took the engine's target from DataField
+  // MiningFields only, so it ignored d's Target (8.0) where the binder applied
+  // it (verifier probes ver/p q1-q3). JPMML 1.7.7 refuses the three ("Field
+  // \"d\" is not defined", D90). x = 3.5: 2 x + 1 = 8.
+  const auto segment = [](const std::string& mining, const std::string& targets) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+<DataDictionary><DataField name="x" optype="continuous" dataType="double"/><DataField name="y" optype="continuous" dataType="double"/></DataDictionary>
+<MiningModel functionName="regression">
+<MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+<LocalTransformations><DerivedField name="d" optype="continuous" dataType="double"><FieldRef field="x"/></DerivedField></LocalTransformations>
+<Segmentation multipleModelMethod="selectFirst"><Segment id="1"><True/>
+<RegressionModel functionName="regression">
+<MiningSchema><MiningField name="x"/>)" +
+           mining + "</MiningSchema><Targets>" + targets + R"(</Targets>
+<RegressionTable intercept="1"><NumericPredictor name="x" coefficient="2"/></RegressionTable>
+</RegressionModel></Segment></Segmentation></MiningModel></PMML>)";
+  };
+  const auto scores = [&](const std::string& document) {
+    cpmml::Model model = load(document);
+    const auto result = model.evaluate(cpmml::Input{{"x", "3.5"}});
+    return result.empty() ? std::string("N/A") : result.as_string();
+  };
+  const std::string d_target = R"(<MiningField name="d" usageType="target"/>)";
+  const std::string d_predicted = R"(<MiningField name="d" usageType="predicted"/>)";
+  const std::string y_target = R"(<MiningField name="y" usageType="target"/>)";
+  // q1: d's Target applies (base 8ebfbc8 80.0 alike).
+  CHECK(scores(segment(d_target, R"(<Target field="d" rescaleFactor="10"/>)")) == "80.0");
+  // predicted, usageType's name before PMML 4.1, by the same rule.
+  CHECK(scores(segment(d_predicted, R"(<Target field="d" rescaleFactor="10"/>)")) == "80.0");
+  // q2: d's Target and a Target without field: both describe d (16b), the
+  // first applies; it keeps loading as on base (P6.40's one-Target check
+  // reads a Target without field as naming a DataField target only: As
+  // built (P6.42) choice (e)), the binder warns on the other
+  // (bind_report target-derived-without-field).
+  CHECK(scores(segment(d_target, R"(<Target field="d" rescaleFactor="10"/><Target rescaleConstant="1"/>)")) == "80.0");
+  CHECK(scores(segment(d_target, R"(<Target rescaleConstant="1"/><Target field="d" rescaleFactor="10"/>)")) == "9.0");
+  // q3: target MiningFields d then y: the target is d, y's Target is not
+  // applied (fixture fix_target_field_derived_first; base 80.0); y then d:
+  // the target is y, its Target applies.
+  CHECK(scores(segment(d_target + y_target, R"(<Target field="y" rescaleFactor="10"/>)")) == "8.0");
+  CHECK(scores(segment(y_target + d_target, R"(<Target field="y" rescaleFactor="10"/>)")) == "80.0");
+  CHECK(scores(segment(y_target + d_target, R"(<Target field="d" rescaleFactor="10"/>)")) == "8.0");
+
+  // Two DataField target MiningFields and Targets "without field, then the
+  // field of one of them" (verifier probes p6n/p6_42_get_target_field/myp
+  // a1-a4): P6.40's one-Target check does not count the Target without field
+  // as naming either (As built (P6.42), choice (f)), so all four load; base
+  // 8ebfbc8 read it as naming a hash-order target, so a1 and a4 loaded (9.0)
+  // and a2 and a3 were E-KEY-DUPLICATE. The first Target, without field,
+  // applies (16b): 2 x + 1 + 1 = 9 at x = 3.5. JPMML 1.7.7 refuses the four
+  // ("Expected 1 target field, got 2 target fields", D90).
+  const auto two_targets = [](const std::string& mining, const std::string& field) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+<DataDictionary><DataField name="x" optype="continuous" dataType="double"/><DataField name="y1" optype="continuous" dataType="double"/><DataField name="y2" optype="continuous" dataType="double"/></DataDictionary>
+<RegressionModel functionName="regression">
+<MiningSchema><MiningField name="x"/>)" +
+           mining + R"(</MiningSchema>
+<Targets><Target rescaleConstant="1"/><Target field=")" +
+           field + R"(" rescaleFactor="10"/></Targets>
+<RegressionTable intercept="1"><NumericPredictor name="x" coefficient="2"/></RegressionTable>
+</RegressionModel></PMML>)";
+  };
+  const std::string y1 = R"(<MiningField name="y1" usageType="target"/>)";
+  const std::string y2 = R"(<MiningField name="y2" usageType="target"/>)";
+  CHECK(scores(two_targets(y1 + y2, "y1")) == "9.0");  // a1
+  CHECK(scores(two_targets(y1 + y2, "y2")) == "9.0");  // a2
+  CHECK(scores(two_targets(y2 + y1, "y1")) == "9.0");  // a3
+  CHECK(scores(two_targets(y2 + y1, "y2")) == "9.0");  // a4
+  // One target MiningField: the Target without field names it (P6.40's
+  // B110 rule, unchanged).
+  CHECK(contains(load_error(two_targets(y1, "y1")), "E-KEY-DUPLICATE: Targets: Targets 1 and 2 name field \"y1\""));
+
+  // A TextModel's target is its first target MiningField too (it took the
+  // last): the prediction's name.
+  const std::string text_model = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML version="4.4" xmlns="http://www.dmg.org/PMML-4_4"><Header/>
+<DataDictionary><DataField name="review" optype="categorical" dataType="string"/>
+<DataField name="sentiment" optype="categorical" dataType="string"><Value value="positive"/><Value value="negative"/></DataField>
+<DataField name="other" optype="categorical" dataType="string"/></DataDictionary>
+<TextModel functionName="classification" numberOfTerms="2" numberOfDocuments="2">
+<MiningSchema><MiningField name="review"/><MiningField name="sentiment" usageType="predicted"/><MiningField name="other" usageType="target"/></MiningSchema>
+<TextDictionary><Array n="2" type="string">good bad</Array></TextDictionary>
+<TextCorpus><TextDocument id="1" name="p"/><TextDocument id="2" name="n"/></TextCorpus>
+<DocumentTermMatrix><Matrix nbRows="2" nbCols="2"><MatCell row="1" col="1">1.0</MatCell><MatCell row="2" col="2">1.0</MatCell></Matrix></DocumentTermMatrix>
+<TextModelNormalization localTermWeights="termFrequency" documentNormalization="cosine"/>
+<TextModelSimiliarity similarityType="cosine"/>
+<ClassLabels><Array n="2" type="string">positive negative</Array></ClassLabels>
+</TextModel></PMML>)";
+  CHECK(load(text_model).output_name() == "sentiment");
+}
+
 int main() {
   segment_scope_fields();
   bound_predicates();
@@ -5893,6 +6061,7 @@ int main() {
   knn_direct_training_cells();
   one_entry_per_class();
   duplicate_category_merges();
+  target_of_prediction();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;

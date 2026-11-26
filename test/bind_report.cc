@@ -1132,6 +1132,89 @@ void rule_cases() {
   expect("outliers-string-asis", "MiningSchema.html: asIs \"field values treated at face value\"",
          pmml(kNum, regression(mf("s", "outliers=\"asIs\" lowValue=\"5\"") + mf("y", "usageType=\"target\""))), {});
 
+  // P6.42 (D90): the Target of the prediction is the target field's (or the
+  // one without field); any other is W-TARGET-IGNORED. Targets.html: min,
+  // max, rescaleFactor, rescaleConstant and castInteger transform "the
+  // predicted value". A Target never makes another field the model's target:
+  // the Node scores "a" stay classes of c, not values of the double x.
+  const std::string tg_rule = "Targets.html: the Target transforms \"the predicted value\" (P6.42, D90)";
+  expect("target-other-field", tg_rule,
+         pmml(kNum, regression(kMining, "<Targets><Target field=\"x\" rescaleFactor=\"2\"/><Target field=\"y\"/></Targets>\n")),
+         {"W-TARGET-IGNORED"});
+  expect("target-other-field-only", tg_rule,
+         pmml(kNum, regression(kMining, "<Targets><Target field=\"x\" rescaleFactor=\"2\"/></Targets>\n")),
+         {"W-TARGET-IGNORED"});
+  expect("target-of-target", tg_rule,
+         pmml(kNum, regression(kMining, "<Targets><Target field=\"y\" rescaleFactor=\"2\"/></Targets>\n")), {});
+  expect("target-without-field", tg_rule,
+         pmml(kNum, regression(kMining, "<Targets><Target rescaleFactor=\"2\"/></Targets>\n")), {});
+  expect("target-other-field-first-classes", tg_rule,
+         pmml(kNum, tree(kTree, "<True/>", "<Targets><Target field=\"x\"/><Target field=\"c\"/></Targets>\n")),
+         {"W-TARGET-IGNORED"});
+  // Two target MiningFields: the model's target is the first in document
+  // order, as the engine's (MiningSchema::get_target), so the warning names
+  // the Target the engine drops (JPMML 1.7.7 refuses such a model).
+  const std::string two_targets = mf("x") + mf("y", "usageType=\"target\"") + mf("i", "usageType=\"target\"");
+  const std::string two_targets_i_first = mf("x") + mf("i", "usageType=\"target\"") + mf("y", "usageType=\"target\"");
+  expect("target-two-targets-first", tg_rule,
+         pmml(kNum, regression(two_targets, "<Targets><Target field=\"y\" rescaleFactor=\"2\"/></Targets>\n")), {});
+  expect("target-two-targets-second", tg_rule,
+         pmml(kNum, regression(two_targets, "<Targets><Target field=\"i\" rescaleFactor=\"2\"/></Targets>\n")),
+         {"W-TARGET-IGNORED"});
+  expect("target-two-targets-reversed", tg_rule,
+         pmml(kNum, regression(two_targets_i_first, "<Targets><Target field=\"y\" rescaleFactor=\"2\"/></Targets>\n")),
+         {"W-TARGET-IGNORED"});
+  // The Target without field first, then the first target's: the first
+  // applies (16b), the other is ignored; it loads (P6.40's check does not
+  // count a Target without field when there are two target MiningFields,
+  // As built (P6.42) choice (f)).
+  expect("target-two-targets-without-field", tg_rule,
+         pmml(kNum, regression(two_targets, "<Targets><Target rescaleConstant=\"1\"/><Target field=\"y\"/></Targets>\n")),
+         {"W-TARGET-IGNORED"});
+  // No target MiningField: the Target without field, else the one Target of
+  // a field the MiningSchema does not list (MiningSchema.html: "The
+  // definition of target fields in the MiningSchema is not required").
+  const std::string no_target = mf("x") + mf("i");
+  expect("target-undeclared", tg_rule,
+         pmml(kNum, regression(no_target, "<Targets><Target field=\"y\" rescaleFactor=\"2\"/></Targets>\n")),
+         {"W-SCOPE-IMPLICIT"});
+  expect("target-undeclared-input", tg_rule,
+         pmml(kNum, regression(no_target, "<Targets><Target field=\"x\" rescaleFactor=\"2\"/></Targets>\n")),
+         {"W-TARGET-IGNORED"});
+  expect("target-undeclared-two", tg_rule,
+         pmml(kNum, regression(no_target, "<Targets><Target field=\"y\"/><Target field=\"s\"/></Targets>\n")),
+         {"W-SCOPE-IMPLICIT", "W-SCOPE-IMPLICIT", "W-TARGET-IGNORED", "W-TARGET-IGNORED"});
+  expect("target-undeclared-and-without-field", tg_rule,
+         pmml(kNum, regression(no_target, "<Targets><Target field=\"y\"/><Target rescaleFactor=\"2\"/></Targets>\n")),
+         {"W-SCOPE-IMPLICIT", "W-TARGET-IGNORED"});
+
+  // The model's target is its first target MiningField whatever it names
+  // (bind::target_mining_field, the engine's MiningSchema::target_name): a
+  // segment's target d, a DerivedField of its MiningModel. Verifier probes
+  // ver/p q1-q3 of the unverified P6.42 attempt, whose engine took DataField
+  // targets only.
+  const auto seg = [&](const std::string& mining, const std::string& targets) {
+    return pmml(field("x", "double") + field("y", "double"),
+                "<MiningModel functionName=\"regression\">\n<MiningSchema>" + mf("x") +
+                    mf("y", "usageType=\"target\"") + "</MiningSchema>\n" +
+                    lt(derived("d", "double", ref("x"))) +
+                    "<Segmentation multipleModelMethod=\"selectFirst\"><Segment id=\"1\"><True/>\n" +
+                    regression(mf("x") + mining, "<Targets>" + targets + "</Targets>\n") +
+                    "</Segment></Segmentation>\n</MiningModel>\n");
+  };
+  const std::string d_target = mf("d", "usageType=\"target\"");
+  expect("target-derived", tg_rule, seg(d_target, "<Target field=\"d\" rescaleFactor=\"10\"/>"), {});
+  expect("target-derived-predicted", tg_rule,
+         seg(mf("d", "usageType=\"predicted\""), "<Target field=\"d\" rescaleFactor=\"10\"/>"), {});
+  expect("target-derived-without-field", tg_rule,
+         seg(d_target, "<Target field=\"d\" rescaleFactor=\"10\"/><Target rescaleConstant=\"1\"/>"),
+         {"W-TARGET-IGNORED"});
+  expect("target-derived-first", tg_rule,
+         seg(d_target + mf("y", "usageType=\"target\""), "<Target field=\"y\" rescaleFactor=\"10\"/>"),
+         {"W-TARGET-IGNORED"});
+  expect("target-derived-second", tg_rule,
+         seg(mf("y", "usageType=\"target\"") + d_target, "<Target field=\"y\" rescaleFactor=\"10\"/>"), {});
+
   // P6.28 (D69): a class text of a categorical string target made only of
   // blanks reads as the empty string, no class: an error, not the
   // W-CATEGORY-TRAILING-BLANKS a text with a class left keeps.

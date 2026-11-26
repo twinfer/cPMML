@@ -727,8 +727,25 @@ class InternalModel {
       // "The same field can have different target specifications in
       // different models", one in each; a load error (JPMML 1.7.7 refuses it
       // too: "Element Target is not valid").
+      // A Target without field names the model's target MiningField when
+      // that is a DataField (MiningSchema::target), as at P6.40: a segment
+      // whose target is a DerivedField d of its MiningModel keeps loading
+      // with <Target field="d"/><Target/> (it loaded on base 8ebfbc8; the
+      // first applies, applied_target, and the binder warns the other is
+      // not applied, W-TARGET-IGNORED). P6.42 As built, choice (e).
+      // With two or more target MiningFields a Target without field is not
+      // counted as naming any of them here (P6.42 redo, choice (f)): base
+      // 8ebfbc8 read it as naming MiningSchema::target, then a hash-order
+      // choice among them, so <Target/><Target field="y1"/> with target
+      // MiningFields y1 and y2 loaded or failed by that order; counting it
+      // as neither keeps loading every such document that loaded on base
+      // (the first applies, applied_target; the binder warns on the other).
+      std::size_t target_mining_fields = 0;
+      for (const XmlNode& mf : node.get_child("MiningSchema").get_childs("MiningField"))
+        if (FieldUsageType::read(mf) == FieldUsageType::FieldUsageTypeValue::TARGET) target_mining_fields++;
+      const std::string without_field = target_mining_fields == 1 ? mining_schema.target.name : std::string();
       const std::vector<XmlNode> targets = node.get_child("Targets").get_childs("Target");
-      const auto field_of = [&](const XmlNode& t) { return t.get_attribute("field", mining_schema.target.name); };
+      const auto field_of = [&](const XmlNode& t) { return t.get_attribute("field", without_field); };
       for (std::size_t j = 1; j < targets.size(); j++)
         for (std::size_t i = 0; i < j; i++)
           if (field_of(targets[i]) == field_of(targets[j]))
@@ -738,12 +755,43 @@ class InternalModel {
                                            "Targets.html: \"The same field can have different target specifications "
                                            "in different models\"",
                                            "one Target per field: P6.40");
-      if (node.get_child("Targets").exists_child("Target"))
-        return Target(node.get_child("Targets").get_child("Target"), mining_schema, transformation_dictionary,
-                      mining_function);
+      if (const pugi::xml_node applied = applied_target(node, mining_schema))
+        return Target(XmlNode(applied), mining_schema, transformation_dictionary, mining_function);
     }
 
     return Target();
+  }
+
+  // Design item P6.42 (B111, D90): the Target of the model's prediction, or
+  // an empty node. get_target read the first Target whatever field it named,
+  // so a <Target field="x"/> before <Target field="y"> (y the target) dropped
+  // y's priors, rescaling and displayValues and applied x's to the
+  // prediction. The rules (decided 2026-11-27 after P6.41, (16a)-(16c)) are
+  // bind::applied_target's, one definition with the binder: the Target of
+  // the model's target MiningField (bind::target_mining_field, a field that
+  // is no DataField included: MiningSchema::target_name) or the Target
+  // without field; without a target MiningField, the Target without field,
+  // else the one Target naming a field the MiningSchema does not list. Every
+  // other Target is not applied (binder W-TARGET-IGNORED). A Target naming no
+  // field of the scope stays E-SCOPE-UNRESOLVED.
+  //
+  // The binder bound the document for this load (LoadScope): its target and
+  // applied Target must be this model's, so that its W-TARGET-IGNORED names
+  // the Targets the engine does not apply and its typing of the target's
+  // classes reads the engine's target (a logic error otherwise: never a
+  // silent disagreement). Every model the engine loads passes this check.
+  static pugi::xml_node applied_target(const XmlNode& node, const MiningSchema& mining_schema) {
+    const pugi::xml_node model = node.xml();
+    const pugi::xml_node applied = cpmml::bind::applied_target(model);
+    if (const cpmml::bind::LoadScope* scope = cpmml::bind::LoadScope::current()) {
+      const cpmml::bind::Binding* bound = scope->binder().model_target(model);
+      if ((bound ? bound->name : std::string()) != mining_schema.target_name ||
+          scope->binder().applied_target_of(model) != applied)
+        throw std::logic_error("P6.42: the engine and the binder disagree on the target of " + node.name() +
+                               " (engine \"" + mining_schema.target_name + "\", binder \"" +
+                               (bound ? bound->name : std::string()) + "\") or on its applied Target");
+    }
+    return applied;
   }
 
   static inline OutputDictionary get_output(const XmlNode& node, const std::shared_ptr<Indexer>& indexer,

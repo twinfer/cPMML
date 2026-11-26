@@ -86,13 +86,17 @@ class TextEvaluator : public InternalEvaluator {
   explicit TextEvaluator(const XmlNode& pmml_root) : InternalEvaluator(pmml_root) {
     XmlNode model = pmml_root.get_child("TextModel");
 
-    // Identify text (first active) and target (predicted) field
+    // Identify text (first active) and target field. The target is the first
+    // MiningField of usageType target (or predicted) in document order, the
+    // one definition of bind::target_mining_field and
+    // MiningSchema::target_name (design item P6.42 redo, D90); it used to be
+    // the last.
     for (const auto& mf : model.get_child("MiningSchema").get_childs("MiningField")) {
       const FieldUsageType usage = FieldUsageType::read(mf);
       std::string fname = mf.required_attribute("name");
       if (usage == FieldUsageType::FieldUsageTypeValue::ACTIVE && text_field.empty())
         text_field = fname;
-      else if (usage == FieldUsageType::FieldUsageTypeValue::TARGET)
+      else if (usage == FieldUsageType::FieldUsageTypeValue::TARGET && target_field_name.empty())
         target_field_name = fname;
     }
 

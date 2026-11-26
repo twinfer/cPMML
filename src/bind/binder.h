@@ -525,6 +525,75 @@ inline bool is_categorical_field(const Binding* b) {
   return b && b->type.optype && *b->type.optype == OpType::Categorical;
 }
 
+// Design item P6.42 (B111, D90): the model's target and the Target of its
+// prediction, ONE definition read by the engine (MiningSchema::target_name
+// and target, InternalModel::get_target) and by the binder (Scope::target,
+// bind_targets), decided at load from the document. The engine's
+// get_target checks that the binder's answer is its own
+// (Binder::applied_target_of).
+//
+// The model's target MiningField: the first MiningField of the model's
+// MiningSchema with usageType "target" (or "predicted", its name before PMML
+// 4.1) in document order, whatever field it names: a DataField, or in a
+// Segment a DerivedField of the enclosing model or an OutputField of an
+// earlier segment (MiningSchema.html: usageType "target: field that was used
+// a training target for supervised models", "predicted: field whose value is
+// predicted by the model"; FieldScope.html: "The MiningSchema of a particular
+// model can refer to any fields available in the enclosing scope of its
+// parent model"). An empty node: none.
+inline pugi::xml_node target_mining_field(pugi::xml_node mining_schema) {
+  for (pugi::xml_node mf : mining_schema.children("MiningField")) {
+    const std::string_view usage = mf.attribute("usageType").value();
+    if (usage == "target" || usage == "predicted") return mf;
+  }
+  return {};
+}
+
+// The Target element of the model element `model` that applies to its
+// prediction, or an empty node. Targets.html: "The attribute field must refer
+// to a name of a DataField or DerivedField. It can be absent when the model
+// is used inside a Segment of a MiningModel and does not have a real target
+// field in the input data, yet a transformation of the predicted value is
+// needed"; min, max, rescaleFactor, rescaleConstant and castInteger
+// transform "the predicted value", priorProbability "is used if the
+// prediction logic itself did not produce a result". Decided 2026-11-27
+// after P6.41 (16a)-(16c):
+//  - a model with a target MiningField (target_mining_field) applies the
+//    first Target naming that field or without field (16b: absent names the
+//    model's target, P6.40's B110 rule; JPMML 1.7.7 ignores it, D90);
+//  - a model without one applies the first Target without field; failing
+//    that, the one Target naming a field its MiningSchema does not list
+//    (16c; MiningSchema.html: "The definition of target fields in the
+//    MiningSchema is not required"); a field it lists is an input ("active:
+//    field used as input"); two such Targets apply neither (16c);
+//  - every other Target describes a field the model does not predict and is
+//    not applied (16a, W-TARGET-IGNORED).
+inline pugi::xml_node applied_target(pugi::xml_node model) {
+  const pugi::xml_node targets = model.child("Targets");
+  if (!targets) return {};
+  const pugi::xml_node schema = model.child("MiningSchema");
+  if (const pugi::xml_node target = target_mining_field(schema)) {
+    const std::string_view name = target.attribute("name").value();
+    for (pugi::xml_node t : targets.children("Target"))
+      if (!t.attribute("field") || name == t.attribute("field").value()) return t;
+    return {};
+  }
+  for (pugi::xml_node t : targets.children("Target"))
+    if (!t.attribute("field")) return t;
+  const auto listed = [&](std::string_view name) {
+    for (pugi::xml_node mf : schema.children("MiningField"))
+      if (name == mf.attribute("name").value()) return true;
+    return false;
+  };
+  pugi::xml_node described;
+  for (pugi::xml_node t : targets.children("Target"))
+    if (!listed(t.attribute("field").value())) {
+      if (described) return {};
+      described = t;
+    }
+  return described;
+}
+
 class Binder {
  public:
   // Report: every element is bound (test/bind_report.cc, §3.7). Load: the
@@ -642,12 +711,29 @@ class Binder {
   // element `model` holds (in Load mode a pass-through holds its source's),
   // or nullptr when the model has no MiningField of that name. The model
   // element must have been bound.
+  const Scope& bound_scope(pugi::xml_node model, const char* who) const {
+    const auto it = element_scopes_.find(model.internal_object());
+    if (it == element_scopes_.end())
+      throw std::logic_error(std::string("Binder::") + who + ": model element " + model.name() + " was not bound");
+    return *it->second;
+  }
   const Binding* mining_binding(pugi::xml_node model, std::string_view name) const {
     const auto it = element_scopes_.find(model.internal_object());
     if (it == element_scopes_.end())
       throw std::logic_error(std::string("Binder::mining_binding: model element ") + model.name() + " was not bound");
     const auto m = it->second->mining.find(name);
     return m == it->second->mining.end() ? nullptr : m->second;
+  }
+
+  // Design item P6.42 (D90): the binder's answers for the model element
+  // `model` (bound): its target, and the Target applied to its prediction
+  // (an empty node: none). The engine checks that they are its own
+  // (InternalModel::get_target).
+  const Binding* model_target(pugi::xml_node model) const { return bound_scope(model, "model_target").target; }
+  pugi::xml_node applied_target_of(pugi::xml_node model) const {
+    bound_scope(model, "applied_target_of");
+    const auto it = applied_targets_.find(model.internal_object());
+    return it == applied_targets_.end() ? pugi::xml_node() : it->second;
   }
 
   // Design item P6.28: the target whose class an OutputField's value names
@@ -883,6 +969,9 @@ class Binder {
   mutable bool newlines_ready_ = false;
   // The scope of every model element (lookup()).
   std::unordered_map<const void*, const Scope*> element_scopes_;
+  // P6.42: each model element's applied Target (bind_targets), for
+  // applied_target_of.
+  std::unordered_map<const void*, pugi::xml_node> applied_targets_;
   // lookup()'s context of an element: its model scope (nullptr: the
   // TransformationDictionary definitions) and whether it is inside an Output.
   struct ContextEntry {
@@ -2646,10 +2735,14 @@ class Binder {
     }
     models_[index].derived_order = check_cycles(locals, &m);
 
+    // P6.42 (D90): the model's target is its target MiningField
+    // (target_mining_field, the engine's MiningSchema::target_name too); a
+    // Target never makes another field the target (bind_targets).
+    if (const pugi::xml_node target = target_mining_field(schema)) {
+      const auto it = m.mining.find(target.attribute("name").value());
+      if (it != m.mining.end()) m.target = it->second;
+    }
     if (const pugi::xml_node targets = node.child("Targets")) bind_targets(ctx, targets, m);
-    if (!m.target)
-      for (const auto& [name, b] : m.mining)
-        if (b->target_usage && (!m.target || b->index < m.target->index)) m.target = b;
     // P6.28: a predictedValue OutputField's value is a class of its target.
     for (Binding* o : outputs)
       if (attr(o->declaration, "feature").value_or("predictedValue") == "predictedValue")
@@ -3202,6 +3295,10 @@ class Binder {
   }
 
   void bind_targets(Ctx& ctx, pugi::xml_node targets, Scope& m) {
+    // P6.42 (D90): the Target of the prediction (applied_target, the
+    // engine's too).
+    const pugi::xml_node applied = applied_target(m.element);
+    if (applied) applied_targets_.emplace(m.element.internal_object(), applied);
     for (pugi::xml_node t : targets.children()) {
       if (t.type() != pugi::node_element || std::string_view(t.name()) == "Extension") continue;
       if (std::string_view(t.name()) != "Target") {
@@ -3216,13 +3313,26 @@ class Binder {
       if (const auto f = attr(t, "field")) {
         m.target_names.insert(std::string(*f));
         field = resolve(tctx, t, *f);
-        if (field && !m.target) {
-          const auto it = m.mining.find(std::string(*f));
-          if (it != m.mining.end()) m.target = it->second;
-        }
       } else {
-        for (const auto& [name, b] : m.mining)
-          if (b->target_usage && (!field || b->index < field->index)) field = b;
+        field = m.target;
+      }
+      if (field && t != applied) {
+        const auto f = attr(t, "field");
+        const std::string why =
+            m.target ? (!f ? "has no field, and an earlier Target describes the model's target " +
+                                 detail::quoted(m.target->name)
+                        : *f == m.target->name
+                            ? "names the model's target, which an earlier Target without field describes"
+                            : "is not the model's target " + detail::quoted(m.target->name))
+            : m.mining.count(std::string(*f))
+                ? std::string("names a field the model's MiningSchema lists, not as a target (MiningSchema.html: "
+                              "\"active: field used as input\", \"supplementary: field holding additional "
+                              "descriptive information\")")
+            : !applied ? "is one of several Targets naming a field for a model without a target MiningField"
+                              : "is not the model's target: the Target without field describes it";
+        warning(code::kTargetIgnored, tctx, t,
+                why + ": not applied to the prediction (Targets.html: min, max, rescaleFactor, rescaleConstant "
+                      "and castInteger transform \"the predicted value\"; P6.42, D90)");
       }
       declared_optype(tctx, t, false);
       enum_attr(tctx, t, "castInteger", {"round", "ceiling", "floor"});
