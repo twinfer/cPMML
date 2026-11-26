@@ -76,6 +76,10 @@ class NeuralNetworkModel : public InternalModel {
   std::vector<Layer> layers;
   std::vector<NeuralOutput> neural_outputs;
   std::vector<std::string> classes;
+  // P6.37 (B105): the NeuralOutputs grouped by the class their NormDiscrete
+  // value names (InternalModel::group_classes), for the winner of two texts
+  // of one class.
+  ClassGroups class_groups;
 
   // Prebuilt: output neuron id → index in last layer output vector
   std::unordered_map<std::string, size_t> output_id_to_idx;
@@ -96,9 +100,10 @@ class NeuralNetworkModel : public InternalModel {
     parse_layers(node);
     parse_neural_outputs(node.get_child("NeuralOutputs"));
 
-    if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION)
+    if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION) {
       for (const auto& no : neural_outputs) classes.push_back(no.target_category);
-    else
+      class_groups = group_classes(classes);
+    } else
       classes.push_back(mining_schema.target.name);
 
     // Build output lookup map (avoid rebuilding per score call)
@@ -126,7 +131,7 @@ class NeuralNetworkModel : public InternalModel {
     std::vector<double> scores = collect_scores(out);
 
     if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION) {
-      size_t best = std::max_element(scores.begin(), scores.end()) - scores.begin();
+      const size_t best = best_class(scores);
       return std::make_unique<RegressionScore>(classes[best], scores[best], classes, scores);
     }
 
@@ -140,7 +145,7 @@ class NeuralNetworkModel : public InternalModel {
     std::vector<double> scores = collect_scores(out);
 
     if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION) {
-      size_t best = std::max_element(scores.begin(), scores.end()) - scores.begin();
+      const size_t best = best_class(scores);
       return classes[best];
     }
 
@@ -148,6 +153,15 @@ class NeuralNetworkModel : public InternalModel {
   }
 
  private:
+  // The winning NeuralOutput: the highest score, or, when two texts name one
+  // class ("0" and "-0", "1" and "1.0"; P6.37, B105), the class with the
+  // highest summed probability (present adds the two up), named by its
+  // first NeuralOutput.
+  inline size_t best_class(const std::vector<double>& scores) const {
+    if (class_groups.merged) return best_class_entry(class_groups, scores);
+    return std::max_element(scores.begin(), scores.end()) - scores.begin();
+  }
+
   // --- Parse helpers ---
 
   void parse_neural_inputs(const XmlNode& inputs_node, const std::shared_ptr<Indexer>& indexer) {

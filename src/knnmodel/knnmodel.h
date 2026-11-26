@@ -143,6 +143,24 @@ class NearestNeighborModel : public InternalModel {
     parse_training_instances(node);
 
     if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION) {
+      // Design item P6.37 (B101; decision (12u), D83): a class is a value of
+      // the target, so two training texts that name one value of a
+      // non-string target ("0" and "-0" of a double one: XML Schema 1.1 Part
+      // 2 §3.3.5, "0 = −0 ... equivalent for purposes of enumerations"; "1"
+      // and "1.0" of an integer one, §3.4 K1) are one class, and the votes of
+      // their neighbors add up (KNN.html: "the predicted value is computed
+      // based on the target values of the nearest neighbors"). Each is
+      // rewritten, once at load, as the first text written for its value
+      // (the identity is label_text's, as the classes are presented), so a
+      // document that writes each value one way keeps its texts.
+      if (shown == Shown::LABEL) {
+        std::unordered_map<std::string, std::string> first_text;  // label_text -> the first text of it
+        for (size_t r = 0; r < training_targets.size(); r++) {
+          if (target_is_missing(r)) continue;
+          const auto written = first_text.emplace(label_text(training_targets[r]), training_targets[r]);
+          if (!written.second) training_targets[r] = written.first->second;
+        }
+      }
       // A target with no value is no class and no case (P6.33, D75).
       std::unordered_set<std::string> seen;
       for (size_t r = 0; r < training_targets.size(); r++)

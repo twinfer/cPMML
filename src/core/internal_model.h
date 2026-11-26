@@ -7,8 +7,10 @@
 #ifndef CPMML_MODEL_H
 #define CPMML_MODEL_H
 
+#include <algorithm>
 #include <limits>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <variant>
@@ -156,7 +158,77 @@ class InternalModel {
     }
     if (shown_kind == java::Kind::INTEGER && is_long_text(label)) return label;  // already "7"
     double parsed = 0;
-    return java::parse(label, parsed) ? java::text({parsed, shown_kind}) : label;
+    if (!java::parse(label, parsed)) return label;
+    // Design item P6.37 (decision (12u), D83): a class is a value of the
+    // target, and -0 and 0 are one class of a double or float target. XML
+    // Schema 1.1 Part 2 §3.3.5 (double; §3.3.4 float alike): "Equality is
+    // identity, except that 0 = −0 (although they are not identical) and
+    // NaN ≠ NaN ... 0 and −0 are thus equivalent for purposes of
+    // enumerations"; Second Edition §3.2.5: "there is only one NaN and only
+    // one zero". The class is written as +0, "0.0", whichever sign its text
+    // has, so a model's classes, its probabilities (present: two texts of
+    // one class add up) and every class identity built on label_text
+    // (NaiveBayes class_identity, the KNN classes) are one. A number the
+    // model computes keeps its sign (Shown::NUMBER, D18).
+    if (parsed == 0) parsed = 0.0;
+    return java::text({parsed, shown_kind});
+  }
+
+  // Design item P6.37 (B105; decision (12u), D83): the classes of a model
+  // that scores one entry per class text (RegressionTables, NeuralOutputs),
+  // grouped by the class each text names. `present` adds the probabilities
+  // of two texts of one class ("0" and "-0" of a double target, "1" and
+  // "1.0"), and of one text written twice keeps the last entry
+  // (RegressionScore::get_probabilities), so a class's probability is the sum
+  // over its distinct texts of the last entry written with that text; the
+  // winner must be picked from those sums, not entry by entry: the
+  // probability is one per value (Regression.html: "How to compute p j :=
+  // probability of target= Value j"; each RegressionTable's targetCategory
+  // is "defined with a unique value"), and the prediction is the value of
+  // the highest one (Output.html, rank: "When not specified, the winning
+  // outcome is returned"). `merged` is false
+  // when no class has two texts: the entry-by-entry winner is then the same
+  // and the per-record path is unchanged. Built at load.
+  struct ClassGroups {
+    bool merged = false;
+    std::vector<size_t> first;                 // per class: its first entry (its text names the class)
+    std::vector<std::vector<size_t>> members;  // per class: the last entry of each of its texts
+  };
+
+  inline ClassGroups group_classes(const std::vector<std::string>& texts) const {
+    ClassGroups groups;
+    if (shown != Shown::LABEL) return groups;
+    std::unordered_map<std::string, size_t> class_of;  // label_text -> class
+    std::unordered_map<std::string, size_t> last_of;   // text -> its last entry
+    for (size_t i = 0; i < texts.size(); i++) last_of[texts[i]] = i;
+    for (size_t i = 0; i < texts.size(); i++) {
+      const auto seen = class_of.emplace(compute_label_text(texts[i]), groups.first.size());
+      if (seen.second) {
+        groups.first.push_back(i);
+        groups.members.emplace_back();
+      }
+      auto& members = groups.members[seen.first->second];
+      const size_t last = last_of[texts[i]];
+      if (std::find(members.begin(), members.end(), last) == members.end()) members.push_back(last);
+      if (members.size() > 1) groups.merged = true;
+    }
+    return groups;
+  }
+
+  // The first entry of the class with the highest summed score (the first
+  // class on a tie, in document order), for merged groups.
+  static size_t best_class_entry(const ClassGroups& groups, const std::vector<double>& scores) {
+    double max = std::numeric_limits<double>::lowest();
+    size_t best = 0;
+    for (size_t c = 0; c < groups.first.size(); c++) {
+      double sum = 0;
+      for (const size_t i : groups.members[c]) sum += scores[i];
+      if (sum > max) {
+        max = sum;
+        best = groups.first[c];
+      }
+    }
+    return best;
   }
 
   // "0", or an optional '-' and digits without a leading zero: Long.toString
@@ -182,6 +254,10 @@ class InternalModel {
       return;
     }
     if (score.raw_score.empty() || score.raw_score == score.score) {
+      // P6.37 (D83): the number of the class is the class's value, so a
+      // class -0 is +0 there too, as label_text writes it (a numeric
+      // predictedValue reads it). A displayValue's number is left alone.
+      if (score.double_score && *score.double_score == 0) score.double_score = 0.0;
       score.score = label_text(score.score);
       if (!score.raw_score.empty()) score.raw_score = score.score;
     } else {

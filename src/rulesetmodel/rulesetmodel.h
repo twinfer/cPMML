@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <map>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "bind/load_scope.h"
@@ -76,6 +77,25 @@ class RuleSetModel : public InternalModel {
     }
 
     parse_rules(ruleset_node, indexer);
+
+    // Design item P6.37 (B102; decision (12u), D83): a class is a value of
+    // the target, so two SimpleRule scores that name one value of a
+    // non-string target ("0" and "-0" of a double or float one: XML Schema
+    // 1.1 Part 2 §3.3.5, "0 = −0 ... equivalent for purposes of
+    // enumerations"; "1" and "1.0" of an integer one, §3.4 K1) are one class,
+    // and weightedSum adds their weights (RuleSet.html, weightedSum: "for each
+    // firing rule which predicts that class"). Each score is rewritten, once
+    // at load, as the first text written for its value (label_text is the
+    // identity, as the classes are presented), as the KNN training targets
+    // (B101), so a document that writes each value one way keeps its texts
+    // and weighted_sum's order.
+    if (shown == Shown::LABEL) {
+      std::unordered_map<std::string, std::string> first_text;  // label_text -> the first text of it
+      for (auto& rule : rules) {
+        const auto written = first_text.emplace(label_text(rule.score), rule.score);
+        if (!written.second) rule.score = written.first->second;
+      }
+    }
   }
 
   // --- Scoring ---

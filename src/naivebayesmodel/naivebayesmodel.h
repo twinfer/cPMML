@@ -79,6 +79,7 @@ class NaiveBayesModel : public InternalModel {
 
   double threshold;
   std::vector<std::string> classes;
+  std::vector<std::string> class_identities;  // class_identity of each of `classes` (P6.37)
   std::unordered_map<std::string, double> log_priors;  // log(count/total)
   std::vector<DiscreteInput> discrete_inputs;
   std::vector<ContinuousInput> continuous_inputs;
@@ -126,6 +127,22 @@ class NaiveBayesModel : public InternalModel {
     return shown == Shown::LABEL ? std::string(label_text(cls)) : cls;
   }
 
+  // Design item P6.37 (closes B99; decision (12u), D83): the BayesOutput
+  // class a PairCounts' or a TargetValueStat's class text names, by
+  // identity: NaiveBayes.html, PairCounts "lists, for each value Tk of the
+  // target field", TargetValueStats "lists for each value Tk of the target
+  // field", a value of the target, not a text. So "1.0" of an integer target
+  // and "-0" of a double one name the BayesOutput's "1" and "0" (XML Schema
+  // 1.1 Part 2 §3.3.5: "0 = −0 ... equivalent for purposes of
+  // enumerations"), and their counts and statistics are that class's. A text
+  // of no BayesOutput class is returned as it is (D71).
+  const std::string& output_class(const std::string& cls) const {
+    if (shown != Shown::LABEL) return cls;
+    const std::string identity = class_identity(cls);
+    const auto it = std::find(class_identities.begin(), class_identities.end(), identity);
+    return it == class_identities.end() ? cls : classes[static_cast<std::size_t>(it - class_identities.begin())];
+  }
+
   // " (written "a" and "b")" when the two texts of one duplicate differ.
   static std::string written_as(const std::string& first, const std::string& second) {
     if (first == second) return {};
@@ -137,7 +154,7 @@ class NaiveBayesModel : public InternalModel {
     const XmlNode bo = node.get_child("BayesOutput");
     double total = 0.0;
     std::vector<std::pair<std::string, double>> counts;
-    std::vector<std::string> identities;  // class_identity of each of `classes`
+    std::vector<std::string>& identities = class_identities;
     // P6.28: two classes read as one are a load error (bind/load_scope.h
     // require_distinct_target_classes), here and in the tables below.
     const auto output_counts = bo.get_child("TargetValueCounts").get_childs("TargetValueCount");
@@ -278,8 +295,9 @@ class NaiveBayesModel : public InternalModel {
                   "the count of the joint occurrences of that target value with a particular discrete input "
                   "value\", one count per class; P6.34, D81)");
             listed.emplace_back(std::move(identity), cls);
-            // Distinct identities are distinct texts: the emplace adds the class.
-            class_counts.emplace(cls, tvc.required_double_attribute("count"));
+            // Distinct identities are distinct classes: the emplace adds the
+            // class, under its BayesOutput text (P6.37, B99: output_class).
+            class_counts.emplace(output_class(cls), tvc.required_double_attribute("count"));
           }
         }
         di.class_totals.assign(classes.size(), 0.0);
@@ -300,11 +318,15 @@ class NaiveBayesModel : public InternalModel {
         ci.stats.assign(classes.size(), {});
         const auto value_stats = bi.get_child("TargetValueStats").get_childs("TargetValueStat");
         cpmml::bind::require_distinct_target_classes(value_stats, "value", "the TargetValueStats of a BayesInput");
-        std::vector<std::string> seen;
+        std::vector<std::pair<std::string, std::string>> seen;  // (class_identity, class text)
         seen.reserve(value_stats.size());
         for (const auto& tvs : value_stats) {
-          const std::string cls = cpmml::bind::target_category_text(tvs, tvs.required_attribute("value"));
-          const ContinuousInput::Stat stat = parse_stat(tvs, field, cls);
+          const std::string written = cpmml::bind::target_category_text(tvs, tvs.required_attribute("value"));
+          // P6.37 (B99): the BayesOutput class the text names, by identity
+          // (output_class), so "1" and "1.0" of an integer target, "0" and
+          // "-0" of a double one, are one class here too (D70).
+          const std::string cls = output_class(written);
+          const ContinuousInput::Stat stat = parse_stat(tvs, field, written);
           // P6.31 (B85, D70): one distribution per class. NaiveBayes.html:
           // TargetValueStats "lists for each value Tk of the target field, the
           // statistical measures of the joint distribution of that predictor
@@ -316,15 +338,21 @@ class NaiveBayesModel : public InternalModel {
           // of a class gives it two, which the spec's P(Ij* | Ti) has no
           // place for: a load error, never the last one silently (JPMML
           // 1.7.7 multiplies both factors).
-          if (std::find(seen.begin(), seen.end(), cls) != seen.end())
+          // A class is a value of the target (class_identity, P6.37): "1" and
+          // "1.0" of an integer target are one class, as in the BayesOutput.
+          std::string identity = class_identity(written);
+          const auto twice = std::find_if(seen.begin(), seen.end(),
+                                          [&identity](const auto& s) { return s.first == identity; });
+          if (twice != seen.end())
             throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyDuplicate) +
                                           ": NaiveBayesModel: BayesInput \"" + field +
                                           "\" has two TargetValueStats for class " +
-                                          cpmml::bind::detail::quoted_escaped(cls) +
+                                          cpmml::bind::detail::quoted_escaped(written) +
+                                          written_as(twice->second, written) +
                                           " (NaiveBayes.html: TargetValueStats \"lists for each value Tk of the "
                                           "target field, the statistical measures of the joint distribution\", one "
                                           "distribution per class; P6.31, D70)");
-          seen.push_back(cls);
+          seen.emplace_back(std::move(identity), written);
           // A TargetValueStat of no class of the BayesOutput is not read: the
           // class has the count 0 ("a TargetValueCount whose count is zero
           // may be omitted"), so the prior 0 and no posterior (P6.31, B86,

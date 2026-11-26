@@ -36,6 +36,9 @@ class RegressionModel : public InternalModel {
   std::function<std::vector<double>(const std::vector<double>&)> classification_normalization;
   std::vector<RegressionTable> regression_tables;
   std::vector<std::string> classes;
+  // P6.37 (B105): the tables grouped by the class their targetCategory names
+  // (InternalModel::group_classes), for the winner of two texts of one class.
+  ClassGroups class_groups;
 
   RegressionModel() = default;
 
@@ -58,6 +61,7 @@ class RegressionModel : public InternalModel {
       // error (bind/load_scope.h require_distinct_target_classes).
       cpmml::bind::require_distinct_target_classes(node.get_childs("RegressionTable"), "targetCategory",
                                                    "the RegressionTables");
+      class_groups = group_classes(classes);
     } else
       classes.push_back(mining_schema.target.name);
   }
@@ -119,6 +123,11 @@ class RegressionModel : public InternalModel {
   }
 
   inline std::string get_class(const std::vector<double>& scores) const {
+    // P6.37 (B105): two texts of one class ("0" and "-0", "1" and "1.0") are
+    // one class whose probability is their sum (present), so the winner is
+    // the class with the highest sum (Regression.html: "How to compute p j :=
+    // probability of target= Value j"), not the table with the highest score.
+    if (class_groups.merged) return regression_tables[best_class_entry(class_groups, scores)].target_category;
     double max = std::numeric_limits<double>::lowest();
     size_t _class = 0;
 

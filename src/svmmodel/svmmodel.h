@@ -164,6 +164,31 @@ class SupportVectorMachineModel : public InternalModel {
       }
     }
 
+    // Design item P6.37 (B104; decision (12u), D83): a class is a value of
+    // the target, so two targetCategory or alternateTargetCategory texts that
+    // name one value of a non-string target ("0" and "-0" of a double or
+    // float one: XML Schema 1.1 Part 2 §3.3.5, "0 = −0 ... equivalent for
+    // purposes of enumerations"; "1" and "1.0" of an integer one, §3.4 K1)
+    // are one class, and its votes add up (SupportVectorMachine.html: "the
+    // predicted class label is determined based on a voting scheme in which
+    // the category with the maximum number of votes wins"). Each is rewritten, once at load, as the first text written for
+    // its value (label_text is the identity, as the classes are presented),
+    // as the KNN training targets (B101) and the RuleSet scores (B102), so a
+    // document that writes each value one way keeps its texts, its class
+    // order and its tie-break.
+    if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION && shown == Shown::LABEL) {
+      std::unordered_map<std::string, std::string> first_text;  // label_text -> the first text of it
+      const auto rewrite = [this, &first_text](std::string& cls) {
+        if (cls.empty()) return;
+        const auto written = first_text.emplace(label_text(cls), cls);
+        if (!written.second) cls = written.first->second;
+      };
+      for (auto& m : machines) {
+        rewrite(m.target_category);
+        rewrite(m.alternate_category);
+      }
+    }
+
     if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION) {
       // Collect the distinct classes in document order. alternateTargetCategory
       // must be included: in one-against-one the last class typically appears

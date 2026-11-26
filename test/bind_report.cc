@@ -829,6 +829,30 @@ void rule_cases() {
     expect("bayes-stat-class-unknown",
            "NaiveBayes.html: \"a TargetValueCount whose count is zero may be omitted\" (P6.31, D71)",
            nb("i", stats("z")), {"W-BAYES-CLASS-UNKNOWN"});
+    // P6.37 (B99, D83): a class is a value of the target, so a TargetValueStat
+    // "-0" or "1.0" of a double target names the BayesOutput's "0" or "1"
+    // (XML Schema 1.1 Part 2 §3.3.5: "0 = −0 ... equivalent for purposes of
+    // enumerations"): no warning; "2" is no class and still warns.
+    const auto nb_double = [](const std::string& cls) {
+      return pmml(field("x", "double") + field("t", "double", "categorical"),
+                  "<NaiveBayesModel functionName=\"classification\" threshold=\"0.001\">\n<MiningSchema>" + mf("x") +
+                      mf("t", "usageType=\"target\"") +
+                      "</MiningSchema>\n<BayesInputs><BayesInput fieldName=\"x\"><TargetValueStats>"
+                      "<TargetValueStat value=\"" +
+                      cls +
+                      "\"><GaussianDistribution mean=\"0\" variance=\"1\"/></TargetValueStat>"
+                      "<TargetValueStat value=\"1.0\"><GaussianDistribution mean=\"2\" variance=\"1\"/>"
+                      "</TargetValueStat></TargetValueStats></BayesInput></BayesInputs>\n"
+                      "<BayesOutput fieldName=\"t\"><TargetValueCounts><TargetValueCount value=\"0\" count=\"1\"/>"
+                      "<TargetValueCount value=\"1\" count=\"1\"/></TargetValueCounts></BayesOutput>\n"
+                      "</NaiveBayesModel>\n");
+    };
+    expect("bayes-stat-class-negative-zero",
+           "XML Schema 1.1 Part 2 3.3.5: 0 = -0; NaiveBayes.html: TargetValueStats \"lists for each value Tk of the "
+           "target field\" (P6.37, B99)",
+           nb_double("-0"), {});
+    expect("bayes-stat-class-value-unknown", "NaiveBayes.html: a class of no BayesOutput count (P6.31, D71)",
+           nb_double("2"), {"W-BAYES-CLASS-UNKNOWN"});
     expect("bayes-stat-class-blanks", "P6.28: a class read without its trailing blanks is the BayesOutput's",
            nb("i", "<TargetValueStats><TargetValueStat value=\"a \"><PoissonDistribution mean=\"2\"/>"
                    "</TargetValueStat></TargetValueStats>"),

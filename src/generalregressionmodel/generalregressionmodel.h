@@ -319,11 +319,36 @@ class GeneralRegressionModel : public InternalModel {
     const auto cells = node.get_child("ParamMatrix").get_childs("PCell");
     cpmml::bind::require_distinct_target_classes(cells, "targetCategory", "the PCells of one parameter", {},
                                                  "parameterName");
+    // P6.37 (B103): the reference category is a class too, read by identity
+    // (class_text) before the PCells, so a PCell's "-0" names the reference
+    // "0" (and "1.0" an integer target's "1").
+    if (!reference_category.empty()) reference_category = class_text(reference_category);
+    // parameterName -> (class, the targetCategory text written for it), for
+    // two texts of one class in one parameter (below).
+    std::unordered_map<std::string, std::unordered_map<std::string, std::string>> written_of;
     for (const auto& cell : cells) {
       const std::string param = cell.required_attribute("parameterName");
       // A PCell without targetCategory is a shared beta: it applies to every
       // target category (ordinal slope terms, common covariates). Key it "".
-      const std::string cat = cpmml::bind::target_category_text(cell, cell.get_attribute("targetCategory", ""));
+      const std::string written = cpmml::bind::target_category_text(cell, cell.get_attribute("targetCategory", ""));
+      const std::string cat = class_text(written);
+      // Two PCells of one parameter whose targetCategory texts differ but
+      // name one class ("0" and "-0" of a double target, "1" and "1.0" of an
+      // integer one) give that class two betas: a load error, as P6.28's
+      // guard for two texts read as one class (D69; GeneralRegression.html,
+      // ParamMatrix: "a PCell element for each parameter and target
+      // category", one beta each). The same text twice is the table's own
+      // business, as before (the last one).
+      const auto seen = written_of[param].emplace(cat, written);
+      if (!seen.second && seen.first->second != written)
+        throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyDuplicate) +
+                                      ": GeneralRegressionModel: PCell targetCategory " +
+                                      cpmml::bind::detail::quoted_escaped(written) + " and " +
+                                      cpmml::bind::detail::quoted_escaped(seen.first->second) + " of parameter " +
+                                      cpmml::bind::detail::quoted_escaped(param) +
+                                      " are one class of the target (XML Schema 1.1 Part 2 §3.3.5: \"0 = -0 ... "
+                                      "equivalent for purposes of enumerations\"; GeneralRegression.html: a PCell "
+                                      "\"for each parameter and target category\"; P6.37, D83)");
       const double beta_val = cell.required_double_attribute("beta");
       param_matrix[param][cat] = beta_val;
 
@@ -354,6 +379,23 @@ class GeneralRegressionModel : public InternalModel {
     recover_reference_category(node, data_dictionary);
   }
 
+  // Design item P6.37 (B103; decision (12u), D83): the class a
+  // targetCategory, targetReferenceCategory or target Value text names, by
+  // identity: two texts of one value of a non-string target ("0" and "-0" of
+  // a double or float one: XML Schema 1.1 Part 2 §3.3.5, "0 = −0 ...
+  // equivalent for purposes of enumerations"; "1" and "1.0" of an integer
+  // one, §3.4 K1) are one class, named by the first text written for it
+  // (label_text is the identity, as the classes are presented), so a
+  // document that writes each value one way keeps its texts. The class
+  // texts used to be compared as texts: the DataField's Value "0" and the
+  // PCells' "-0" were two classes, the reference with η = 0 beside the
+  // PCells' one, and present added their probabilities. Load only.
+  std::unordered_map<std::string, std::string> class_texts;  // label_text -> the first text of it
+  std::string class_text(const std::string& text) {
+    if (shown != Shown::LABEL || text.empty()) return text;
+    return class_texts.emplace(label_text(text), text).first->second;
+  }
+
   /**
    * The reference category is the one whose betas are all zero, so a
    * well-formed document writes no PCell for it. When targetReferenceCategory
@@ -378,7 +420,9 @@ class GeneralRegressionModel : public InternalModel {
     // targetReferenceCategory goes on the end too, so both paths agree on where
     // the baseline sits in the distribution.
     for (const auto& written : target->second.valid_values) {
-      const std::string declared = cpmml::bind::target_category_text(node, written);
+      // P6.37 (B103): a Value names the class of its identity (class_text):
+      // the DataField's "0" is the PCells' "-0", one class, not two.
+      const std::string declared = class_text(cpmml::bind::target_category_text(node, written));
       if (std::find(classes.begin(), classes.end(), declared) == classes.end()) {
         classes.push_back(declared);
         if (reference_category.empty()) reference_category = declared;

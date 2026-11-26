@@ -74,6 +74,7 @@
 #include "core/types/parse.h"
 #include "core/types/string_pool.h"
 #include "core/types/value.h"
+#include "utils/java_format.h"
 #include "utils/lexical.h"
 #include "utils/xml_text.h"
 
@@ -3381,10 +3382,29 @@ class Binder {
     const auto v = attr(tvs, "value");
     if (!v || !ctx.model) return;
     const Binding* target = target_of(tvs);
-    const auto read = [target](std::string_view t) {
-      return lexical::has_trailing_blank(t) && is_categorical_string_input(target)
-                 ? target_class_text(target, std::string(t))
-                 : std::string(t);
+    // P6.37 (B99, D83): a class is a value of the target, compared as the
+    // engine's NaiveBayesModel matches it (class_identity, label_text): a
+    // non-string target's text by the value it names, written as Java writes
+    // it, a zero as +0 ("1" and "1.0" of an integer target, "0" and "-0" of
+    // a double one, are one class); a text that is no value of the type is
+    // its own identity.
+    const std::optional<TypeId> type = target ? target->type.type : std::nullopt;
+    const auto read = [target, type](std::string_view t) {
+      std::string text = lexical::has_trailing_blank(t) && is_categorical_string_input(target)
+                             ? target_class_text(target, std::string(t))
+                             : std::string(t);
+      if (!type || *type == TypeId::String) return text;
+      if (*type == TypeId::Boolean) {
+        bool parsed = false;
+        return lexical::parse_boolean(text, parsed) ? java::boolean_text(parsed) : text;
+      }
+      const java::Kind kind = *type == TypeId::Integer ? java::Kind::INTEGER
+                              : *type == TypeId::Float ? java::Kind::FLOAT
+                                                       : java::Kind::DOUBLE;
+      double parsed = 0;
+      if (!java::parse(text, parsed)) return text;
+      if (parsed == 0) parsed = 0.0;
+      return java::text({parsed, kind});
     };
     const std::string cls = read(*v);
     for (pugi::xml_node c :

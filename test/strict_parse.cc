@@ -40,6 +40,7 @@
 #include <iostream>
 #include <limits>
 #include <locale>
+#include <map>
 #include <pugixml.hpp>
 #include <string>
 #include <tuple>
@@ -4088,6 +4089,210 @@ static void naivebayes_duplicate_counts() {
   }
 }
 
+// Design item P6.37 (decision (12u), D83; B99, B100). -0 and 0 are one class
+// of a double or float target: XML Schema 1.1 Part 2 §3.3.5 (double; §3.3.4
+// float alike): "Equality is identity, except that 0 = −0 (although they are
+// not identical) and NaN ≠ NaN ... 0 and −0 are thus equivalent for purposes
+// of enumerations"; Second Edition §3.2.5: "there is only one NaN and only one
+// zero". So the BayesOutput classes "0" and "-0" are one class twice (D80; base
+// a3d9fd5 loaded two classes, written "0.0" and "-0.0", JPMML 1.7.7 loads too,
+// probe p6j/p6_37_negative_zero_identity/probe/nb_dup.pmml), a PairCounts
+// listing "0" and "-0.0" one class twice (D81), two TargetValueStats "0" and
+// "-0" one distribution twice (D70), a float target alike; a PairCounts class
+// "-0" and a TargetValueStat class "-0.0" are the BayesOutput's "0" (B99), and
+// the class is written "0.0", whichever sign its text has.
+static void naivebayes_negative_zero_classes() {
+  const auto doc = [](const std::string& y_type, const std::string& pairs, const std::string& stats,
+                      const std::string& output) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="s" optype="categorical" dataType="string"><Value value="u"/><Value value="v"/></DataField>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="categorical" dataType=")" +
+           y_type + R"("/>
+  </DataDictionary>
+  <NaiveBayesModel functionName="classification" threshold="0.001">
+    <MiningSchema><MiningField name="s"/><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+    <BayesInputs><BayesInput fieldName="s">)" +
+           pairs + R"(</BayesInput><BayesInput fieldName="x"><TargetValueStats>)" + stats +
+           R"(</TargetValueStats></BayesInput></BayesInputs>
+    <BayesOutput fieldName="y"><TargetValueCounts>)" +
+           output + R"(</TargetValueCounts></BayesOutput>
+  </NaiveBayesModel>
+</PMML>)";
+  };
+  const auto tvc = [](const std::string& cls, const std::string& count) {
+    return "<TargetValueCount value=\"" + cls + "\" count=\"" + count + "\"/>";
+  };
+  const auto pc = [](const std::string& value, const std::string& counts) {
+    return "<PairCounts value=\"" + value + "\"><TargetValueCounts>" + counts + "</TargetValueCounts></PairCounts>";
+  };
+  const auto tvs = [](const std::string& cls, const std::string& mean) {
+    return "<TargetValueStat value=\"" + cls + "\"><GaussianDistribution mean=\"" + mean +
+           "\" variance=\"1\"/></TargetValueStat>";
+  };
+  const auto pairs_of = [&](const std::string& zero_u, const std::string& zero_v) {
+    return pc("u", tvc(zero_u, "3") + tvc("1", "5")) + pc("v", tvc(zero_v, "7") + tvc("1", "1"));
+  };
+  const std::string stats = tvs("0", "0") + tvs("1", "2");
+  for (const std::string type : {"double", "float"}) {
+    // D80: the BayesOutput lists the class 0 twice.
+    const std::string out_dup =
+        load_error(doc(type, pairs_of("0", "0"), stats, tvc("0", "10") + tvc("1", "12") + tvc("-0", "5")));
+    CHECK(contains(out_dup, "E-KEY-DUPLICATE") &&
+          contains(out_dup,
+                   "the TargetValueCounts of the BayesOutput list class \"-0\" twice (written \"0\" and \"-0\")"));
+    // D81: a PairCounts lists it twice.
+    const std::string pair_dup = load_error(doc(type,
+                                                pc("u", tvc("0", "3") + tvc("-0.0", "2") + tvc("1", "5")) +
+                                                    pc("v", tvc("0", "7") + tvc("1", "1")),
+                                                stats, tvc("0", "10") + tvc("1", "12")));
+    CHECK(contains(pair_dup, "E-KEY-DUPLICATE") &&
+          contains(pair_dup,
+                   "BayesInput \"s\" PairCounts \"u\" lists class \"-0.0\" twice (written \"0\" and \"-0.0\")"));
+    // D70: two TargetValueStats of the class 0.
+    const std::string stat_dup = load_error(doc(type, pairs_of("0", "0"), stats + tvs("-0", "1"),
+                                                tvc("0", "10") + tvc("1", "12")));
+    CHECK(contains(stat_dup, "E-KEY-DUPLICATE") &&
+          contains(stat_dup, "BayesInput \"x\" has two TargetValueStats for class \"-0\" (written \"0\" and \"-0\")"));
+  }
+  // B99: the classes of the PairCounts and TargetValueStats are the
+  // BayesOutput's by value. The spelled-apart document scores as the one
+  // written with "0" everywhere, which JPMML 1.7.7 scores (u, x = 0: P(0)
+  // 0.6891240190079988 = 3 N(0; 0, 1) / (3 N(0; 0, 1) + 10 N(0; 2, 1)); base
+  // a3d9fd5 left the "-0" count and statistics out: 0.00100 at u).
+  const std::string same = doc("double", pairs_of("0", "0"), stats, tvc("0", "10") + tvc("1", "12"));
+  const std::string apart =
+      doc("double", pairs_of("-0", "0.0"), tvs("-0.0", "0") + tvs("1.0", "2"), tvc("-0", "10") + tvc("1", "12"));
+  for (const std::string& d : {same, apart}) {
+    const std::string path = write_document(d);
+    cpmml::Model model(path, false);
+    std::remove(path.c_str());
+    cpmml::Input in;
+    in["s"] = std::string("u");
+    in["x"] = std::string("0");
+    const auto result = model.evaluate(in);
+    CHECK(result.as_string() == "0.0");
+    const auto distribution = result.distribution();
+    CHECK(distribution.count("-0.0") == 0 && distribution.size() == 2);
+    CHECK(std::fabs(distribution.at("0.0") - 0.6891240190079988) < 1e-12);
+  }
+  // B100: the number of the class -0 is +0 (InternalModel::present), so a
+  // double predictedValue OutputField of a TreeModel whose Node score is
+  // "-0" is +0 as JPMML 1.7.7 writes it, 0.0 (probe
+  // p6j/p6_37_negative_zero_identity/probe/tree_pvdouble.pmml; base a3d9fd5
+  // -0.0). The fixtures compare numbers within a tolerance, which -0 passes.
+  {
+    const std::string path = write_document(R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="categorical" dataType="double"/>
+  </DataDictionary>
+  <TreeModel functionName="classification">
+    <MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+    <Output><OutputField name="pvd" optype="continuous" dataType="double" feature="predictedValue"/></Output>
+    <Node score="-0"><True/><ScoreDistribution value="-0" recordCount="3"/><ScoreDistribution value="1" recordCount="1"/></Node>
+  </TreeModel>
+</PMML>)");
+    cpmml::Model model(path, false);
+    std::remove(path.c_str());
+    cpmml::Input in;
+    in["x"] = std::string("1");
+    const auto result = model.evaluate(in);
+    const auto outputs = result.num_outputs();
+    CHECK(result.as_string() == "0.0");
+    CHECK(outputs.count("pvd") == 1 && outputs.at("pvd") == 0 && !std::signbit(outputs.at("pvd")));
+  }
+}
+
+// Design item P6.37 verification (B103; decision (12u), D83). A
+// GeneralRegressionModel's classes are values of the target: two PCells of one
+// parameter whose targetCategory texts name one value ("0" and "-0" of a
+// double target, XML Schema 1.1 Part 2 §3.3.5: "0 = −0 ... equivalent for
+// purposes of enumerations"; "1" and "1.0" of an integer one) give that class
+// two betas, a load error (GeneralRegression.html, ParamMatrix: a PCell "for
+// each parameter and target category"; P6.28's guard, D69). JPMML 1.7.7
+// refuses both documents too ("Element ParamMatrix is not valid"). The same
+// text twice is the table's own business, as before: it loads.
+static void grm_negative_zero_pcells() {
+  const auto doc = [](const std::string& y_type, const std::string& first, const std::string& second) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="categorical" dataType=")" +
+           y_type + R"("><Value value="1"/><Value value="2"/></DataField>
+  </DataDictionary>
+  <GeneralRegressionModel modelType="multinomialLogistic" functionName="classification">
+    <MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+    <ParameterList><Parameter name="p0"/><Parameter name="p1"/></ParameterList>
+    <CovariateList><Predictor name="x"/></CovariateList>
+    <PPMatrix><PPCell value="1" predictorName="x" parameterName="p1"/></PPMatrix>
+    <ParamMatrix>
+      <PCell targetCategory=")" +
+           first + R"(" parameterName="p0" beta="0.5"/>
+      <PCell targetCategory=")" +
+           second + R"(" parameterName="p0" beta="0.25"/>
+      <PCell targetCategory=")" +
+           first + R"(" parameterName="p1" beta="2"/>
+    </ParamMatrix>
+  </GeneralRegressionModel>
+</PMML>)";
+  };
+  const std::string zero = load_error(doc("double", "0", "-0"));
+  CHECK(contains(zero, "E-KEY-DUPLICATE") &&
+        contains(zero, "PCell targetCategory \"-0\" and \"0\" of parameter \"p0\" are one class of the target"));
+  const std::string one = load_error(doc("integer", "1", "1.0"));
+  CHECK(contains(one, "E-KEY-DUPLICATE") &&
+        contains(one, "PCell targetCategory \"1.0\" and \"1\" of parameter \"p0\" are one class of the target"));
+  const std::string path = write_document(doc("double", "0", "0"));
+  cpmml::Model model(path, false);  // the same text twice loads
+  std::remove(path.c_str());
+  // B103: targetReferenceCategory "-0" names the PCells' "0", one class (the
+  // reference, η = 0), so the document scores as the one written "0" for
+  // both: two classes, 0.0 and 1.0 (base a3d9fd5: three, the reference -0.0
+  // beside the PCells' 0.0).
+  const auto ref_doc = [](const std::string& reference) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="categorical" dataType="double"/>
+  </DataDictionary>
+  <GeneralRegressionModel modelType="multinomialLogistic" functionName="classification" targetReferenceCategory=")" +
+           reference + R"(">
+    <MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+    <ParameterList><Parameter name="p0"/><Parameter name="p1"/></ParameterList>
+    <CovariateList><Predictor name="x"/></CovariateList>
+    <PPMatrix><PPCell value="1" predictorName="x" parameterName="p1"/></PPMatrix>
+    <ParamMatrix>
+      <PCell targetCategory="0" parameterName="p0" beta="0.5"/>
+      <PCell targetCategory="1" parameterName="p0" beta="-0.5"/>
+      <PCell targetCategory="1" parameterName="p1" beta="2"/>
+    </ParamMatrix>
+  </GeneralRegressionModel>
+</PMML>)";
+  };
+  std::map<std::string, double> written_once;
+  for (const std::string reference : {"0", "-0"}) {
+    const std::string ref_path = write_document(ref_doc(reference));
+    cpmml::Model ref_model(ref_path, false);
+    std::remove(ref_path.c_str());
+    cpmml::Input in;
+    in["x"] = std::string("1");
+    const auto distribution = ref_model.evaluate(in).distribution();
+    CHECK(distribution.size() == 2 && distribution.count("0.0") == 1 && distribution.count("1.0") == 1);
+    if (reference == "0") {
+      written_once.insert(distribution.begin(), distribution.end());
+    } else {
+      for (const auto& [cls, p] : written_once)
+        CHECK(distribution.count(cls) == 1 && std::fabs(distribution.at(cls) - p) < 1e-15);
+    }
+  }
+}
+
 // Design item P6.28, verification (decision (10n); D69, B84). A categorical
 // string target's class texts are read without their trailing blanks
 // (DataDictionary.html: "Trailing blanks in categorical input values are not
@@ -4618,6 +4823,8 @@ int main() {
   naivebayes_distributions();
   naivebayes_stat_classes();
   naivebayes_duplicate_counts();
+  naivebayes_negative_zero_classes();
+  grm_negative_zero_pcells();
   target_category_blanks();
   knn_direct_training_cells();
 
