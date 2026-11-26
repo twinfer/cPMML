@@ -32,6 +32,7 @@
  * Exit status is the number of failed checks.
  *******************************************************************************/
 
+#include <algorithm>
 #include <clocale>
 #include <cmath>
 #include <cstdio>
@@ -51,6 +52,7 @@
 #include "core/datadictionary.h"  // first: predicate.h does not compile as the first of its cycle
 #include "core/fastpredicate.h"
 #include "bind/binder.h"
+#include "core/modelbuilder.h"
 #include "core/xmlnode.h"
 #include "utils/lexical.h"
 #include "utils/utils.h"
@@ -2468,10 +2470,22 @@ static void categorical_ordering() {
   }
   const std::string td_k =
       R"(<TransformationDictionary><DerivedField name="e" optype="categorical" dataType="boolean"><Apply function="lessThan"><FieldRef field="k"/><Constant>2</Constant></Apply></DerivedField></TransformationDictionary>)";
-  CHECK(load_error(doc(R"(<FieldRef field="cs"/>)", td_k)).empty());
-  CHECK(load_error(doc(R"(<FieldRef field="cs"/>)", td_k,
-                       R"(<MiningField name="ci"/><MiningField name="cs"/><MiningField name="k" optype="categorical"/>)")) ==
+  CHECK(load_error(doc(R"(<FieldRef field="e"/>)", td_k)).empty());
+  CHECK(load_error(
+            doc(R"(<FieldRef field="e"/>)", td_k,
+                R"(<MiningField name="ci"/><MiningField name="cs"/><MiningField name="k" optype="categorical"/>)")) ==
         td_error + basis("k"));
+  // P6.38, decision (13v): a model that does not reference e does not
+  // instantiate it (FieldScope.html: "DerivedFields from the
+  // TransformationDictionary which are not referenced (directly or
+  // transitively) in a model are not instantiated in that model element"),
+  // so it orders nothing (JPMML 1.7.7 loads and scores it too, probe
+  // p6j/p6_22_categorical_ordering/vprobe p5).
+  CHECK(
+      load_error(doc(R"(<FieldRef field="cs"/>)", td_k,
+                     R"(<MiningField name="ci"/><MiningField name="cs"/><MiningField name="k" optype="categorical"/>)"))
+          .empty());
+  CHECK(load_error(doc(R"(<FieldRef field="cs"/>)", td_lt)).empty());
   CHECK(load_error(doc(R"(<FieldRef field="cs"/>)", td_lt, R"(<MiningField name="cs"/><MiningField name="k"/>)"))
             .empty());
   // The model evaluates the TD DerivedField by the engine's rule (its DAG,
@@ -2489,7 +2503,8 @@ static void categorical_ordering() {
     for (const std::string& t : {td_two, td_chain}) {
       CHECK(load_error(doc(R"(<FieldRef field="cs"/>)", t, no_k)).empty());
       CHECK(load_error(doc(R"(<FieldRef field="e"/>)", t, no_k)).empty());
-      CHECK(load_error(doc(R"(<FieldRef field="cs"/>)", t)) == td_error + basis("ci"));
+      CHECK(load_error(doc(R"(<FieldRef field="e"/>)", t)) == td_error + basis("ci"));
+      CHECK(load_error(doc(R"(<FieldRef field="cs"/>)", t)).empty());  // P6.38: e is not referenced
     }
     const cpmml::Model model = load(doc(R"(<FieldRef field="e"/>)", td_chain, no_k));
     cpmml::Input in;
@@ -2517,7 +2532,8 @@ static void categorical_ordering() {
     const std::string no_k = R"(<MiningField name="ci"/><MiningField name="cs"/>)";
     CHECK(load_error(doc(R"(<FieldRef field="cs"/>)", td_f, no_k)).empty());
     CHECK(load_error(doc(R"(<FieldRef field="e"/>)", td_f, no_k)).empty());
-    CHECK(load_error(doc(R"(<FieldRef field="cs"/>)", td_f)) == td_error + basis("f"));
+    CHECK(load_error(doc(R"(<FieldRef field="e"/>)", td_f)) == td_error + basis("f"));
+    CHECK(load_error(doc(R"(<FieldRef field="cs"/>)", td_f)).empty());  // P6.38: e is not referenced
   }
   // A LocalTransformations DerivedField f of the model shadows the TD's f:
   // the model computes its own f into the slot e reads, so its optype
@@ -2682,9 +2698,9 @@ static void categorical_ordering() {
   CHECK(load_error(mining_model(" optype=\"categorical\"", " optype=\"continuous\"", "<True/>", lt2)).empty());
 
   // Decision (10m), a TransformationDictionary DerivedField in a MiningModel:
-  // every model element with a MiningField of the field evaluates it, each
-  // by its own view (a segment's MiningField without optype has its
-  // parent's).
+  // every model element that references it (P6.38, decision (13v)) and has
+  // a MiningField of the field evaluates it, each by its own view (a
+  // segment's MiningField without optype has its parent's).
   const auto td_model = [](const std::string& c_optype, const std::string& parent_c, const std::string& segment_c) {
     return std::string(R"(<?xml version="1.0" encoding="UTF-8"?>
 <PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
@@ -2727,21 +2743,35 @@ static void categorical_ordering() {
   // the first model to fail; JPMML refuses, td_seg_inh_cat).
   CHECK(load_error(td_model("continuous", " optype=\"categorical\"", "")) ==
         td_at + "MiningModel: " + basis("c"));
-  // The segment's own MiningField makes c categorical: the segment fails,
-  // although only the parent's Output reads d (JPMML 1.7.7 evaluates d
-  // there only and orders it, td_seg_ovr_cat; recorded in D79).
-  CHECK(load_error(td_model("categorical", " optype=\"continuous\"", " optype=\"categorical\"")) ==
-        td_at + "MiningModel > Segment \"s1\" > RegressionModel: " + basis("c"));
+  // The segment's own MiningField makes c categorical, but only the
+  // parent's Output reads d: P6.38, decision (13v), the segment does not
+  // reference d, so does not instantiate it, and the parent orders c as it
+  // reads it, continuous (JPMML 1.7.7 alike, td_seg_ovr_cat: true, false,
+  // false for c = 1, 2, 3; before P6.38 the segment's load failed, D79).
+  {
+    const std::string doc = td_model("categorical", " optype=\"continuous\"", " optype=\"categorical\"");
+    CHECK(load_error(doc).empty());
+    const cpmml::Model model = load(doc);
+    const auto o = [&](const std::string& c) {
+      cpmml::Input in;
+      in["c"] = c;
+      const auto out = model.evaluate(in).str_outputs();
+      const auto it = out.find("o");
+      return it == out.end() ? std::string("none") : it->second;
+    };
+    CHECK(o("1") == "true" && o("2") == "false" && o("3") == "false");
+  }
   // The segment makes c continuous under a categorical parent: the parent
   // fails (JPMML refuses, td_seg_ovr_cont).
   CHECK(load_error(td_model("continuous", " optype=\"categorical\"", " optype=\"continuous\"")) ==
         td_at + "MiningModel: " + basis("c"));
   // A categorical DataField c, a parent MiningField without optype, the
   // segment's MiningField optype="continuous", and d read only by the
-  // segment's Output: the parent's DAG evaluates d with its categorical view,
-  // so the parent fails. JPMML 1.7.7 evaluates d in the segment only and
-  // scores it (od = true, false for c = 1, 3; probe
-  // p6j/p6_22_categorical_ordering/probe/seg_cont.pmml): a departure, D79.
+  // segment's Output: P6.38, decision (13v), only the segment references d,
+  // and its MiningSchema lists c, so d is the segment's, ordered in its
+  // continuous view (JPMML 1.7.7 alike, od = true, false for c = 1, 3; probe
+  // p6j/p6_22_categorical_ordering/probe/seg_cont.pmml). Before P6.38 the
+  // parent's DAG evaluated d with its categorical view and the load failed.
   {
     std::string doc = td_model("categorical", "", " optype=\"continuous\"");
     const std::string parent_output =
@@ -2750,7 +2780,24 @@ static void categorical_ordering() {
     const std::string table = R"(<RegressionTable intercept="1">)";
     doc.insert(doc.find(table),
                R"(<Output><OutputField name="od" optype="categorical" dataType="boolean" feature="transformedValue"><FieldRef field="d"/></OutputField></Output>)");
-    CHECK(load_error(doc) == td_at + "MiningModel: " + basis("c"));
+    CHECK(load_error(doc).empty());
+    const cpmml::Model model = load(doc);
+    const auto od = [&](const std::string& c) {  // a boolean OutputField: 1.0 or 0.0
+      cpmml::Input in;
+      in["c"] = c;
+      const auto out = model.evaluate(in).num_outputs();
+      const auto it = out.find("od");
+      return it == out.end() ? -1.0 : it->second;
+    };
+    CHECK(od("1") == 1.0 && od("3") == 0.0);
+    // The parent's Output reads d too: the parent instantiates it, in its
+    // categorical view, the error.
+    const std::string parent_ms = R"(<MiningField name="y" usageType="target"/></MiningSchema>)";
+    std::string both = doc;
+    both.insert(
+        both.find(parent_ms) + parent_ms.size(),
+        R"(<Output><OutputField name="o" dataType="string" feature="transformedValue"><FieldRef field="d"/></OutputField></Output>)");
+    CHECK(load_error(both) == td_at + "MiningModel: " + basis("c"));
   }
 
   // A model whose view differs from the TD's for a category read (s made
@@ -2788,7 +2835,18 @@ static void categorical_ordering() {
     };
     CHECK(py("a", "1") == 2.0 && py("b", "2") == 3.0);
   }
-  CHECK(load_error(rebuild(R"(<MiningField name="c"/>)")) == td_at + "RegressionModel: " + basis("c"));
+  // With a MiningField of c the model can instantiate d, but references it
+  // nowhere (P6.38): it loads; an OutputField reading d makes it
+  // instantiate d, the error.
+  CHECK(load_error(rebuild(R"(<MiningField name="c"/>)")).empty());
+  {
+    std::string doc = rebuild(R"(<MiningField name="c"/>)");
+    const std::string py = R"(feature="predictedValue"/>)";
+    doc.insert(
+        doc.find(py) + py.size(),
+        R"(<OutputField name="od" dataType="string" feature="transformedValue"><FieldRef field="d"/></OutputField>)");
+    CHECK(load_error(doc) == td_at + "RegressionModel: " + basis("c"));
+  }
 }
 
 // ---- B95: a DerivedField over a dropped DerivedField is dropped -------------
@@ -2833,6 +2891,527 @@ static void dag_dropped_input_order() {
     in["c"] = std::string("1");
     const cpmml::Result result = model.evaluate(in);
     CHECK(result.num_outputs().count("o") == 0 && result.str_outputs().count("o") == 0);
+  }
+}
+
+// ---- P6.38 (B107): a DerivedField is instantiated only where it is referenced
+//
+// FieldScope.html: "A DerivedField from the TransformationDictionary is
+// instantiated in a model element when it is referenced in the model element,
+// either directly or transitively through other DerivedFields"; "DerivedFields
+// from the TransformationDictionary which are not referenced (directly or
+// transitively) in a model are not instantiated in that model element".
+// Decision (13v) reads a LocalTransformations DerivedField the same way. Base
+// f0f3181 evaluated every DerivedField whose inputs the MiningSchema lists, for
+// every record: d = FieldRef(s), a double over a string s, failed the record
+// s = "abc" although nothing read d, and an ordering of a categorical field in an unreferenced local
+// DerivedField failed the load. JPMML 1.7.7 scores both (probes
+// p6k/p6_38_td_referenced_only/probe td_unref_fail, lt_unref_fail, nest_unref,
+// nest_lt_unref, their cast_ versions; p6j/p6_22_categorical_ordering/vprobe
+// p4).
+static void derived_referenced_only() {
+  const auto doc = [](const std::string& td, const std::string& model) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="s" optype="categorical" dataType="string"/>
+    <DataField name="c" optype="categorical" dataType="integer"/>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>)" +
+           td + model + "</PMML>";
+  };
+  const std::string ms =
+      R"(<MiningSchema><MiningField name="s"/><MiningField name="c"/><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>)";
+  // d, a double over the string s: "abc" is no xsd:double literal, an
+  // invalid record where d is evaluated (D42, Q2).
+  const std::string fail =
+      R"(<DerivedField name="d" optype="continuous" dataType="double"><FieldRef field="s"/></DerivedField>)";
+  const std::string table =
+      R"(<RegressionTable intercept="1"><NumericPredictor name="x" coefficient="1"/></RegressionTable>)";
+  const std::string od =
+      R"(<Output><OutputField name="od" optype="continuous" dataType="double" feature="transformedValue"><FieldRef field="d"/></OutputField></Output>)";
+  const auto regression = [&](const std::string& content) {
+    return R"(<RegressionModel functionName="regression">)" + ms + content + table + "</RegressionModel>";
+  };
+  const auto nested = [&](const std::string& outer_lt, const std::string& inner) {
+    return R"(<MiningModel functionName="regression">)" + ms + outer_lt +
+           R"(<Segmentation multipleModelMethod="selectFirst"><Segment id="out"><True/><MiningModel functionName="regression">)" +
+           ms + R"(<Segmentation multipleModelMethod="selectFirst">)" + inner +
+           "</Segmentation></MiningModel></Segment></Segmentation></MiningModel>";
+  };
+  const std::string td_fail = "<TransformationDictionary>" + fail + "</TransformationDictionary>";
+  const std::string lt_fail = "<LocalTransformations>" + fail + "</LocalTransformations>";
+  // y for s = "abc", x = 1: 2 when d is not instantiated, an error when it is.
+  const auto score = [&](const std::string& document) {
+    const cpmml::Model model = load(document);
+    cpmml::Input in;
+    in["s"] = std::string("abc");
+    in["c"] = std::string("1");
+    in["x"] = std::string("1");
+    try {
+      return std::to_string(model.evaluate(in).as_double());
+    } catch (const cpmml::InvalidValueException&) {
+      return std::string("invalid");  // Q2: "abc" is no double
+    }
+  };
+  const std::string two = std::to_string(2.0);
+  // Unreferenced: a TD field, a local, a TD field read only by an
+  // unreferenced one (b = FieldRef d), under nested MiningModels, a local of
+  // the outer MiningModel.
+  CHECK(score(doc(td_fail, regression(""))) == two);
+  CHECK(score(doc("", regression(lt_fail))) == two);
+  const std::string td_chain =
+      "<TransformationDictionary>" + fail +
+      R"(<DerivedField name="b" optype="continuous" dataType="double"><FieldRef field="d"/></DerivedField></TransformationDictionary>)";
+  CHECK(score(doc(td_chain, regression(""))) == two);
+  const std::string inner = R"(<Segment id="in"><True/>)" + regression("") + "</Segment>";
+  CHECK(score(doc(td_fail, nested("", inner))) == two);
+  CHECK(score(doc("", nested(lt_fail, inner))) == two);
+  // Referenced: an OutputField, a NumericPredictor, through b, the innermost
+  // segment's Output or predicate, the inner segment's MiningField of the
+  // outer MiningModel's local (FieldScope.html: "For sub-models, their
+  // MiningSchema can refer to any fields defined within the parent model's
+  // scope"). JPMML 1.7.7 fails each record (probes td_ref_fail,
+  // td_ref_numpred, td_trans_ref, nest_ref_out, nest_ref_pred, nest_lt_ref_ms).
+  CHECK(score(doc(td_fail, regression(od))) == "invalid");
+  CHECK(score(doc("", regression(od + lt_fail))) == "invalid");
+  CHECK(
+      score(doc(
+          td_fail,
+          R"(<RegressionModel functionName="regression">)" + ms +
+              R"(<RegressionTable intercept="1"><NumericPredictor name="d" coefficient="1"/></RegressionTable></RegressionModel>)")) ==
+      "invalid");
+  CHECK(
+      score(doc(
+          td_chain,
+          regression(
+              R"(<Output><OutputField name="ob" optype="continuous" dataType="double" feature="transformedValue"><FieldRef field="b"/></OutputField></Output>)"))) ==
+      "invalid");
+  CHECK(score(doc(td_fail, nested("", R"(<Segment id="in"><True/>)" + regression(od) + "</Segment>"))) == "invalid");
+  CHECK(score(doc(td_fail,
+                  nested("", R"(<Segment id="in"><SimplePredicate field="d" operator="greaterThan" value="0"/>)" +
+                                 regression("") + "</Segment>"))) == "invalid");
+  CHECK(
+      score(doc(
+          "",
+          R"(<MiningModel functionName="regression">)" + ms + lt_fail +
+              R"(<Segmentation multipleModelMethod="selectFirst"><Segment id="in"><True/><RegressionModel functionName="regression"><MiningSchema><MiningField name="d"/><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema><RegressionTable intercept="1"><NumericPredictor name="d" coefficient="1"/></RegressionTable></RegressionModel></Segment></Segmentation></MiningModel>)")) ==
+      "invalid");
+
+  // An ordering of the categorical c in a LocalTransformations DerivedField:
+  // the load error of D78 only where a model element instantiates it.
+  // Unreferenced, c not mined (JPMML 1.7.7 scores y = 1, probe vprobe p4)
+  // or mined: loads.
+  const std::string lt_order =
+      R"(<LocalTransformations><DerivedField name="e" optype="categorical" dataType="boolean"><Apply function="lessThan"><FieldRef field="c"/><Constant>2</Constant></Apply></DerivedField></LocalTransformations>)";
+  const std::string ms_no_c =
+      R"(<MiningSchema><MiningField name="s"/><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>)";
+  const auto local_model = [&](const std::string& mining, const std::string& content) {
+    return R"(<RegressionModel functionName="regression">)" + mining + content + table + "</RegressionModel>";
+  };
+  const std::string oe =
+      R"(<Output><OutputField name="oe" dataType="boolean" feature="transformedValue"><FieldRef field="e"/></OutputField></Output>)";
+  CHECK(load_error(doc("", local_model(ms_no_c, lt_order))).empty());
+  CHECK(load_error(doc("", local_model(ms, lt_order))).empty());
+  // Referenced, c not mined: the model drops e (B14), no ordering.
+  CHECK(load_error(doc("", local_model(ms_no_c, oe + lt_order))).empty());
+  // Referenced, c mined: the error, by the model's view of c.
+  const std::string error =
+      "E-CATEGORICAL-ORDERING: Apply \"lessThan\" in RegressionModel: categorical field \"c\" cannot be ordered "
+      "(DataDictionary.html: \"Categorical field values can only be tested for equality, while ordinal field values "
+      "in addition have an order defined\"; P6.22)";
+  CHECK(load_error(doc("", local_model(ms, oe + lt_order))) == error);
+  // Through another local: g = FieldRef(e) referenced.
+  const std::string lt_order_g =
+      lt_order.substr(0, lt_order.size() - std::string("</LocalTransformations>").size()) +
+      R"(<DerivedField name="g" optype="categorical" dataType="boolean"><FieldRef field="e"/></DerivedField></LocalTransformations>)";
+  CHECK(load_error(doc("", local_model(ms, lt_order_g))).empty());
+  CHECK(
+      load_error(
+          doc("",
+              local_model(
+                  ms,
+                  R"(<Output><OutputField name="og" dataType="boolean" feature="transformedValue"><FieldRef field="g"/></OutputField></Output>)" +
+                      lt_order_g)))
+          .rfind("E-CATEGORICAL-ORDERING: Apply \"lessThan\" in RegressionModel", 0) == 0);
+  // A local of a MiningModel read only by its segment (through the
+  // segment's own reference, its inputs mined there): instantiated in the
+  // segment, the error; read by no segment: loads.
+  const auto mm = [&](const std::string& segment_content) {
+    return R"(<MiningModel functionName="regression">)" + ms + lt_order +
+           R"(<Segmentation multipleModelMethod="selectFirst"><Segment id="s1"><True/>)" +
+           local_model(ms, segment_content) + "</Segment></Segmentation></MiningModel>";
+  };
+  CHECK(load_error(doc("", mm(""))).empty());
+  CHECK(contains(load_error(doc("", mm(oe))), "E-CATEGORICAL-ORDERING: Apply \"lessThan\" in MiningModel: "));
+
+  // What a segment needs from its MiningModel (bind/evaluation_order.h
+  // segment_needs). r = 2x, in the TransformationDictionary; the MiningModel
+  // mines x.
+  const auto chain = [](const std::string& segment_mining, const std::string& segment_body,
+                        const std::string& parent_c = "", const std::string& td = "") {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="c" optype="categorical" dataType="double"/>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>
+  <TransformationDictionary>)" +
+           (td.empty()
+                ? std::string(
+                      R"(<DerivedField name="r" optype="continuous" dataType="double"><Apply function="*"><FieldRef field="x"/><Constant dataType="double">2</Constant></Apply></DerivedField>)")
+                : td) +
+           R"(</TransformationDictionary>
+  <MiningModel functionName="regression">
+    <MiningSchema><MiningField name="x"/>)" +
+           parent_c + R"(<MiningField name="y" usageType="target"/></MiningSchema>
+    <Segmentation multipleModelMethod="selectFirst"><Segment id="1"><True/>
+      <RegressionModel functionName="regression">
+        <MiningSchema>)" +
+           segment_mining + R"(<MiningField name="y" usageType="target"/></MiningSchema>)" + segment_body + R"(
+      </RegressionModel></Segment></Segmentation>
+  </MiningModel>
+</PMML>)";
+  };
+  const auto y_of = [](const std::string& document, const std::string& x) {
+    const cpmml::Model model = load(document);
+    cpmml::Input in;
+    in["x"] = x;
+    return model.evaluate(in).as_double();
+  };
+  const std::string predict_r =
+      R"(<RegressionTable intercept="1"><NumericPredictor name="r" coefficient="1"/></RegressionTable>)";
+  // The segment reads r without a MiningField of x, so it cannot instantiate
+  // it: it reads the MiningModel's (Q3's implicit pass-through), which the
+  // MiningModel instantiates for it. y = 1 + 2x (JPMML 1.7.7: 3, 7 for x = 1,
+  // 3, probe p6k/p6_38_td_referenced_only/probe/q3_seg).
+  CHECK(y_of(chain("", predict_r), "1") == 3.0 && y_of(chain("", predict_r), "3") == 7.0);
+  // The segment lists r in its MiningSchema: the MiningModel's r, the
+  // gatekeeper (base f0f3181 alike; JPMML 1.7.7 refuses every segment
+  // MiningField of a TD DerivedField, 'Field "r" is not defined', probe
+  // ms_td).
+  CHECK(y_of(chain(R"(<MiningField name="r"/>)", predict_r), "1") == 3.0);
+  // The segment lists d = lessThan(c, 2) in its MiningSchema and reads c as
+  // categorical, the MiningModel as continuous: d is the MiningModel's,
+  // ordered in its view, and loads (base f0f3181 instantiated d in the
+  // segment too and refused it; probe ms_view).
+  {
+    const std::string td_d =
+        R"(<DerivedField name="d" optype="categorical" dataType="boolean"><Apply function="lessThan"><FieldRef field="c"/><Constant dataType="double">2</Constant></Apply></DerivedField>)";
+    const std::string document = chain(
+        R"(<MiningField name="c" optype="categorical"/><MiningField name="d"/>)",
+        R"(<Output><OutputField name="od" optype="categorical" dataType="boolean" feature="transformedValue"><FieldRef field="d"/></OutputField></Output><RegressionTable intercept="1"/>)",
+        R"(<MiningField name="c" optype="continuous"/>)", td_d);
+    CHECK(load_error(document).empty());
+    const cpmml::Model model = load(document);
+    const auto od = [&](const std::string& c) {
+      cpmml::Input in;
+      in["x"] = std::string("1");
+      in["c"] = c;
+      const auto out = model.evaluate(in).num_outputs();
+      const auto it = out.find("od");
+      return it == out.end() ? -1.0 : it->second;
+    };
+    CHECK(od("1") == 1.0 && od("3") == 0.0);
+  }
+
+  // An AssociationModel Item without a field is read in cPMML's binary
+  // encoding: the field its value names, active when non-zero
+  // (associationmodel.h build_active_items), a reference to that field. b2 =
+  // 2 * bread is the antecedent's item, butter the consequent's: R1 fires
+  // for bread = 1, butter = 0 (recommendation), not for bread = 0.
+  {
+    const std::string document = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="bread" optype="continuous" dataType="integer"/>
+    <DataField name="butter" optype="continuous" dataType="integer"/>
+  </DataDictionary>
+  <TransformationDictionary><DerivedField name="b2" optype="continuous" dataType="integer"><Apply function="*"><FieldRef field="bread"/><Constant dataType="integer">2</Constant></Apply></DerivedField></TransformationDictionary>
+  <AssociationModel functionName="associationRules" numberOfTransactions="10" minimumSupport="0.1" minimumConfidence="0.1" numberOfItems="2" numberOfItemsets="2" numberOfRules="1">
+    <MiningSchema><MiningField name="bread"/><MiningField name="butter"/></MiningSchema>
+    <Output><OutputField name="rule_id" feature="ruleId" dataType="string" optype="categorical"/></Output>
+    <Item id="1" value="b2"/><Item id="2" value="butter"/>
+    <Itemset id="A1" support="0.5"><ItemRef itemRef="1"/></Itemset>
+    <Itemset id="C1" support="0.5"><ItemRef itemRef="2"/></Itemset>
+    <AssociationRule id="R1" antecedent="A1" consequent="C1" support="0.4" confidence="0.8"/>
+  </AssociationModel>
+</PMML>)";
+    const cpmml::Model model = load(document);
+    const auto rule = [&](const std::string& bread) {
+      cpmml::Input in;
+      in["bread"] = bread;
+      in["butter"] = std::string("0");
+      const auto out = model.evaluate(in).str_outputs();
+      const auto it = out.find("rule_id");
+      return it == out.end() ? std::string("none") : it->second;
+    };
+    CHECK(rule("1") == "R1");
+    CHECK(rule("0") == "none");
+  }
+}
+
+// Design item P6.38, its verification (§6.4 load and eval gates): a tree
+// ensemble whose trees list x and split on the TD field d = 2x, or on x with
+// d unreferenced. The MiningModel instantiates d once for its trees, which
+// read it in the MiningModel's view (bind::segment_needs), so no tree takes a
+// private copy of the sample (InternalModel::segment_dag empty); a tree whose
+// MiningField of x reads it in another view instantiates d itself; an
+// unreferenced d is instantiated nowhere. The engine's DAG (core/dagbuilder.h,
+// with the load's ReferenceMemo) agrees with the document-only rule the binder
+// uses (bind::instantiated_derived_fields), whatever the reference's spelling
+// in the text: between single quotes, or with a character reference (XML 1.0
+// §4.1), the walk reading the parsed attribute values.
+static void derived_referenced_forest() {
+  const auto doc = [](const std::string& outer_x, const std::string& inner_x, const std::string& split,
+                      const std::string& td = R"(<DerivedField name="d" optype="continuous" dataType="double"><Apply function="*"><FieldRef field="x"/><Constant dataType="double">2</Constant></Apply></DerivedField>)") {
+    std::string trees;
+    for (int t = 0; t < 3; ++t)
+      trees += R"(<Segment id="t)" + std::to_string(t) +
+               R"("><True/><TreeModel functionName="regression"><MiningSchema><MiningField name="x")" + inner_x +
+               R"(/><MiningField name="y" usageType="target"/></MiningSchema><Node score="0"><True/><Node score="1"><SimplePredicate field=)" +
+               split + R"( operator="lessThan" value="1"/></Node><Node score="2"><True/></Node></Node></TreeModel></Segment>)";
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>
+  <TransformationDictionary>)" +
+           td + R"(</TransformationDictionary>
+  <MiningModel functionName="regression"><MiningSchema><MiningField name="x")" +
+           outer_x + R"(/><MiningField name="y" usageType="target"/></MiningSchema>
+    <Segmentation multipleModelMethod="sum">)" +
+           trees + "</Segmentation></MiningModel></PMML>";
+  };
+  using Names = std::vector<std::string>;
+  struct Expected {
+    Names mining;    // the MiningModel's DAG
+    Names tree;      // each tree's DAG
+    Names private_;  // each tree's segment_dag
+  };
+  const auto check = [&](const std::string& label, const std::string& document, const Expected& expected) {
+    // The document-only rule.
+    pugi::xml_document xml;
+    CHECK(xml.load_string(document.c_str()));
+    const pugi::xml_node mining = xml.child("PMML").child("MiningModel");
+    if (cpmml::bind::instantiated_derived_fields(mining) != expected.mining)
+      std::cerr << "  " << label << ": document rule, MiningModel\n";
+    CHECK(cpmml::bind::instantiated_derived_fields(mining) == expected.mining);
+    for (pugi::xml_node segment : mining.child("Segmentation").children("Segment"))
+      CHECK(cpmml::bind::instantiated_derived_fields(segment.child("TreeModel")) == expected.tree);
+    // The engine.
+    const std::string path = write_document(document);
+    const std::unique_ptr<InternalEvaluator> evaluator = ModelBuilder::build(path, false);
+    std::remove(path.c_str());
+    const auto* ensemble = dynamic_cast<const ModelEvaluator<EnsembleModel>*>(evaluator.get());
+    CHECK(ensemble != nullptr);
+    if (!ensemble) return;
+    if (ensemble->model.derivedfields_dag != expected.mining) std::cerr << "  " << label << ": engine, MiningModel\n";
+    CHECK(ensemble->model.derivedfields_dag == expected.mining);
+    CHECK(ensemble->model.ensemble.size() == 3);
+    for (const Segment& segment : ensemble->model.ensemble) {
+      if (segment.model->derivedfields_dag != expected.tree || segment.model->segment_dag != expected.private_)
+        std::cerr << "  " << label << ": engine, tree\n";
+      CHECK(segment.model->derivedfields_dag == expected.tree);
+      CHECK(segment.model->segment_dag == expected.private_);
+    }
+    // x = 0.25: d = 0.5 < 1 and x < 1, every tree scores 1; x = 2: every tree 2.
+    const cpmml::Model model = load(document);
+    cpmml::Input in;
+    in["x"] = std::string("0.25");
+    CHECK(model.evaluate(in).as_double() == 3);
+    in["x"] = std::string("2");
+    CHECK(model.evaluate(in).as_double() == 6);
+  };
+  const Names d{"d"}, none{};
+  // Trees split on d, in the MiningModel's view: d is the MiningModel's.
+  check("forest_td", doc("", "", R"("d")"), {d, d, none});
+  check("forest_td optype", doc(R"( optype="continuous")", R"( optype="continuous")", R"("d")"), {d, d, none});
+  // A tree MiningField of x with an optype of its own: each tree's d.
+  check("forest_td own view", doc("", R"( optype="continuous")", R"("d")"), {none, d, d});
+  // d unreferenced: instantiated nowhere (every tree's body is walked).
+  check("forest_x", doc("", "", R"("x")"), {none, none, none});
+  // References spelled otherwise in the text: between single quotes, and
+  // with a character reference.
+  check("forest_td quotes", doc("", "", "'d'"), {d, d, none});
+  check("forest_td charref", doc("", "", R"("&#100;")"), {d, d, none});
+  check("forest_x charref", doc("", "", R"("x")",
+                                R"(<DerivedField name="&#100;" optype="continuous" dataType="double"><Apply function="*"><FieldRef field="x"/><Constant dataType="double">2</Constant></Apply></DerivedField>)"),
+        {none, none, none});
+}
+
+// Design item P6.38 (redo): what a model element references is read by a walk
+// over the parsed elements (bind::referenced_names), never from the
+// document's text. The names below are the cases a text search gets wrong: a
+// name with markup characters ("a>b", "a&b", written "a&gt;b", "a&amp;b"), a
+// name that is a prefix of another (d and d2), and names that stand in the
+// document only where they are no reference (an Extension's FieldRef and
+// attributes, the model's modelName and algorithmName, the Header, a
+// comment, a Constant's text). The engine's DAG and the document-only rule
+// (the binder's) must both be {a>b, d2}, the referenced ones.
+static void derived_referenced_names() {
+  const std::string fail_s = R"(optype="continuous" dataType="double"><FieldRef field="s"/></DerivedField>)";
+  const std::string td = R"(<TransformationDictionary>
+    <DerivedField name="a&amp;b" )" + fail_s + R"(
+    <DerivedField name="d" )" + fail_s + R"(
+    <DerivedField name="a" )" + fail_s + R"(
+    <DerivedField name="a&gt;b" optype="continuous" dataType="double"><Apply function="+"><FieldRef field="x"/><Constant dataType="double">1</Constant></Apply></DerivedField>
+    <DerivedField name="d2" optype="continuous" dataType="double"><Apply function="*"><FieldRef field="x"/><Constant dataType="double">2</Constant></Apply></DerivedField>
+  </TransformationDictionary>)";
+  const std::string head = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header description="a&amp;b d"/>
+  <!-- a&b "a&amp;b" d "d" -->
+  <DataDictionary>
+    <DataField name="s" optype="categorical" dataType="string"/>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>)" + td;
+  const std::string ms =
+      R"(<MiningSchema><MiningField name="s"/><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>)";
+  const std::string document = head + R"(
+  <RegressionModel functionName="regression" modelName="d" algorithmName="a&amp;b">
+    <Extension name="a&amp;b" value="d"><FieldRef field="a&amp;b"/><NumericPredictor name="d" coefficient="1"/></Extension>)" +
+                               ms + R"(
+    <Output>
+      <OutputField name="o" optype="continuous" dataType="double" feature="transformedValue"><FieldRef field="a&gt;b"/></OutputField>
+      <OutputField name="c" optype="categorical" dataType="string" feature="transformedValue"><Constant dataType="string">a&amp;b</Constant></OutputField>
+    </Output>
+    <RegressionTable intercept="1"><NumericPredictor name="d2" coefficient="1"/></RegressionTable>
+  </RegressionModel>
+</PMML>)";
+  const std::vector<std::string> expected{"a>b", "d2"};  // sorted: the two orders may differ
+  const auto sorted = [](std::vector<std::string> names) {
+    std::sort(names.begin(), names.end());
+    return names;
+  };
+  {
+    pugi::xml_document xml;
+    CHECK(xml.load_string(document.c_str()));
+    CHECK(sorted(cpmml::bind::instantiated_derived_fields(xml.child("PMML").child("RegressionModel"))) == expected);
+    const std::string path = write_document(document);
+    const std::unique_ptr<InternalEvaluator> evaluator = ModelBuilder::build(path, false);
+    std::remove(path.c_str());
+    const auto* regression = dynamic_cast<const ModelEvaluator<RegressionModel>*>(evaluator.get());
+    CHECK(regression != nullptr);
+    if (regression) CHECK(sorted(regression->model.derivedfields_dag) == expected);
+    // s = "abc" is no double: a, a&b and d would fail the record (D42).
+    // JPMML 1.7.7 alike: y = 3, o = 2 (probe
+    // p6l/p6_38_td_referenced_only/probe/names.pmml).
+    const cpmml::Model model = load(document);
+    cpmml::Input in;
+    in["s"] = std::string("abc");
+    in["x"] = std::string("1");
+    CHECK(model.evaluate(in).as_double() == 3.0);
+  }
+  // The same in segments (the MiningModel reads its segments' bodies,
+  // segment_needs; each tree takes the load's memo): d2 is read by a tree's
+  // predicate, a>b by the second Segment's predicate; a&b and d only in the
+  // first tree's Extension and in modelName attributes.
+  const std::string tree_ms =
+      R"(<MiningSchema><MiningField name="x"/><MiningField name="s"/><MiningField name="y" usageType="target"/></MiningSchema>)";
+  const std::string forest = head + R"(
+  <MiningModel functionName="regression" modelName="d">)" + ms + R"(
+    <Segmentation multipleModelMethod="sum">
+      <Segment id="t1"><True/>
+        <TreeModel functionName="regression" modelName="a&amp;b">
+          <Extension name="d"><SimplePredicate field="a&amp;b" operator="lessThan" value="1"/><FieldRef field="d"/></Extension>)" +
+                             tree_ms + R"(
+          <Node score="0"><True/><Node score="1"><SimplePredicate field="d2" operator="lessThan" value="1"/></Node><Node score="2"><True/></Node></Node>
+        </TreeModel>
+      </Segment>
+      <Segment id="t2"><SimplePredicate field="a&gt;b" operator="greaterThan" value="0"/>
+        <TreeModel functionName="regression">)" +
+                             tree_ms + R"(
+          <Node score="10"><True/><Node score="20"><SimplePredicate field="x" operator="lessThan" value="1"/></Node></Node>
+        </TreeModel>
+      </Segment>
+    </Segmentation>
+  </MiningModel>
+</PMML>)";
+  {
+    pugi::xml_document xml;
+    CHECK(xml.load_string(forest.c_str()));
+    const pugi::xml_node mining = xml.child("PMML").child("MiningModel");
+    CHECK(sorted(cpmml::bind::instantiated_derived_fields(mining)) == expected);
+    const pugi::xml_node t1 = mining.child("Segmentation").child("Segment");
+    CHECK(cpmml::bind::instantiated_derived_fields(t1.child("TreeModel")) == std::vector<std::string>{"d2"});
+    CHECK(cpmml::bind::instantiated_derived_fields(t1.next_sibling("Segment").child("TreeModel")).empty());
+    const std::string path = write_document(forest);
+    const std::unique_ptr<InternalEvaluator> evaluator = ModelBuilder::build(path, false);
+    std::remove(path.c_str());
+    const auto* ensemble = dynamic_cast<const ModelEvaluator<EnsembleModel>*>(evaluator.get());
+    CHECK(ensemble != nullptr);
+    if (ensemble) {
+      CHECK(sorted(ensemble->model.derivedfields_dag) == expected);
+      // The first tree could instantiate d2 itself (its MiningSchema lists
+      // x) and reads the MiningModel's instance (segment_dag empty), as in
+      // derived_referenced_forest.
+      CHECK(ensemble->model.ensemble.size() == 2);
+      if (ensemble->model.ensemble.size() == 2) {
+        CHECK(ensemble->model.ensemble[0].model->derivedfields_dag == std::vector<std::string>{"d2"});
+        CHECK(ensemble->model.ensemble[1].model->derivedfields_dag.empty());
+        for (const Segment& segment : ensemble->model.ensemble) CHECK(segment.model->segment_dag.empty());
+      }
+    }
+    // JPMML 1.7.7: y = 21 for s = "2", x = 0.25 and for s = "z", x = -0.5
+    // (probe names_seg.pmml).
+    const cpmml::Model model = load(forest);
+    cpmml::Input in;
+    in["s"] = std::string("z");
+    in["x"] = std::string("-0.5");
+    CHECK(model.evaluate(in).as_double() == 21.0);
+  }
+
+  // A segment's MiningField is a reference to the field of its MiningModel
+  // it names, whatever its attributes (FieldScope.html: "For sub-models,
+  // their MiningSchema can refer to any fields defined within the parent
+  // model's scope, including ... DerivedFields defined in the
+  // LocalTransformations of the parent model"; "Within a model element, all
+  // data must flow in through its MiningSchema"): the MiningModel
+  // instantiates its local e (a double over s) for the segment, which reads
+  // nothing else of it, so s = "abc" is an invalid record, as on base
+  // c1da47d. JPMML 1.7.7 evaluates a field only when a value is read and
+  // scores y = 2 (probes segms0.pmml, segms104.pmml): D86. The segment
+  // MiningField's treatments are not applied (B83, open); segment_needs
+  // compares only its optype.
+  for (const std::string& attributes :
+       {std::string(), std::string(R"( optype="continuous" invalidValueTreatment="asMissing" missingValueReplacement="5" usageType="supplementary")")}) {
+    const std::string segms = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="s" optype="categorical" dataType="string"/>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>
+  <MiningModel functionName="regression">)" + ms + R"(
+    <LocalTransformations><DerivedField name="e" )" + fail_s + R"(</LocalTransformations>
+    <Segmentation multipleModelMethod="selectFirst"><Segment id="1"><True/>
+      <RegressionModel functionName="regression">
+        <MiningSchema><MiningField name="x"/><MiningField name="e")" + attributes + R"(/><MiningField name="y" usageType="target"/></MiningSchema>
+        <RegressionTable intercept="1"><NumericPredictor name="x" coefficient="1"/></RegressionTable>
+      </RegressionModel></Segment></Segmentation>
+  </MiningModel>
+</PMML>)";
+    pugi::xml_document xml;
+    CHECK(xml.load_string(segms.c_str()));
+    CHECK(cpmml::bind::instantiated_derived_fields(xml.child("PMML").child("MiningModel")) ==
+          std::vector<std::string>{"e"});
+    const cpmml::Model model = load(segms);
+    cpmml::Input in;
+    in["s"] = std::string("abc");
+    in["x"] = std::string("1");
+    bool invalid = false;
+    try {
+      model.evaluate(in);
+    } catch (const cpmml::InvalidValueException&) {
+      invalid = true;
+    }
+    CHECK(invalid);
+    in["s"] = std::string("2");
+    CHECK(model.evaluate(in).as_double() == 2.0);
   }
 }
 
@@ -5036,6 +5615,9 @@ int main() {
   ordinal_numeric_order();
   categorical_ordering();
   dag_dropped_input_order();
+  derived_referenced_only();
+  derived_referenced_forest();
+  derived_referenced_names();
   document_empty_cells();
   prepare_results();
   nan_value_lists();

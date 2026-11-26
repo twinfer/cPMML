@@ -209,6 +209,8 @@ class LoadScope {
     explicit Active(const LoadScope& scope)
         : scope_(scope), previous_(current()), previous_texts_(xml::TextContent::current()) {
       current() = &scope;
+      // P6.38: what each segment references, read once per load.
+      memo_.emplace(scope.references_);
       // The engine reads element text as the binder does (P6.20, B72).
       if (const xml::TextContent* t = scope.binder_.text_content()) xml::TextContent::current() = t;
     }
@@ -224,10 +226,12 @@ class LoadScope {
     const LoadScope& scope_;
     const LoadScope* previous_;
     const xml::TextContent* previous_texts_;
+    std::optional<ReferenceMemo::Active> memo_;
   };
 
  private:
   std::string_view text_;  // the engine's document text, valid while the model is built
+  mutable ReferenceMemo references_;  // bind/evaluation_order.h, while Active
   Binder binder_;
   mutable std::unique_ptr<pugi::xml_document> blanks_doc_;  // lone_blanks, parsed on demand
   mutable std::vector<TdCategoryRead> td_category_reads_;   // P6.6b
@@ -409,13 +413,23 @@ inline void check_categorical_ordering(const XmlNode& at, const std::string& ele
     if (!scope->view()) scope->note_td_ordering(LoadScope::TdOrdering{at.xml(), from.xml(), element, name});
     return;
   }
-  if (is_categorical_field(b)) throw cpmml::ParsingException(categorical_ordering_message(at, element, name));
+  // P6.38, decision (13v): in a LocalTransformations DerivedField that no
+  // model element instantiates (bind/evaluation_order.h local_instantiated:
+  // none references it, directly or through other DerivedFields, or one of
+  // its inputs is not there) the ordering is never evaluated.
+  if (is_categorical_field(b)) {
+    if (const pugi::xml_node local = local_derived_field(from.xml()); local && !local_instantiated(local)) return;
+    throw cpmml::ParsingException(categorical_ordering_message(at, element, name));
+  }
 }
 
 // P6.22, (10m): the TD orderings check_categorical_ordering recorded, in the
 // view of the model element `model`, for each TD DerivedField the model
 // evaluates: `evaluated` is its DAG (core/dagbuilder.h, the rule of
-// bind/evaluation_order.h: a DerivedField every input of which, followed
+// bind/evaluation_order.h: a DerivedField the model element references,
+// directly, through other DerivedFields or for one of its segments (P6.38,
+// decision (13v); FieldScope.html: "instantiated in a model element when it
+// is referenced in the model element"), every input of which, followed
 // through other DerivedFields, its MiningSchema lists; FieldScope.html, TD
 // DerivedFields "instantiated inside a model element ... can only reference:
 // MiningFields from the MiningSchema of that model element"), `local` the

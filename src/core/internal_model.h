@@ -108,7 +108,7 @@ class InternalModel {
         target(get_target(node, mining_schema, this->transformation_dictionary, mining_function)),
         output(get_output(node, indexer, target_field.name)),
         base_sample(create_basesample(indexer)),
-        derivedfields_dag(DagBuilder::build(mining_schema, this->transformation_dictionary)),
+        derivedfields_dag(DagBuilder::build(mining_schema, this->transformation_dictionary, node.xml())),
         local_derivedfields(get_local_derivedfields(node)),
         is_scorable(check_scorable(node)) {
     // P6.22, (10m): the orderings, in the TD DerivedFields this model

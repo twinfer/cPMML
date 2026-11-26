@@ -2209,7 +2209,11 @@ class Binder {
     } else if (is_categorical_field(field)) {
       // P6.22 (decided 2026-11-21, (9k)): DataDictionary.html "Categorical
       // field values can only be tested for equality", a load error (the
-      // engine's: fn/apply_node.h, core/predicatebuilder.h).
+      // engine's: fn/apply_node.h, core/predicatebuilder.h). P6.38, decision
+      // (13v): a LocalTransformations DerivedField no model element
+      // instantiates (bind/evaluation_order.h local_instantiated: none
+      // references it, or one of its inputs is not there) orders nothing.
+      if (const pugi::xml_node local = local_derived_field(node); local && !local_instantiated(local)) return;
       error(code::kCategoricalOrdering, ctx, node, what + ": " + categorical_ordering(field->name));
       return;
     }
@@ -3472,7 +3476,8 @@ class Binder {
   // The TD orderings check_order_operand deferred (P6.22, decision (10m)):
   // an error for each model element of the document that evaluates the
   // DerivedField the ordering is in (evaluated_derived_fields, the engine's
-  // rule) and whose view of the field (view_of, as flush_td_category_blanks
+  // rule: since P6.38 only where the model element references it) and whose
+  // view of the field (view_of, as flush_td_category_blanks
   // reads it) is categorical, or, in a document without models, when the
   // DataField is (the engine's: load_scope.h check_td_orderings_in).
   // Report mode only: in Load mode the engine raises the error itself.
@@ -3549,56 +3554,17 @@ class Binder {
       return std::strcmp(local.attribute("optype").value(), "categorical") == 0;
     return is_categorical_field(view_of(from, name, s.element));
   }
-  // Design item P6.22, decision (10m): the DerivedFields the engine
-  // evaluates for the model element of `s`, by the rule its DAG builder
-  // uses (bind/evaluation_order.h, core/dagbuilder.h): a DerivedField of the
-  // model's dictionary (dictionary_field) whose every input
+  // Design items P6.22, decision (10m), and P6.38, decision (13v): the
+  // DerivedFields the engine evaluates for the model element of `s`, by the
+  // rule its DAG builder uses (bind/evaluation_order.h, core/dagbuilder.h): a
+  // DerivedField of the model's dictionary (dictionary_field) that the model
+  // element references (referenced_names: directly, through a DerivedField
+  // it evaluates, or as a need of one of its segments) and whose every input
   // (expression_inputs, the engine's Expression::inputs) is a DerivedField
   // of that dictionary the model evaluates or a field its MiningSchema
   // lists (MiningSchema::references: any MiningField, DataField or not).
-  std::vector<std::string> evaluated_derived_fields(const Scope& s) const {
-    std::vector<std::string> names;
-    for (const auto& [name, binding] : document_->td_fields) names.push_back(name);
-    for (const Scope* c = &s;; c = c->enclosing) {
-      for (pugi::xml_node df : c->element.child("LocalTransformations").children("DerivedField"))
-        names.emplace_back(df.attribute("name").value());
-      if (!c->enclosing || c->enclosing->kind != Scope::Kind::Model ||
-          std::strcmp(c->enclosing->element.name(), "MiningModel") != 0)
-        break;
-    }
-    std::unordered_set<std::string> listed;
-    for (pugi::xml_node mf : s.element.child("MiningSchema").children("MiningField"))
-      listed.insert(mf.attribute("name").value());
-    return evaluation_order(
-        names,
-        [&](const std::string& name) {
-          std::vector<std::string> inputs;
-          expression_inputs(dictionary_field(s, name), inputs);
-          return inputs;
-        },
-        [&](const std::string& name) { return static_cast<bool>(dictionary_field(s, name)); },
-        [&](const std::string& name) { return listed.count(name) > 0; },
-        // A cycle is E-CYCLE (check_cycles); here the field is dropped.
-        [](const std::string&) {});
-  }
-  // The names the expression of the DerivedField `derived` reads, as the
-  // engine's Expression::inputs has them: the field of a FieldRef,
-  // NormContinuous, NormDiscrete, Discretize and FieldColumnPair, a
-  // TextIndex's textField, under any Apply (src/expression/*.h).
-  static void expression_inputs(pugi::xml_node node, std::vector<std::string>& inputs) {
-    for (pugi::xml_node c = node.first_child(); c; c = c.next_sibling()) {
-      if (c.type() != pugi::node_element) continue;
-      const std::string_view n = c.name();
-      if (n == "Extension" || n == "Value" || n == "InlineTable" || n == "TableLocator" || n == "DiscretizeBin" ||
-          n == "TextIndexNormalization")
-        continue;
-      if (n == "FieldRef" || n == "NormContinuous" || n == "NormDiscrete" || n == "Discretize" ||
-          n == "FieldColumnPair")
-        inputs.emplace_back(c.attribute("field").value());
-      else if (n == "TextIndex")
-        inputs.emplace_back(c.attribute("textField").value());
-      expression_inputs(c, inputs);
-    }
+  static std::vector<std::string> evaluated_derived_fields(const Scope& s) {
+    return instantiated_derived_fields(s.element);
   }
   // Decided 2026-11-21, (h): a string value of `element` (a Constant, a
   // Discretize, a MapValues, a FieldRef's or an `if` Apply's mapMissingTo or

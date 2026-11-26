@@ -1,6 +1,6 @@
 # Binder report-mode baseline (test/bind_report.cc, docs/design/typed-core.md §3.7).
 # Regenerate with: bind_report.exe <source-dir> --update
-# documents: 652
+# documents: 659
 # E-REQUIRED: 1
 # E-SCOPE-UNRESOLVED: 1
 # E-TYPE-PARAM: 5
@@ -8,7 +8,7 @@
 # U-ELEMENT: 25
 # W-BAYES-DERIVED: 3
 # W-CAST-LOSSY: 115
-# W-CAST-NARROWING: 69
+# W-CAST-NARROWING: 79
 # W-CATEGORY-TRAILING-BLANKS: 229
 # W-FORWARD-REF: 10
 # W-NAME-SHADOWS-MININGFIELD: 7
@@ -204,6 +204,16 @@ test/data/model/fix_derived_cast_novalue.zip:17	W-CAST-NARROWING	1		DerivedField
 test/data/model/fix_derived_cast_novalue.zip:18	W-CAST-NARROWING	1		DerivedField "tgi": declares integer over an expression of type double: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_derived_string_input_cast.zip:10	W-CAST-NARROWING	1		DerivedField "dd": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_derived_string_input_cast.zip:11	W-CAST-NARROWING	1		DerivedField "db": declares boolean over an expression of type string: the cast can fail at runtime (§2.6, Q2)
+test/data/model/fix_derived_unreferenced_chain.zip:16	W-CAST-NARROWING	1		DerivedField "d": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)
+test/data/model/fix_derived_unreferenced_local.zip:29	W-CAST-NARROWING	1	RegressionModel	DerivedField "d": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)
+test/data/model/fix_derived_unreferenced_names.zip:20	W-CAST-NARROWING	1		DerivedField "a&b": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)
+test/data/model/fix_derived_unreferenced_names.zip:21	W-CAST-NARROWING	1		DerivedField "d": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)
+test/data/model/fix_derived_unreferenced_names.zip:22	W-CAST-NARROWING	1		DerivedField "a": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)
+test/data/model/fix_derived_unreferenced_names_segment.zip:17	W-CAST-NARROWING	1		DerivedField "a&b": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)
+test/data/model/fix_derived_unreferenced_names_segment.zip:18	W-CAST-NARROWING	1		DerivedField "d": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)
+test/data/model/fix_derived_unreferenced_nested.zip:20	W-CAST-NARROWING	1		DerivedField "d": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)
+test/data/model/fix_derived_unreferenced_nested.zip:30	W-CAST-NARROWING	1	MiningModel	DerivedField "z": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)
+test/data/model/fix_derived_unreferenced_td.zip:18	W-CAST-NARROWING	1		DerivedField "d": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_derivedfield_shadow.zip:26	W-NAME-SHADOWS-TD	1	RegressionModel "Shadow"	DerivedField "d": LocalTransformations DerivedField name "d" is already a TransformationDictionary DerivedField (FieldScope.html: LocalTransformations names "must be unique from any other names in their scope"; accepted, P2.1)
 test/data/model/fix_document_category_constant_trailing_blanks.zip:9	W-CATEGORY-TRAILING-BLANKS	1		Constant in DerivedField "td": Apply "equal" Constant="a " of categorical string field "c" has trailing blanks (DataDictionary.html: "categorical values in PMML must not have trailing blanks"); it is read as "a", as the input is, unless its table already has that key (P6.6b, D62)
 test/data/model/fix_document_category_constant_trailing_blanks.zip:18	W-CATEGORY-TRAILING-BLANKS	1	RegressionModel	Constant in OutputField "o_eq": Apply "equal" Constant="a " of categorical string field "c" has trailing blanks (DataDictionary.html: "categorical values in PMML must not have trailing blanks"); it is read as "a", as the input is, unless its table already has that key (P6.6b, D62)
