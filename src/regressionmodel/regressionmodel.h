@@ -43,9 +43,21 @@ class RegressionModel : public InternalModel {
                   const TransformationDictionary& transformationDictionary, const std::shared_ptr<Indexer>& indexer)
       : InternalModel(node, data_dictionary, transformationDictionary, indexer),
         normalization_methodtype(NormalizationMethodType::read(node)),
-        regression_normalization(SingleNormalizationMethodBuilder::build(normalization_methodtype)),
-        classification_normalization(MultiNormalizationMethodBuilder::build(
-            normalization_methodtype, target_field.optype.value == OpType::OpTypeValue::ORDINAL)),
+        // P6.43 (B112): a classification model builds only its categorical
+        // normalization and a regression model only its continuous one.
+        // Building both refused every method valid for one function and not
+        // the other: simplemax under classification (it has no regression
+        // row) and exp under regression (no classification row), both listed
+        // by Regression.html's "Valid combinations" table. Any other
+        // functionName builds both, as before (score_raw refuses it).
+        regression_normalization(mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION
+                                     ? std::function<double(const double&)>()
+                                     : SingleNormalizationMethodBuilder::build(normalization_methodtype)),
+        classification_normalization(mining_function.value == MiningFunction::MiningFunctionType::REGRESSION
+                                         ? std::function<std::vector<double>(const std::vector<double>&)>()
+                                         : MultiNormalizationMethodBuilder::build(
+                                               normalization_methodtype,
+                                               target_field.optype.value == OpType::OpTypeValue::ORDINAL)),
         regression_tables(RegressionTable::to_regressiontables(node.get_childs("RegressionTable"), indexer)) {
     if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION) {
       for (const auto& regression_table : regression_tables) {
@@ -97,6 +109,9 @@ class RegressionModel : public InternalModel {
         return std::make_unique<InternalScore>(regressed_value);
       case MiningFunction::MiningFunctionType::CLASSIFICATION:
         scores = classification_normalization(get_scores(sample));
+        // An undefined normalization (simplemax over a sum of 0 or an infinite
+        // sum) gives no prediction, as a missing input does (P6.43, D91).
+        if (scores.empty()) return std::make_unique<InternalScore>();
         regressed_value = *std::max_element(scores.begin(), scores.end());
         return std::make_unique<RegressionScore>(get_class(scores), regressed_value, classes, scores);
       default:
@@ -109,8 +124,11 @@ class RegressionModel : public InternalModel {
     switch (mining_function.value) {
       case MiningFunction::MiningFunctionType::REGRESSION:
         return java::double_text(regression_normalization(regression_tables[0].score(sample)));
-      case MiningFunction::MiningFunctionType::CLASSIFICATION:
-        return get_class(classification_normalization(get_scores(sample)));
+      case MiningFunction::MiningFunctionType::CLASSIFICATION: {
+        const std::vector<double> scores = classification_normalization(get_scores(sample));
+        if (scores.empty()) return "";  // undefined normalization: no prediction (P6.43, D91)
+        return get_class(scores);
+      }
       default:
         throw cpmml::ParsingException(mining_function.to_string() + "not available in RegressionModel");
     }

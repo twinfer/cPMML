@@ -6015,6 +6015,89 @@ static void target_of_prediction() {
   CHECK(load(text_model).output_name() == "sentiment");
 }
 
+// P6.43 (B112, B113, D91): RegressionModel@normalizationMethod per
+// Regression.html's "Valid combinations" table. Regression: none,
+// softmax/logit, exp, probit, cloglog, loglog, cauchit ("regression other 1
+// ERROR": simplemax); classification: every method but exp ("classification
+// other any ERROR"; the link methods and softmax on any target as before,
+// simplemax on any categorical or ordinal target, as softmax). Each pair
+// built only the normalization of its own functionName after B112: simplemax
+// under classification and exp under regression were refused because the
+// other builder ran too. simplemax over a sum of 0 or an infinite sum gives
+// no prediction (D91), and loglog is exp(-exp(-y)) (B113).
+static void regression_normalizations() {
+  const auto reg = [](const std::string& method) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary><DataField name="x" optype="continuous" dataType="double"/><DataField name="y" optype="continuous" dataType="double"/></DataDictionary>
+  <RegressionModel functionName="regression" normalizationMethod=")" +
+           method + R"("><MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+  <RegressionTable intercept="0"><NumericPredictor name="x" coefficient="1"/></RegressionTable></RegressionModel></PMML>)";
+  };
+  const auto cls = [](const std::string& method, const std::string& optype) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary><DataField name="x" optype="continuous" dataType="double"/><DataField name="y" optype=")" +
+           optype + R"(" dataType="string"><Value value="a"/><Value value="b"/><Value value="c"/></DataField></DataDictionary>
+  <RegressionModel functionName="classification" normalizationMethod=")" +
+           method + R"("><MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+  <Output><OutputField name="p_c" feature="probability" value="c" dataType="double"/></Output>
+  <RegressionTable targetCategory="a" intercept="0"><NumericPredictor name="x" coefficient="1"/></RegressionTable>
+  <RegressionTable targetCategory="b" intercept="1"/><RegressionTable targetCategory="c" intercept="0"/></RegressionModel></PMML>)";
+  };
+  for (const char* method : {"none", "softmax", "logit", "probit", "cloglog", "exp", "loglog", "cauchit"})
+    CHECK(load_error(reg(method)).empty());
+  CHECK(contains(load_error(reg("simplemax")), "normalizationMethod=\"simplemax\" does not apply to functionName=\"regression\""));
+  for (const char* optype : {"categorical", "ordinal"}) {
+    for (const char* method : {"none", "simplemax", "softmax", "logit", "probit", "cloglog", "loglog", "cauchit"})
+      CHECK(load_error(cls(method, optype)).empty());
+    CHECK(contains(load_error(cls("exp", optype)), "normalizationMethod=\"exp\" does not apply to functionName=\"classification\""));
+  }
+  const auto predicts = [](const std::string& document, const std::string& x) {
+    cpmml::Model model = load(document);
+    const auto result = model.evaluate(cpmml::Input{{"x", x}});
+    return result.empty() ? std::string("N/A") : result.as_string();
+  };
+  // y = (x, 1, 0): simplemax p = y / (x + 1).
+  CHECK(predicts(cls("simplemax", "categorical"), "2") == "a");   // 2/3, 1/3, 0
+  CHECK(predicts(cls("simplemax", "categorical"), "-0.5") == "b");  // -1, 2, 0 (sum 0.5)
+  CHECK(predicts(cls("simplemax", "categorical"), "-3") == "a");  // 1.5, -0.5, 0 (sum -2)
+  CHECK(predicts(cls("simplemax", "categorical"), "-1") == "N/A");  // sum 0: undefined
+  CHECK(predicts(cls("simplemax", "categorical"), "INF") == "N/A");  // inf / inf: undefined
+  CHECK(predicts(cls("simplemax", "ordinal"), "-1") == "N/A");
+  // 0 / -2 is the probability 0, one zero (XML Schema Part 2 §3.2.5), not -0.
+  {
+    cpmml::Model model = load(cls("simplemax", "categorical"));
+    const auto outputs = model.evaluate(cpmml::Input{{"x", "-3"}}).num_outputs();
+    CHECK(outputs.count("p_c") == 1 && outputs.at("p_c") == 0 && !std::signbit(outputs.at("p_c")));
+  }
+  // The same through a segment's predicted value (Segment::predict, the path
+  // selectAll reads): no prediction is written null.
+  {
+    std::string segment = cls("simplemax", "categorical");
+    segment = segment.substr(segment.find("<RegressionModel"));
+    segment = segment.substr(0, segment.find("</PMML>"));
+    const std::string mining = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary><DataField name="x" optype="continuous" dataType="double"/><DataField name="y" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/><Value value="c"/></DataField></DataDictionary>
+  <MiningModel functionName="classification"><MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+  <Segmentation multipleModelMethod="selectAll"><Segment><True/>)" + segment + R"(</Segment></Segmentation></MiningModel></PMML>)";
+    CHECK(predicts(mining, "2") == "[a]");
+    CHECK(predicts(mining, "-1") == "[null]");
+  }
+  // exp: exp(y), +INF past the double range; loglog: exp(-exp(-y)), so
+  // 0.69220062755534635 at y = 1 and 0.06598803584531254 at y = -1 (the mirror
+  // image exp(-exp(y)) swaps them), to within a few ulp (libm's exp).
+  const auto near = [](const std::string& text, double expected) {
+    const double v = std::stod(text);
+    return std::abs(v - expected) <= 1e-15 * std::abs(expected);
+  };
+  CHECK(near(predicts(reg("exp"), "1"), 2.718281828459045));
+  CHECK(predicts(reg("exp"), "710") == "Infinity");
+  CHECK(near(predicts(reg("loglog"), "1"), 0.69220062755534635));
+  CHECK(near(predicts(reg("loglog"), "-1"), 0.06598803584531254));
+}
+
 int main() {
   segment_scope_fields();
   bound_predicates();
@@ -6062,6 +6145,7 @@ int main() {
   one_entry_per_class();
   duplicate_category_merges();
   target_of_prediction();
+  regression_normalizations();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;

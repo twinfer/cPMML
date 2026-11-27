@@ -16,7 +16,12 @@
  * @class SingleNormalizationMethodBuilder
  *
  * Factory class building the normalization method for a RegressionModel
- * predicting a continuous variable.
+ * predicting a continuous variable (functionName="regression").
+ *
+ * Regression.html, "Valid combinations": regression with none, softmax/logit,
+ * exp, probit, cloglog, loglog or cauchit and 1 RegressionTable; "regression
+ * other 1 ERROR". simplemax, the one other method of
+ * REGRESSIONNORMALIZATIONMETHOD, is therefore a load error (P6.43).
  */
 class SingleNormalizationMethodBuilder {
  public:
@@ -38,6 +43,10 @@ class SingleNormalizationMethodBuilder {
         return single_loglog;
       case NormalizationMethodType::NormalizationMethodTypeValue::CAUCHIT:
         return single_cauchit;
+      case NormalizationMethodType::NormalizationMethodTypeValue::SIMPLEMAX:
+        throw cpmml::ParsingException(
+            "RegressionModel: normalizationMethod=\"simplemax\" does not apply to functionName=\"regression\" "
+            "(Regression.html, Valid combinations: \"regression other 1 ERROR\")");
       default:
         throw cpmml::ParsingException("Incorrect normalization method");
     }
@@ -48,7 +57,13 @@ class SingleNormalizationMethodBuilder {
  * @class MultiNormalizationMethodBuilder
  *
  * Factory class building the normalization method for a RegressionModel
- * predicting a categorical variable.
+ * predicting a categorical variable (functionName="classification").
+ *
+ * Regression.html, "Valid combinations": softmax and simplemax for "a
+ * categorical target with 2 or more categories", none, and the link methods
+ * logit, probit, cauchit, cloglog, loglog; "classification other any ERROR".
+ * exp, the one method with no classification row, is therefore a load error
+ * (P6.43).
  */
 class MultiNormalizationMethodBuilder {
  public:
@@ -77,6 +92,10 @@ class MultiNormalizationMethodBuilder {
         return ordinal_loglog;
       case NormalizationMethodType::NormalizationMethodTypeValue::CAUCHIT:
         return ordinal_cauchit;
+      case NormalizationMethodType::NormalizationMethodTypeValue::EXP:
+        throw cpmml::ParsingException(
+            "RegressionModel: normalizationMethod=\"exp\" does not apply to functionName=\"classification\" "
+            "(Regression.html, Valid combinations: \"classification other any ERROR\")");
       default:
         throw cpmml::ParsingException("Incorrect normalization method");
     }

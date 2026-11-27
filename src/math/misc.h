@@ -36,7 +36,9 @@ inline double _exp(const double a) { return std::exp(a); }
 
 inline double cloglog(const double a) { return 1 - std::exp(-std::exp(a)); }
 
-inline double loglog(const double a) { return std::exp(-std::exp(a)); }
+// loglog, Regression.html: "p1 = exp( -exp( -y1 ) )" and "F(y) = exp(
+// -exp(-y) )"; it was exp(-exp(y)), the mirror image (P6.43, B113).
+inline double loglog(const double a) { return std::exp(-std::exp(-a)); }
 
 inline double cauchit(const double a) { return 0.5 + (1 / M_PI) * atan(a); }
 

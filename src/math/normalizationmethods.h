@@ -40,14 +40,29 @@ inline std::vector<double> categorical_softmax(const std::vector<double>& values
   return result;
 }
 
+/**
+ * simplemax, Regression.html: "p_j = y_j / ( Sum[i = 1 to N]( y_i ) )", the
+ * formula as written for any sum it is defined for, a negative one included
+ * (the probabilities may then be negative or above 1; JPMML 1.7.7 alike).
+ * Over a sum of 0 (0/0 or y_j/0) or a sum that is not finite (an infinite
+ * y_j: inf/inf) the quotient is undefined and the result is empty: the model
+ * gives no prediction (P6.43, D91; JPMML fails the record on a sum of 0 and
+ * gives an infinite y_j the probability NaN). It returned all-zero
+ * probabilities for a sum of 0, a silent fallback. A zero quotient is written
+ * +0: 0 / -2 is the probability 0, XML Schema Part 2 (Second Edition) §3.2.5
+ * double "there is only one NaN and only one zero" (JPMML writes 0.0).
+ */
 inline std::vector<double> categorical_simplemax(const std::vector<double>& values) {
-  std::vector<double> result;
   double sum = 0;
-
   for (const auto& value : values) sum += value;
-  if (sum == 0) return std::vector<double>(values.size(), 0.0);  // avoid 0/0 → NaN
+  if (sum == 0 || !std::isfinite(sum)) return {};
 
-  for (const auto& value : values) result.push_back(value / sum);
+  std::vector<double> result;
+  result.reserve(values.size());
+  for (const auto& value : values) {
+    const double p = value / sum;
+    result.push_back(p == 0 ? 0.0 : p);
+  }
 
   return result;
 }
