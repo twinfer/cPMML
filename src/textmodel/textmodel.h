@@ -45,7 +45,9 @@ class TextEvaluator : public InternalEvaluator {
   std::string target_field_name;
 
   std::vector<std::string> vocabulary;
-  std::unordered_map<std::string, size_t> vocab_index;
+  // A term to its columns of the DocumentTermMatrix (P6.51, B124): every
+  // position the term holds in the TextDictionary's Array, in order.
+  std::unordered_map<std::string, std::vector<size_t>> vocab_index;
   Eigen::MatrixXd doc_matrix;  // n_docs × n_terms
   std::vector<std::string> class_labels;
 
@@ -132,12 +134,23 @@ class TextEvaluator : public InternalEvaluator {
     local_weights = read_enum(tn, "localTermWeights", LOCAL_TERM_WEIGHTS_TABLE, LocalWeights::TERM_FREQUENCY);
   }
 
+  // Design item P6.51 (B124): a term the TextDictionary lists twice is two
+  // columns, and an input term counts in each. Text.html: "The Text
+  // Dictionary contains a list of terms which are referenced in the
+  // successive sections via index mapping"; DocumentTermMatrix: "The columns
+  // refer to the terms as specified in TextDictionary ... Index-matching is
+  // used for all references; this means that the n-th column refers to the
+  // n-th entry in the array in the TextDictionary". The spec states no
+  // uniqueness of the terms (only "The length of the array must match
+  // numberOfTerms"), so the n-th and the m-th entry both being "good" make
+  // columns n and m both the term "good"'s frequency. The map kept the last
+  // position only, so the first column of such a term was never credited.
   void parse_vocabulary(const XmlNode& model) {
     XmlNode arr = model.get_child("TextDictionary").get_child("Array");
     std::vector<std::string> terms = parse_array(arr.value());
     for (size_t i = 0; i < terms.size(); ++i) {
       vocabulary.push_back(terms[i]);
-      vocab_index[terms[i]] = i;
+      vocab_index[terms[i]].push_back(i);
     }
   }
 
@@ -241,7 +254,8 @@ class TextEvaluator : public InternalEvaluator {
       token.erase(std::remove_if(token.begin(), token.end(), [](unsigned char c) { return !std::isalpha(c); }),
                   token.end());
       auto it = vocab_index.find(token);
-      if (it != vocab_index.end()) v[static_cast<Eigen::Index>(it->second)] += 1.0;
+      if (it != vocab_index.end())
+        for (const size_t column : it->second) v[static_cast<Eigen::Index>(column)] += 1.0;
     }
 
     // Apply localTermWeights

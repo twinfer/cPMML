@@ -6402,6 +6402,132 @@ static void neural_network_targets() {
   }
 }
 
+// Design item P6.51 (B123, B124, B125; decision (14w), (21)): entries listed
+// twice. Probes p6s/p6_51_duplicate_entries/probe (as: items as field names;
+// ts: a basket, JPMML 1.7.7 through java/Basket.java; tx; rg). An Item or
+// Itemset id twice replaced the first element silently (base: item_dup
+// scored c at a = 0, b = 1 by the second Item, none at a = 1); JPMML refuses
+// both ("Element Item is not valid"). The references, rule ids and Item
+// values the spec constrains without a merge keep loading (bind_report's
+// W- rule cases); a TextDictionary term twice is two columns (B124).
+static void duplicate_entries() {
+  const auto association = [](const std::string& items, const std::string& itemsets, const std::string& rules,
+                              bool basket) {
+    const std::string dd = basket ? R"(<DataField name="tid" optype="categorical" dataType="string"/>
+<DataField name="item" optype="categorical" dataType="string"/>)"
+                                  : R"(<DataField name="a" optype="continuous" dataType="integer"/>
+<DataField name="b" optype="continuous" dataType="integer"/>
+<DataField name="c" optype="continuous" dataType="integer"/>)";
+    const std::string mining = basket ? R"(<MiningField name="tid" usageType="group"/><MiningField name="item"/>)"
+                                      : R"(<MiningField name="a"/><MiningField name="b"/><MiningField name="c"/>)";
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML version="4.4" xmlns="http://www.dmg.org/PMML-4_4"><Header/>
+<DataDictionary>)" +
+           dd + R"(</DataDictionary>
+<AssociationModel functionName="associationRules" numberOfTransactions="10" minimumSupport="0.1" minimumConfidence="0.1" numberOfItems="3" numberOfItemsets="3" numberOfRules="2">
+<MiningSchema>)" +
+           mining + R"(</MiningSchema>
+<Output><OutputField name="rid" feature="entityId" rank="1" dataType="string" optype="categorical" algorithm="recommendation"/></Output>
+)" + items +
+           itemsets + rules + "</AssociationModel></PMML>";
+  };
+  const std::string items = R"(<Item id="1" value="a"/><Item id="2" value="b"/><Item id="3" value="c"/>)";
+  const std::string itemsets =
+      R"(<Itemset id="A"><ItemRef itemRef="1"/></Itemset><Itemset id="B"><ItemRef itemRef="2"/></Itemset><Itemset id="C"><ItemRef itemRef="3"/></Itemset>)";
+  const std::string r1 = R"(<AssociationRule id="R1" antecedent="A" consequent="C" support="0.5" confidence="0.5"/>)";
+  const std::string r2 = R"(<AssociationRule id="R2" antecedent="B" consequent="C" support="0.5" confidence="0.6"/>)";
+  const auto error_is = [](const std::string& error, const std::string& what) {
+    return contains(error, "E-KEY-DUPLICATE: AssociationModel: " + what) &&
+           contains(error, "one element per id: P6.51, B123");
+  };
+  for (const bool basket : {false, true}) {
+    // item_dup: the Items 1 and 2 of id "1".
+    CHECK(error_is(load_error(association(R"(<Item id="1" value="a"/><Item id="1" value="b"/><Item id="3" value="c"/>)",
+                                          itemsets, r1, basket)),
+                   "Items 1 and 2 name id \"1\" twice (AssociationRules.html: \"Obviously the id of an Item must be "
+                   "unique\""));
+    CHECK(error_is(load_error(association(items + R"(<Item id="2" value="d"/>)", itemsets, r1, basket)),
+                   "Items 2 and 4 name id \"2\" twice"));
+    // itemset_dup.
+    CHECK(error_is(
+        load_error(association(
+            items,
+            R"(<Itemset id="A"><ItemRef itemRef="1"/></Itemset><Itemset id="A"><ItemRef itemRef="2"/></Itemset><Itemset id="C"><ItemRef itemRef="3"/></Itemset>)",
+            r1, basket)),
+        "Itemsets 1 and 2 name id \"A\" twice (AssociationRules.html: Itemset@id \"An identification to "
+        "uniquely identify an Itemset\""));
+    CHECK(error_is(load_error(association(items, itemsets + R"(<Itemset id="B"/>)", r1, basket)),
+                   "Itemsets 2 and 4 name id \"B\" twice"));
+    // An Item id equal to an Itemset id, ids that differ only by blanks or
+    // case: distinct ids (xs:string, each in its own set of elements).
+    CHECK(loads(association(
+        R"(<Item id="A" value="a"/><Item id="A " value="b"/><Item id="a" value="c"/>)",
+        R"(<Itemset id="A"><ItemRef itemRef="A"/></Itemset><Itemset id="C"><ItemRef itemRef="a"/></Itemset>)", r1,
+        basket)));
+    // Loads as before: one ItemRef twice in an Itemset (a set; P6.40's
+    // rule for set members), an unknown ItemRef, two rules of one id, one
+    // rule twice, two Items of one value (W- rule cases in bind_report).
+    CHECK(loads(association(
+        items,
+        R"(<Itemset id="A"><ItemRef itemRef="1"/><ItemRef itemRef="1"/></Itemset><Itemset id="C"><ItemRef itemRef="3"/></Itemset>)",
+        r1, basket)));
+    CHECK(loads(association(
+        items,
+        R"(<Itemset id="A"><ItemRef itemRef="1"/><ItemRef itemRef="9"/></Itemset><Itemset id="C"><ItemRef itemRef="3"/></Itemset>)",
+        r1, basket)));
+    CHECK(loads(association(
+        items, itemsets,
+        r1 + R"(<AssociationRule id="R1" antecedent="B" consequent="C" support="0.5" confidence="0.6"/>)", basket)));
+    CHECK(loads(association(items, itemsets, r1 + r1, basket)));
+    CHECK(loads(association(R"(<Item id="1" value="a"/><Item id="2" value="a"/><Item id="3" value="c"/>)", itemsets,
+                            r1 + r2, basket)));
+  }
+  {
+    // The rules of one id are both evaluated (rule_id_dup: R1 0.5 at a = 1,
+    // R1 0.6 at b = 1, as on base; JPMML refuses the document, D99).
+    cpmml::Model model = load(association(
+        items, itemsets,
+        r1 + R"(<AssociationRule id="R1" antecedent="B" consequent="C" support="0.5" confidence="0.6"/>)", false));
+    CHECK(model.evaluate({{"a", "1"}, {"b", "0"}, {"c", "0"}}).as_string() == "c");
+    CHECK(model.evaluate({{"a", "0"}, {"b", "1"}, {"c", "0"}}).as_string() == "c");
+    // An ItemRef naming no Item in an antecedent: the rule never fires
+    // (itemref_unknown_ant; JPMML alike).
+    cpmml::Model unknown = load(association(
+        items,
+        R"(<Itemset id="A"><ItemRef itemRef="1"/><ItemRef itemRef="9"/></Itemset><Itemset id="C"><ItemRef itemRef="3"/></Itemset>)",
+        r1, false));
+    CHECK(unknown.evaluate({{"a", "1"}, {"b", "0"}, {"c", "0"}}).as_string().empty());
+  }
+
+  // TextModel (B124): terms good, bad, good; documents A (column 1), B
+  // (column 3), C (columns 1 and 3). "good" is both columns 1 and 3 (Text.html
+  // index mapping): C (base: column 3 only, B).
+  const auto text_model = [](const std::string& terms) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML version="4.4" xmlns="http://www.dmg.org/PMML-4_4"><Header/>
+<DataDictionary><DataField name="review" optype="categorical" dataType="string"/>
+<DataField name="label" optype="categorical" dataType="string"><Value value="A"/><Value value="B"/><Value value="C"/></DataField></DataDictionary>
+<TextModel functionName="classification" numberOfTerms="3" numberOfDocuments="3">
+<MiningSchema><MiningField name="review"/><MiningField name="label" usageType="predicted"/></MiningSchema>
+<TextDictionary><Array n="3" type="string">)" +
+           terms + R"(</Array></TextDictionary>
+<TextCorpus><TextDocument id="1"/><TextDocument id="2"/><TextDocument id="3"/></TextCorpus>
+<DocumentTermMatrix><Matrix nbRows="3" nbCols="3"><MatCell row="1" col="1">1.0</MatCell><MatCell row="2" col="3">1.0</MatCell><MatCell row="3" col="1">1.0</MatCell><MatCell row="3" col="3">1.0</MatCell></Matrix></DocumentTermMatrix>
+<TextModelNormalization localTermWeights="termFrequency" documentNormalization="cosine"/>
+<TextModelSimiliarity similarityType="cosine"/>
+<ClassLabels><Array n="3" type="string">A B C</Array></ClassLabels>
+</TextModel></PMML>)";
+  };
+  {
+    cpmml::Model twice = load(text_model("good bad good"));
+    CHECK(twice.evaluate({{"review", "good"}}).as_string() == "C");
+    // Every term once: unchanged.
+    cpmml::Model once = load(text_model("good bad fine"));
+    CHECK(once.evaluate({{"review", "good"}}).as_string() == "A");
+    CHECK(once.evaluate({{"review", "fine"}}).as_string() == "B");
+  }
+}
+
 int main() {
   segment_scope_fields();
   bound_predicates();
@@ -6452,6 +6578,7 @@ int main() {
   regression_normalizations();
   classification_residual_no_distribution();
   neural_network_targets();
+  duplicate_entries();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;

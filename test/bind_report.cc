@@ -1569,6 +1569,144 @@ void rule_cases() {
     expect("ns-root-undeclared", "Namespace constraint: Prefix Declared", "<p:PMML version=\"4.4\"/>", {"E-XML"});
   }
 
+  // ---- P6.51 (B125): entries the spec constrains that the engine reads
+  // without merging: a warning each; the documents load and score as before.
+  {
+    const std::string np_rule =
+        "Regression.html: \"a RegressionTable must not have multiple NumericPredictors with the same name\"";
+    const auto table = [](const std::string& predictors) {
+      return pmml(field("x", "double") + field("z", "double") + field("y", "double"),
+                  "<RegressionModel functionName=\"regression\">\n<MiningSchema>" + mf("x") + mf("z") +
+                      mf("y", "usageType=\"target\"") + "</MiningSchema>\n<RegressionTable intercept=\"0\">" +
+                      predictors + "</RegressionTable>\n</RegressionModel>\n");
+    };
+    const auto np = [](const std::string& name, const std::string& extra = "") {
+      return "<NumericPredictor name=\"" + name + "\" coefficient=\"1\"" + extra + "/>";
+    };
+    expect("numeric-predictor-twice", np_rule, table(np("x") + np("x")), {"W-NUMERIC-PREDICTOR-TWICE"});
+    expect("numeric-predictor-twice-exponent", np_rule, table(np("x") + np("z") + np("x", " exponent=\"2\"")),
+           {"W-NUMERIC-PREDICTOR-TWICE"});
+    expect("numeric-predictor-three-times", np_rule, table(np("x") + np("x") + np("x")),
+           {"W-NUMERIC-PREDICTOR-TWICE", "W-NUMERIC-PREDICTOR-TWICE"});
+    expect("numeric-predictor-once", np_rule, table(np("x") + np("z")), {});
+    // One field in two RegressionTables, and a CategoricalPredictor beside a
+    // NumericPredictor of one name: not two NumericPredictors of one table.
+    expect("numeric-predictor-two-tables", np_rule,
+           pmml(field("x", "double") + field("y", "string", "categorical"),
+                "<RegressionModel functionName=\"classification\">\n<MiningSchema>" + mf("x") +
+                    mf("y", "usageType=\"target\"") +
+                    "</MiningSchema>\n<RegressionTable intercept=\"0\" "
+                    "targetCategory=\"a\">" +
+                    np("x") +
+                    "</RegressionTable><RegressionTable intercept=\"0\" "
+                    "targetCategory=\"b\">" +
+                    np("x") + "</RegressionTable>\n</RegressionModel>\n"),
+           {});
+    {
+      const Binder b(table(np("x") + np("z") + np("x")));
+      const auto& all = b.diagnostics().all();
+      check(all.size() == 1 && all[0].message.find("NumericPredictors 1 and 3 of the table name field \"x\"; both "
+                                                   "terms are summed") != std::string::npos,
+            "numeric-predictor-twice-message", np_rule + "\n" + dump(b));
+    }
+
+    const auto association = [](const std::string& body) {
+      return pmml(field("a", "integer") + field("b", "integer") + field("c", "integer"),
+                  "<AssociationModel functionName=\"associationRules\" numberOfTransactions=\"10\" "
+                  "minimumSupport=\"0.1\" minimumConfidence=\"0.1\" numberOfItems=\"3\" numberOfItemsets=\"3\" "
+                  "numberOfRules=\"2\">\n<MiningSchema>" +
+                      mf("a") + mf("b") + mf("c") + "</MiningSchema>\n" + body + "</AssociationModel>\n");
+    };
+    const std::string items = "<Item id=\"1\" value=\"a\"/><Item id=\"2\" value=\"b\"/><Item id=\"3\" value=\"c\"/>";
+    const std::string sets =
+        "<Itemset id=\"A\"><ItemRef itemRef=\"1\"/></Itemset><Itemset id=\"B\"><ItemRef "
+        "itemRef=\"2\"/></Itemset><Itemset id=\"C\"><ItemRef itemRef=\"3\"/></Itemset>";
+    const auto rule = [](const std::string& attrs) {
+      return "<AssociationRule " + attrs + " support=\"0.5\" confidence=\"0.5\"/>";
+    };
+    const std::string r1 = rule("id=\"R1\" antecedent=\"A\" consequent=\"C\"");
+    const std::string r2 = rule("id=\"R2\" antecedent=\"B\" consequent=\"C\"");
+    const std::string id_rule =
+        "AssociationRules.html: id \"An identification to uniquely identify an association rule\"";
+    const std::string ref_rule =
+        "AssociationRules.html: itemRef \"Contains the identification of an item\"; "
+        "antecedent \"The id value of the itemset\"";
+    const std::string value_rule =
+        "AssociationRules.html: \"an AssocationModel must not have different instances "
+        "of Item where the values of the value, field, and category attribute are all "
+        "the same\"";
+    expect("association-clean", id_rule, association(items + sets + r1 + r2), {});
+    expect("association-rule-id-twice", id_rule,
+           association(items + sets + r1 + rule("id=\"R1\" antecedent=\"B\" consequent=\"C\"")), {"W-RULE-ID-TWICE"});
+    // A rule without id is reported by its position: "1" for the first.
+    expect("association-rule-id-position", id_rule,
+           association(items + sets + rule("antecedent=\"A\" consequent=\"C\"") +
+                       rule("id=\"1\" antecedent=\"B\" consequent=\"C\"")),
+           {"W-RULE-ID-TWICE"});
+    expect("association-rule-id-absent", id_rule,
+           association(items + sets + rule("antecedent=\"A\" consequent=\"C\"") +
+                       rule("antecedent=\"B\" consequent=\"C\"")),
+           {});
+    // One rule twice (the same antecedent and consequent): the spec does not
+    // constrain it.
+    expect("association-rule-pair-twice", id_rule,
+           association(items + sets + r1 + rule("id=\"R2\" antecedent=\"A\" consequent=\"C\"")), {});
+    expect("association-itemref-unknown", ref_rule,
+           association(items +
+                       "<Itemset id=\"A\"><ItemRef itemRef=\"1\"/><ItemRef itemRef=\"9\"/></Itemset>"
+                       "<Itemset id=\"C\"><ItemRef itemRef=\"3\"/></Itemset>" +
+                       r1),
+           {"W-ASSOCIATION-REF-UNKNOWN"});
+    // An Item listed after the Itemsets is not a forward reference (the
+    // schema lists every Item first); an ItemRef naming an Itemset id is no
+    // Item.
+    expect("association-itemref-itemset-id", ref_rule,
+           association(items +
+                       "<Itemset id=\"A\"><ItemRef itemRef=\"C\"/></Itemset><Itemset id=\"C\"><ItemRef "
+                       "itemRef=\"3\"/></Itemset>" +
+                       r1),
+           {"W-ASSOCIATION-REF-UNKNOWN"});
+    expect("association-antecedent-unknown", ref_rule,
+           association(items + sets + rule("id=\"R1\" antecedent=\"Z\" consequent=\"C\"") + r2),
+           {"W-ASSOCIATION-REF-UNKNOWN"});
+    expect("association-both-unknown", ref_rule,
+           association(items + sets + rule("id=\"R1\" antecedent=\"Z\" consequent=\"1\"") + r2),
+           {"W-ASSOCIATION-REF-UNKNOWN", "W-ASSOCIATION-REF-UNKNOWN"});
+    // One ItemRef twice in an Itemset: a set member written twice (P6.40).
+    expect("association-itemref-twice", ref_rule,
+           association(items +
+                       "<Itemset id=\"A\"><ItemRef itemRef=\"1\"/><ItemRef itemRef=\"1\"/></Itemset>"
+                       "<Itemset id=\"C\"><ItemRef itemRef=\"3\"/></Itemset>" +
+                       r1),
+           {});
+    expect(
+        "association-item-value-twice", value_rule,
+        association("<Item id=\"1\" value=\"a\"/><Item id=\"2\" value=\"a\"/><Item id=\"3\" value=\"c\"/>" + sets + r1),
+        {"W-ITEM-VALUE-TWICE"});
+    // The field or the category tells them apart: no warning.
+    expect("association-item-value-field", value_rule,
+           association("<Item id=\"1\" value=\"a\" field=\"a\" category=\"1\"/><Item id=\"2\" value=\"a\" "
+                       "field=\"b\" category=\"1\"/><Item id=\"3\" value=\"a\" field=\"a\" category=\"2\"/><Item "
+                       "id=\"4\" value=\"a\"/>" +
+                       sets + r1),
+           {});
+    expect("association-item-value-field-twice", value_rule,
+           association("<Item id=\"1\" value=\"a\" field=\"a\" category=\"1\"/><Item id=\"2\" value=\"a\" "
+                       "field=\"a\" category=\"1\"/><Item id=\"3\" value=\"c\"/>" +
+                       sets + r1),
+           {"W-ITEM-VALUE-TWICE"});
+    {
+      const Binder b(association(items + sets + r1 + rule("antecedent=\"A\" consequent=\"Z\"") +
+                                 rule("id=\"2\" antecedent=\"B\" consequent=\"C\"")));
+      const std::string d = dump(b);
+      check(codes_of(b) == std::vector<std::string>{"W-ASSOCIATION-REF-UNKNOWN", "W-RULE-ID-TWICE"} &&
+                d.find("consequent \"Z\" names no Itemset of the model") != std::string::npos &&
+                d.find("AssociationRules 2 and 3 have the id \"2\" (rule 2 has no id: its position)") !=
+                    std::string::npos,
+            "association-messages", id_rule + "\n" + d);
+    }
+  }
+
   // ---- types and layout (§3.1, §3.3)
   {
     const Binder b(pmml(kNum, regression(kMining, "<Output><OutputField name=\"o\" feature=\"transformedValue\">" +

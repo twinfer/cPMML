@@ -1,0 +1,7 @@
+review,label
+good,C
+good bad,C
+bad,D
+fine,E
+good good fine,C
+bad fine,E

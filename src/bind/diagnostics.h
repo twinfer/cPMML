@@ -249,6 +249,35 @@ inline constexpr std::string_view kElementForeign = "W-ELEMENT-FOREIGN";
 // elements, as before P6.49. A warning: such documents load (JPMML 1.7.7
 // refuses them).
 inline constexpr std::string_view kNamespaceNotPmml = "W-NAMESPACE-NOT-PMML";
+// A RegressionTable with two NumericPredictors of one name (design item P6.51,
+// B125). Regression.html: "a RegressionTable must not have multiple
+// NumericPredictors with the same name". Both terms are summed, as before
+// (JPMML 1.7.7 alike): no entry replaces another. A warning: such documents
+// load.
+inline constexpr std::string_view kNumericPredictorTwice = "W-NUMERIC-PREDICTOR-TWICE";
+// Two AssociationRules of one id (P6.51, B125, D99): an explicit id, or the
+// position the engine reports for a rule without one ("1" for the first
+// rule). AssociationRules.html: id "An identification to uniquely identify an
+// association rule"; ELEMENT-ID "a value must be unique in a set of elements
+// ... of the same type". Both rules are evaluated and reported (entityId), as
+// before: nothing is keyed by a rule id. A warning: such documents load
+// (JPMML 1.7.7 refuses them, D99).
+inline constexpr std::string_view kRuleIdTwice = "W-RULE-ID-TWICE";
+// An ItemRef naming no Item, or an AssociationRule antecedent or consequent
+// naming no Itemset, of its AssociationModel (P6.51, B125). AssociationRules
+// .html: itemRef "Contains the identification of an item"; antecedent "The id
+// value of the itemset which is the antecedent of the rule" (consequent
+// alike). Scoring is unchanged: a rule whose antecedent holds an unknown
+// item never fires; a record that needs an unknown itemset, or the value of
+// an unknown item of a consequent, fails. A warning: such documents load.
+inline constexpr std::string_view kAssociationRefUnknown = "W-ASSOCIATION-REF-UNKNOWN";
+// Two Items of an AssociationModel with the same value, field and category
+// (P6.51, B125). AssociationRules.html: "an AssocationModel must not have
+// different instances of Item where the values of the value, field, and
+// category attribute are all the same". Both Items are kept (each id is its
+// own item, both present in the same records), as before; JPMML 1.7.7 alike.
+// A warning: such documents load.
+inline constexpr std::string_view kItemValueTwice = "W-ITEM-VALUE-TWICE";
 
 // The binder does not type this element yet.
 inline constexpr std::string_view kUnsupportedElement = "U-ELEMENT";

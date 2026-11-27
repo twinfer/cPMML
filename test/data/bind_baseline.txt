@@ -1,11 +1,11 @@
 # Binder report-mode baseline (test/bind_report.cc, docs/design/typed-core.md §3.7).
 # Regenerate with: bind_report.exe <source-dir> --update
-# documents: 712
+# documents: 713
 # E-REQUIRED: 1
 # E-SCOPE-UNRESOLVED: 1
 # E-TYPE-PARAM: 5
 # E-VALUE-MALFORMED: 1
-# U-ELEMENT: 25
+# U-ELEMENT: 26
 # W-BAYES-DERIVED: 3
 # W-CAST-LOSSY: 115
 # W-CAST-NARROWING: 79
@@ -564,6 +564,7 @@ test/data/model/fix_target_field_segment_undeclared.zip:27	W-SCOPE-IMPLICIT	1	Mi
 test/data/model/fix_target_field_segments.zip:17	W-TARGET-IGNORED	3	MiningModel "m" (+2 more)	Target "x": is not the model's target "y": not applied to the prediction (Targets.html: min, max, rescaleFactor, rescaleConstant and castInteger transform "the predicted value"; P6.42, D90)
 test/data/model/fix_target_field_without_field.zip:18	W-TARGET-IGNORED	1	TreeModel "t"	Target "x": is not the model's target "y": not applied to the prediction (Targets.html: min, max, rescaleFactor, rescaleConstant and castInteger transform "the predicted value"; P6.42, D90)
 test/data/model/fix_td_fieldref_widened_slot.zip:14	W-SLOT-WIDENED	1	RegressionModel	MiningField "j": missingValueReplacement="2.5" is not an integer: the slot of integer field "j" is widened to double (§3.4, N3, D22)
+test/data/model/fix_text_dictionary_term_twice.zip:42	U-ELEMENT	1	TextModel "fix_text_dictionary_term_twice"	ClassLabels: not typed by the binder (no binder rule for it yet); 1 occurrence
 test/data/model/fix_tree_integer_decimal_text.zip:10	W-TEXT-WIDENED	2	TreeModel	SimplePredicate "x": value="2.5" of integer field "x" is an xs:double literal, read as double (§3.4 rule 2, D22)
 test/data/model/fix_typed_derived_conversions.zip:18	W-CAST-NARROWING	1		DerivedField "td": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_typed_derived_conversions.zip:19	W-CAST-LOSSY	1		DerivedField "tf": declares float over an expression of type double: the value is rounded to float (§2.6)

@@ -58,6 +58,7 @@
 #include <pugixml.hpp>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -2909,6 +2910,76 @@ class Binder {
     return s.label;
   }
 
+  // Design item P6.51 (B125): the references and ids of an AssociationModel
+  // the spec constrains and the engine reads without merging, each a warning
+  // (report mode; an Item or Itemset id twice is the engine's load error,
+  // E-KEY-DUPLICATE, B123). AssociationRules.html:
+  //  - "an AssocationModel must not have different instances of Item where
+  //    the values of the value, field, and category attribute are all the
+  //    same" (W-ITEM-VALUE-TWICE; the attributes are xs:string and compared
+  //    as written, an absent one as absent);
+  //  - itemRef "Contains the identification of an item"; antecedent "The id
+  //    value of the itemset which is the antecedent of the rule", consequent
+  //    alike (W-ASSOCIATION-REF-UNKNOWN);
+  //  - AssociationRule@id "An identification to uniquely identify an
+  //    association rule" (W-RULE-ID-TWICE): a rule without id is reported by
+  //    its position among the rules, from 1 (AssociationModel::parse_rules,
+  //    JPMML 1.7.7 alike), so that position counts as its id.
+  // One rule listed twice (the same antecedent and consequent) is not
+  // constrained by the spec: both rules are evaluated, as before.
+  void check_association_entries(const Ctx& ctx, pugi::xml_node model) {
+    std::unordered_set<std::string_view> items, itemsets;
+    std::map<std::tuple<std::string_view, std::optional<std::string_view>, std::optional<std::string_view>>,
+             std::size_t>
+        values;
+    std::size_t position = 0;
+    for (pugi::xml_node item = model.child("Item"); item; item = item.next_sibling("Item")) {
+      items.insert(item.attribute("id").value());
+      const auto key = std::make_tuple(std::string_view(item.attribute("value").value()), attr(item, "field"),
+                                       attr(item, "category"));
+      if (const auto [it, inserted] = values.emplace(key, ++position); !inserted)
+        warning(code::kItemValueTwice, ctx, item,
+                "Items " + std::to_string(it->second) + " and " + std::to_string(position) +
+                    " have the same value, field and category; both are kept (AssociationRules.html: \"an "
+                    "AssocationModel must not have different instances of Item where the values of the value, "
+                    "field, and category attribute are all the same\")");
+    }
+    for (pugi::xml_node set = model.child("Itemset"); set; set = set.next_sibling("Itemset")) {
+      itemsets.insert(set.attribute("id").value());
+      for (pugi::xml_node ref = set.child("ItemRef"); ref; ref = ref.next_sibling("ItemRef"))
+        if (const auto id = attr(ref, "itemRef"); id && !items.contains(*id))
+          warning(code::kAssociationRefUnknown, ctx, ref,
+                  "itemRef " + detail::quoted_escaped(*id) +
+                      " names no Item of the model; a rule whose antecedent holds it never fires, and a record "
+                      "that needs it as a consequent's value fails (AssociationRules.html: itemRef \"Contains the "
+                      "identification of an item\")");
+    }
+    std::unordered_map<std::string, std::pair<std::size_t, bool>> rule_ids;  // id -> position, written
+    position = 0;
+    for (pugi::xml_node rule = model.child("AssociationRule"); rule; rule = rule.next_sibling("AssociationRule")) {
+      ++position;
+      for (const char* a : {"antecedent", "consequent"})
+        if (const auto id = attr(rule, a); id && !itemsets.contains(*id))
+          warning(code::kAssociationRefUnknown, ctx, rule,
+                  std::string(a) + " " + detail::quoted_escaped(*id) +
+                      " names no Itemset of the model; a record that evaluates the rule fails "
+                      "(AssociationRules.html: " +
+                      a + " \"The id value of the itemset which is the " + a + " of the rule\")");
+      const auto id = attr(rule, "id");
+      const std::string key = id ? std::string(*id) : std::to_string(position);
+      if (const auto [it, inserted] = rule_ids.emplace(key, std::make_pair(position, id.has_value())); !inserted) {
+        const auto [first, written] = it->second;
+        const std::size_t positional = !written ? first : !id ? position : 0;
+        warning(code::kRuleIdTwice, ctx, rule,
+                "AssociationRules " + std::to_string(first) + " and " + std::to_string(position) + " have the id " +
+                    detail::quoted_escaped(key) +
+                    (positional ? " (rule " + std::to_string(positional) + " has no id: its position)" : "") +
+                    "; both are evaluated and reported by it (AssociationRules.html: id \"An identification to "
+                    "uniquely identify an association rule\"; D99)");
+      }
+    }
+  }
+
   // Returns the index of the ModelBinding.
   std::size_t bind_model(pugi::xml_node node, Scope& parent, Scope* parent_model, const std::string& prefix) {
     Scope& m =
@@ -2957,6 +3028,8 @@ class Binder {
     // P6.46: which targets a NeuralNetwork predicts, before its Targets
     // (bind_targets: the Target of another predicted target applies).
     if (std::string_view(node.name()) == "NeuralNetwork") check_neural_targets(ctx, node, m);
+    if (mode_ == Mode::Report && std::string_view(node.name()) == "AssociationModel")
+      check_association_entries(ctx, node);
     if (const pugi::xml_node targets = node.child("Targets")) bind_targets(ctx, targets, m);
     // P6.28: a predictedValue OutputField's value is a class of its target.
     for (Binding* o : outputs)
@@ -4175,6 +4248,20 @@ class Binder {
     if (n == "RegressionTable") {
       target_value(ctx, node, "targetCategory");
       number_attr(ctx, node, "intercept", true);
+      // P6.51 (B125): Regression.html "a RegressionTable must not have
+      // multiple NumericPredictors with the same name"; both terms are summed
+      // (W-NUMERIC-PREDICTOR-TWICE, once per repeated predictor).
+      std::unordered_map<std::string_view, std::size_t> numeric;
+      std::size_t position = 0;
+      for (pugi::xml_node c = node.child("NumericPredictor"); c; c = c.next_sibling("NumericPredictor")) {
+        const std::string_view name = c.attribute("name").value();
+        if (const auto [it, inserted] = numeric.emplace(name, ++position); !inserted)
+          warning(code::kNumericPredictorTwice, ctx, c,
+                  "NumericPredictors " + std::to_string(it->second) + " and " + std::to_string(position) +
+                      " of the table name field " + detail::quoted_escaped(name) +
+                      "; both terms are summed (Regression.html: \"a RegressionTable must not have multiple "
+                      "NumericPredictors with the same name\")");
+      }
       return visit_children(ctx, node);
     }
     if (n == "NumericPredictor") {

@@ -10,6 +10,7 @@
 #include <cmath>
 #include <ranges>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -204,8 +205,31 @@ class AssociationModel : public InternalModel {
   // Parsing
   // -------------------------------------------------------------------------
 
+  // Design item P6.51 (B123; decision (14w)): one Item per id and one
+  // Itemset per id. AssociationRules.html: "The attribute definitions of the
+  // association rule model uses the entity ELEMENT-ID in order to express a
+  // semantical constraint that a value must be unique in a set of elements
+  // (contained in the same XML document) of the same type"; Item@id "An
+  // identification to uniquely identify an item", "Obviously the id of an
+  // Item must be unique"; Itemset@id "An identification to uniquely identify
+  // an Itemset". Both are keyed by id (`items`, `itemsets`), and an id listed
+  // twice silently replaced the first element by the second: E-KEY-DUPLICATE
+  // naming both elements (positions among the model's Items or Itemsets).
+  // The id is xs:string, so one id is one text. JPMML 1.7.7 refuses both
+  // ("Element Item is not valid", "Element Itemset is not valid").
+  [[noreturn]] [[gnu::cold]] static void throw_id_twice(std::string_view element, std::size_t i, std::size_t j,
+                                                        const std::string& id, std::string_view basis) {
+    cpmml::bind::throw_entry_twice(
+        "AssociationModel: " + std::string(element) + "s " + std::to_string(i + 1) + " and " + std::to_string(j + 1),
+        "id", id, id, "", basis, "one element per id: P6.51, B123");
+  }
+
   void parse_items(const XmlNode& node) {
+    std::unordered_map<std::string, std::size_t> position;
     for (const auto& n : node.get_childs("Item")) {
+      if (const auto [it, inserted] = position.emplace(n.required_attribute("id"), position.size()); !inserted)
+        throw_id_twice("Item", it->second, position.size(), it->first,
+                       "AssociationRules.html: \"Obviously the id of an Item must be unique\"");
       Item item;
       item.id           = n.required_attribute("id");
       item.value        = n.required_attribute("value");
@@ -221,8 +245,12 @@ class AssociationModel : public InternalModel {
   }
 
   void parse_itemsets(const XmlNode& node) {
+    std::unordered_map<std::string, std::size_t> position;
     for (const auto& n : node.get_childs("Itemset")) {
       std::string id = n.required_attribute("id");
+      if (const auto [it, inserted] = position.emplace(id, position.size()); !inserted)
+        throw_id_twice("Itemset", it->second, position.size(), id,
+                       "AssociationRules.html: Itemset@id \"An identification to uniquely identify an Itemset\"");
       std::unordered_set<std::string> refs;
       for (const auto& ref : n.get_childs("ItemRef"))
         refs.insert(ref.required_attribute("itemRef"));
