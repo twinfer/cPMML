@@ -1230,6 +1230,164 @@ void rule_cases() {
   expect("output-target-unknown", of_rule, pmml(kNum, regression(kMining, out(of("pq", "targetField=\"q\"")))),
          {"E-SCOPE-UNRESOLVED"});
 
+  // P6.46 (B118, B117; D95): a NeuralNetwork predicts every target
+  // MiningField, each from the NeuralOutputs that decode it
+  // (NeuralNetwork.html: "the computed activation of the output neurons is
+  // compared with the normalized values of the corresponding target
+  // fields"); a target none of whose outputs decodes it has no prediction
+  // (W-NEURAL-TARGET-NO-OUTPUT); a target after the first whose decoding
+  // would fail a load check the document never met before P6.46 is not
+  // predicted (W-NEURAL-TARGET-UNEXPOSED).
+  {
+    const auto nn = [](const std::string& mining, const std::string& outputs, const std::string& targets = "") {
+      return pmml(field("x", "double") + field("y", "double") + field("z", "double"),
+                  "<NeuralNetwork functionName=\"regression\" activationFunction=\"identity\">\n<MiningSchema>" +
+                      mining + "</MiningSchema>\n" + targets +
+                      "<NeuralInputs><NeuralInput id=\"0\"><DerivedField optype=\"continuous\" "
+                      "dataType=\"double\"><FieldRef field=\"x\"/></DerivedField></NeuralInput></NeuralInputs>\n"
+                      "<NeuralLayer><Neuron id=\"1\" bias=\"0\"><Con from=\"0\" weight=\"1\"/></Neuron>"
+                      "<Neuron id=\"2\" bias=\"1\"><Con from=\"0\" weight=\"1\"/></Neuron></NeuralLayer>\n" +
+                      outputs + "</NeuralNetwork>\n");
+    };
+    const auto out = [](const char* neuron, const char* f) {
+      return std::string("<NeuralOutput outputNeuron=\"") + neuron +
+             "\"><DerivedField optype=\"continuous\" dataType=\"double\"><FieldRef field=\"" + f +
+             "\"/></DerivedField></NeuralOutput>";
+    };
+    const std::string nn_rule = "NeuralNetwork.html: outputs of \"the corresponding target fields\" (P6.46, D95)";
+    const std::string y_z = mf("x") + mf("y", "usageType=\"target\"") + mf("z", "usageType=\"target\"");
+    expect("neural-one-target", nn_rule,
+           nn(mf("x") + mf("y", "usageType=\"target\""), "<NeuralOutputs>" + out("1", "y") + "</NeuralOutputs>\n"), {});
+    expect("neural-two-targets", nn_rule,
+           nn(y_z, "<NeuralOutputs>" + out("2", "z") + out("1", "y") + "</NeuralOutputs>\n"), {});
+    expect("neural-two-targets-predicted", nn_rule,
+           nn(mf("x") + mf("y", "usageType=\"predicted\"") + mf("z", "usageType=\"predicted\""),
+              "<NeuralOutputs>" + out("1", "y") + out("2", "z") + "</NeuralOutputs>\n"),
+           {});
+    expect("neural-target-no-output", nn_rule, nn(y_z, "<NeuralOutputs>" + out("2", "z") + "</NeuralOutputs>\n"),
+           {"W-NEURAL-TARGET-NO-OUTPUT"});
+    expect("neural-second-target-no-output", nn_rule,
+           nn(y_z, "<NeuralOutputs>" + out("1", "y") + "</NeuralOutputs>\n"), {"W-NEURAL-TARGET-NO-OUTPUT"});
+    expect("neural-no-outputs", nn_rule, nn(mf("x") + mf("y", "usageType=\"target\""), ""),
+           {"W-NEURAL-TARGET-NO-OUTPUT"});
+    // An output of a field that is no target is the target's, as before.
+    expect("neural-output-of-input", nn_rule,
+           nn(mf("x") + mf("y", "usageType=\"target\""), "<NeuralOutputs>" + out("1", "x") + "</NeuralOutputs>\n"),
+           {});
+    // The Target of the second target applies to its prediction: no
+    // W-TARGET-IGNORED (P6.42 gave it, the model's target being y).
+    const std::string both = "<NeuralOutputs>" + out("1", "y") + out("2", "z") + "</NeuralOutputs>\n";
+    expect("neural-second-target-applied", nn_rule,
+           nn(y_z, both, "<Targets><Target field=\"z\" rescaleFactor=\"2\"/></Targets>\n"), {});
+    expect("neural-second-target-duplicate-values", nn_rule,
+           nn(y_z, both,
+              "<Targets><Target field=\"z\"><TargetValue value=\"1\" defaultValue=\"1\"/>"
+              "<TargetValue value=\"1.0\" defaultValue=\"2\"/></Target></Targets>\n"),
+           {"W-NEURAL-TARGET-UNEXPOSED", "W-TARGET-IGNORED"});
+    // z's Target with an attribute that is not of its XSD type: it was never
+    // built before P6.46 (the engine's Target constructor refuses it), so the
+    // document loads; z is not predicted and its Target not applied.
+    expect("neural-second-target-malformed-target", nn_rule,
+           nn(y_z, both, "<Targets><Target field=\"z\" min=\"abc\"/></Targets>\n"),
+           {"E-ATTRIBUTE-MALFORMED", "W-NEURAL-TARGET-UNEXPOSED", "W-TARGET-IGNORED"});
+    // A classification network over string targets.
+    const auto nc = [](const std::string& outputs, const std::string& y_values = "<Value value=\"a\"/><Value value=\"b\"/>") {
+      return pmml(field("x", "double") + field("y", "string", "categorical", y_values) +
+                      field("z", "string", "categorical", "<Value value=\"a\"/><Value value=\"b\"/>"),
+                  "<NeuralNetwork functionName=\"classification\" activationFunction=\"identity\">\n<MiningSchema>" +
+                      mf("x") + mf("y", "usageType=\"target\"") + mf("z", "usageType=\"target\"") +
+                      "</MiningSchema>\n<NeuralInputs><NeuralInput id=\"0\"><DerivedField optype=\"continuous\" "
+                      "dataType=\"double\"><FieldRef field=\"x\"/></DerivedField></NeuralInput></NeuralInputs>\n"
+                      "<NeuralLayer><Neuron id=\"1\" bias=\"0\"><Con from=\"0\" weight=\"1\"/></Neuron>"
+                      "<Neuron id=\"2\" bias=\"1\"><Con from=\"0\" weight=\"1\"/></Neuron>"
+                      "<Neuron id=\"3\" bias=\"0\"><Con from=\"0\" weight=\"-1\"/></Neuron>"
+                      "<Neuron id=\"4\" bias=\"1\"><Con from=\"0\" weight=\"0\"/></Neuron></NeuralLayer>\n"
+                      "<NeuralOutputs>" + outputs + "</NeuralOutputs>\n</NeuralNetwork>\n");
+    };
+    const auto nd = [](const char* neuron, const char* f, const char* v) {
+      return std::string("<NeuralOutput outputNeuron=\"") + neuron +
+             "\"><DerivedField optype=\"categorical\" dataType=\"string\"><NormDiscrete field=\"" + f +
+             "\" value=\"" + v + "\"/></DerivedField></NeuralOutput>";
+    };
+    const std::string y_out = nd("1", "y", "a") + nd("2", "y", "b");
+    expect("neural-classification-two-targets", nn_rule, nc(y_out + nd("3", "z", "a") + nd("4", "z", "b")), {});
+    // z's "a " and "a" are one class of z (P6.28): before P6.46 they were
+    // read as classes of y, which keeps "a " apart by its Value, so the
+    // document loaded; z is not predicted.
+    expect("neural-second-target-merged-classes", nn_rule,
+           nc(nd("1", "y", "a") + nd("2", "y", "b") + nd("3", "z", "a ") + nd("4", "z", "a"),
+              "<Value value=\"a \"/><Value value=\"a\"/><Value value=\"b\"/>"),
+           {"W-CATEGORY-TRAILING-BLANKS", "W-CATEGORY-TRAILING-BLANKS", "W-NEURAL-TARGET-UNEXPOSED"});
+    {
+      // z's Target with TargetValues "a" and "a ", one class of z (P6.28): it
+      // was never applied before P6.46, so the document loads; z is not
+      // predicted and its Target not applied.
+      std::string doc = nc(y_out + nd("3", "z", "a") + nd("4", "z", "b"));
+      doc.replace(doc.find("<NeuralInputs>"), 0,
+                  "<Targets><Target field=\"z\"><TargetValue value=\"a\" priorProbability=\"0.5\"/>"
+                  "<TargetValue value=\"a \" priorProbability=\"0.5\"/></Target></Targets>\n");
+      expect("neural-second-target-merged-target-values", nn_rule, doc,
+             {"W-CATEGORY-TRAILING-BLANKS", "W-NEURAL-TARGET-UNEXPOSED", "W-TARGET-IGNORED"});
+    }
+    expect("neural-second-target-not-a-class", nn_rule, nc(y_out + out("3", "z")),
+           {"W-CAST-NARROWING", "W-NEURAL-TARGET-UNEXPOSED"});
+    // Decided 2026-11-27 after P6.48 (20): a target without NeuralOutputs gets
+    // no prediction from the network, so its Target's priors (classification)
+    // or defaultValue (regression) apply when stated (Targets.html:
+    // priorProbability "is used if the prediction logic itself did not
+    // produce a result"), else it has no prediction; the warning says which.
+    {
+      const auto message_of = [](const std::string& doc) {
+        const Binder b(doc);
+        std::string message;
+        for (const Diagnostic& d : b.diagnostics().all())
+          if (d.code == "W-NEURAL-TARGET-NO-OUTPUT") message += d.message;
+        return message;
+      };
+      const auto with_targets = [](std::string doc, const std::string& targets) {
+        doc.replace(doc.find("<NeuralInputs>"), 0, targets);
+        return doc;
+      };
+      const auto has = [](const std::string& message, const std::string& part) {
+        return message.find(part) != std::string::npos;
+      };
+      const std::string none_reg = message_of(nn(y_z, "<NeuralOutputs>" + out("1", "y") + "</NeuralOutputs>\n"));
+      check(has(none_reg, "no NeuralOutput decodes target \"z\": the network gives it no prediction; no Target of "
+                          "it states defaultValue, so it has no prediction"),
+            "neural-no-output-message-none", nn_rule + "\n    got: " + none_reg);
+      const std::string z_default = with_targets(nn(y_z, "<NeuralOutputs>" + out("1", "y") + "</NeuralOutputs>\n"),
+                                                 "<Targets><Target field=\"z\"><TargetValue defaultValue=\"7\"/>"
+                                                 "</Target></Targets>\n");
+      expect("neural-second-target-no-output-default", nn_rule, z_default, {"W-NEURAL-TARGET-NO-OUTPUT"});
+      const std::string default_reg = message_of(z_default);
+      check(has(default_reg, "no NeuralOutput decodes target \"z\": the network gives it no prediction; its "
+                             "Target's defaultValue applies"),
+            "neural-no-output-message-default", nn_rule + "\n    got: " + default_reg);
+      const std::string priors = "<TargetValue value=\"a\" priorProbability=\"0.4\"/>"
+                                 "<TargetValue value=\"b\" priorProbability=\"0.6\"/></Target></Targets>\n";
+      const std::string z_priors = with_targets(nc(y_out), "<Targets><Target field=\"z\">" + priors);
+      expect("neural-second-target-no-output-priors", nn_rule, z_priors, {"W-NEURAL-TARGET-NO-OUTPUT"});
+      const std::string priors_cls = message_of(z_priors);
+      check(has(priors_cls, "no NeuralOutput decodes target \"z\": the network gives it no prediction; its "
+                            "Target's priors apply"),
+            "neural-no-output-message-priors", nn_rule + "\n    got: " + priors_cls);
+      // The model's target y: the Target without field is its own (P6.42).
+      const std::string y_priors =
+          with_targets(nc(nd("3", "z", "a") + nd("4", "z", "b")), "<Targets><Target>" + priors);
+      expect("neural-target-no-output-priors", nn_rule, y_priors, {"W-NEURAL-TARGET-NO-OUTPUT"});
+      const std::string priors_model = message_of(y_priors);
+      check(has(priors_model, "no NeuralOutput decodes the model's target \"y\": the network gives it no "
+                              "prediction; its Target's priors apply"),
+            "neural-no-output-message-model-priors", nn_rule + "\n    got: " + priors_model);
+      // A Target of y2 without priors (only a displayValue) leaves it none.
+      const std::string none_cls = message_of(with_targets(
+          nc(y_out), "<Targets><Target field=\"z\"><TargetValue value=\"a\" displayValue=\"A\"/></Target></Targets>\n"));
+      check(has(none_cls, "no NeuralOutput decodes target \"z\": the network gives it no prediction; no Target of "
+                          "it states priorProbability, so it has no prediction"),
+            "neural-no-output-message-none-cls", nn_rule + "\n    got: " + none_cls);
+    }
+  }
+
   // The model's target is its first target MiningField whatever it names
   // (bind::target_mining_field, the engine's MiningSchema::target_name): a
   // segment's target d, a DerivedField of its MiningModel. Verifier probes

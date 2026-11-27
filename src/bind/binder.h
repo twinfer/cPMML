@@ -549,6 +549,72 @@ inline pugi::xml_node target_mining_field(pugi::xml_node mining_schema) {
   return {};
 }
 
+// Design item P6.46 (B118, B117): the target field a NeuralOutput decodes,
+// ONE definition read by the engine (NeuralNetworkModel::parse_neural_outputs)
+// and the binder (check_neural_targets). NeuralNetwork.html: "the computed
+// activation of the output neurons is compared with the normalized values of
+// the corresponding target fields", "each instance of Neuron which represent
+// an output neuron, is additionally connected to a normalized field", "the
+// scoring procedure must apply the inverse of the normalization": the field
+// of the NeuralOutput's DerivedField, NormDiscrete@field, NormContinuous@field
+// or FieldRef@field; empty for any other expression.
+inline std::string_view neural_output_field(pugi::xml_node neural_output) {
+  const pugi::xml_node derived = neural_output.child("DerivedField");
+  for (const char* expression : {"NormDiscrete", "NormContinuous", "FieldRef"})
+    if (const pugi::xml_node e = derived.child(expression)) return e.attribute("field").value();
+  return {};
+}
+
+// The position, among the NeuralNetwork `model`'s target MiningFields
+// (target_mining_fields, P6.48), of the target a NeuralOutput decodes: the
+// target its field names; 0, the model's target, for an output that names
+// no field or a field that is no target of the model, as every output was
+// the target's before P6.46 (a network with one target is scored as before).
+inline std::size_t neural_output_target(pugi::xml_node model, pugi::xml_node neural_output) {
+  const std::string_view field = neural_output_field(neural_output);
+  if (field.empty()) return 0;
+  std::size_t k = 0;
+  for (pugi::xml_node mf : model.child("MiningSchema").children("MiningField")) {
+    const std::string_view usage = mf.attribute("usageType").value();
+    if (usage != "target" && usage != "predicted") continue;
+    if (field == mf.attribute("name").value()) return k;
+    k++;
+  }
+  return 0;
+}
+
+// The Target applied to the prediction of `name`, a target MiningField of a
+// NeuralNetwork other than its first (P6.46): the first Target naming it
+// (Targets.html: "The attribute field must refer to a name of a DataField or
+// DerivedField"); a Target without field describes the model's target only
+// (applied_target, P6.42 (16b)). An empty node: none.
+inline pugi::xml_node neural_target_of(pugi::xml_node model, std::string_view name) {
+  for (pugi::xml_node t : model.child("Targets").children("Target"))
+    if (t.attribute("field") && name == t.attribute("field").value()) return t;
+  return {};
+}
+
+// Design item P6.39 (D84), the identity of a class of a target of type
+// `type` (load_scope.h same_target_class reads it): two class texts, each as
+// the model reads it, name one class when they are the same text, or, for a
+// non-string target, one value of its type (XML Schema 1.1 Part 2 §3.3.5:
+// "0 = −0 ... equivalent for purposes of enumerations"; §3.4 K1: "1" and
+// "1.0"; "true" and "1" of a boolean; Second Edition §3.2.5: "there is only
+// one NaN"). A text that is no value of the type is its own class.
+inline bool same_class_value(std::string_view a, std::string_view b, const std::optional<TypeId> type) {
+  if (a == b) return true;
+  if (!type || *type == TypeId::String) return false;
+  if (*type == TypeId::Boolean) {
+    bool x = false, y = false;
+    return lexical::parse_boolean(a, x) && lexical::parse_boolean(b, y) && x == y;
+  }
+  double x = 0, y = 0;
+  if (!java::parse(a, x) || !java::parse(b, y)) return false;
+  if (std::isnan(x) || std::isnan(y)) return std::isnan(x) && std::isnan(y);
+  if (*type == TypeId::Float) return static_cast<float>(x) == static_cast<float>(y);
+  return x == y;
+}
+
 // The Target element of the model element `model` that applies to its
 // prediction, or an empty node. Targets.html: "The attribute field must refer
 // to a name of a DataField or DerivedField. It can be absent when the model
@@ -834,6 +900,20 @@ class Binder {
     return it == applied_targets_.end() ? pugi::xml_node() : it->second;
   }
 
+  // Design item P6.46 (D95): whether the NeuralNetwork `model` predicts its
+  // target MiningField `name`, one after the first: decoded from its
+  // NeuralOutputs with its own Target (check_neural_targets). The engine
+  // reads it (NeuralNetworkModel::parse_neural_outputs).
+  bool neural_predicts(pugi::xml_node model, std::string_view name) const {
+    if (std::string_view(model.name()) != "NeuralNetwork") return false;
+    const std::vector<pugi::xml_node> targets = target_mining_fields(model.child("MiningSchema"));
+    bool listed = false;
+    for (std::size_t k = 1; k < targets.size() && !listed; k++) listed = name == targets[k].attribute("name").value();
+    if (!listed) return false;
+    const auto it = neural_withheld_.find(model.internal_object());
+    return it == neural_withheld_.end() || std::find(it->second.begin(), it->second.end(), name) == it->second.end();
+  }
+
   // Design item P6.28: the target whose class an OutputField's value names
   // (feature probability or residual): its targetField's MiningField, else
   // the model's (target_of). P6.48: by output_field_target, the engine's
@@ -1075,6 +1155,9 @@ class Binder {
   // P6.42: each model element's applied Target (bind_targets), for
   // applied_target_of.
   std::unordered_map<const void*, pugi::xml_node> applied_targets_;
+  // P6.46: each NeuralNetwork's target MiningFields after the first that it
+  // does not predict (check_neural_targets), for neural_predicts.
+  std::unordered_map<const void*, std::vector<std::string>> neural_withheld_;
   // lookup()'s context of an element: its model scope (nullptr: the
   // TransformationDictionary definitions) and whether it is inside an Output.
   struct ContextEntry {
@@ -2845,6 +2928,9 @@ class Binder {
       const auto it = m.mining.find(target.attribute("name").value());
       if (it != m.mining.end()) m.target = it->second;
     }
+    // P6.46: which targets a NeuralNetwork predicts, before its Targets
+    // (bind_targets: the Target of another predicted target applies).
+    if (std::string_view(node.name()) == "NeuralNetwork") check_neural_targets(ctx, node, m);
     if (const pugi::xml_node targets = node.child("Targets")) bind_targets(ctx, targets, m);
     // P6.28: a predictedValue OutputField's value is a class of its target.
     for (Binding* o : outputs)
@@ -3416,6 +3502,157 @@ class Binder {
     b.state = Binding::State::Typed;
   }
 
+  // Design item P6.46 (B118, B117; D94, D95): a NeuralNetwork predicts every
+  // target MiningField (target_mining_fields), each from the NeuralOutputs
+  // that decode it (neural_output_target); the first is the model's target
+  // (P6.42), the others are Result::target(name)'s and their OutputFields'
+  // (P6.48). A target none of whose outputs decodes it gets no prediction
+  // from the network, so its Target's priors or defaultValue apply, else it
+  // has no prediction (W-NEURAL-TARGET-NO-OUTPUT, decision (20)). A target
+  // after the first is not predicted
+  // (W-NEURAL-TARGET-UNEXPOSED, neural_withheld_) when decoding it would
+  // fail a load check that the document never met before P6.46, which read
+  // its outputs as classes of the model's target and never applied its
+  // Target, so that every document that loaded then still loads:
+  //  - two NeuralOutput NormDiscrete values, or two TargetValue values of its
+  //    Target, written differently that read as one class of it (P6.28, D69:
+  //    "a" and "a " of a categorical string target without a Value "a "),
+  //    or a value that reads as the empty string;
+  //  - two TargetValues of its Target naming one class (P6.39, D84);
+  //  - in a classification network, an output that decodes it by no
+  //    NormDiscrete, which names no class (JPMML 1.7.7 refuses it,
+  //    "Element FieldRef is not permitted in this location").
+  void check_neural_targets(const Ctx& ctx, pugi::xml_node model, const Scope& m) {
+    const std::vector<pugi::xml_node> targets = target_mining_fields(model.child("MiningSchema"));
+    const bool classification = std::string_view(model.attribute("functionName").value()) == "classification";
+    std::vector<std::size_t> outputs(std::max<std::size_t>(targets.size(), 1), 0);
+    for (pugi::xml_node no : model.child("NeuralOutputs").children("NeuralOutput"))
+      outputs[neural_output_target(model, no)]++;
+    for (std::size_t k = 0; k < outputs.size(); k++) {
+      const std::string name = k < targets.size() ? targets[k].attribute("name").value() : std::string();
+      if (k > 0) {
+        const auto it = m.mining.find(name);
+        const std::string why = neural_target_conflict(model, name, it == m.mining.end() ? nullptr : it->second,
+                                                       classification);
+        if (!why.empty()) {
+          neural_withheld_[model.internal_object()].push_back(name);
+          warning(code::kNeuralTargetUnexposed, ctx, targets[k],
+                  "target " + detail::quoted(name) + " is not predicted: " + why +
+                      "; before P6.46 its NeuralOutputs were read as classes of the model's target " +
+                      detail::quoted(targets.front().attribute("name").value()) +
+                      " and its Target was not applied, so the document loads: its prediction and every "
+                      "OutputField of it have no value (P6.46, D95)");
+          continue;
+        }
+      }
+      if (outputs[k] > 0) continue;
+      // Decided 2026-11-27 after P6.48 (20): the network gives that target no
+      // prediction, so its Target's priors (classification) or defaultValue
+      // (regression) apply when it states them (core/target.h operator(),
+      // P6.36 rule); otherwise it has no prediction.
+      const pugi::xml_node t = k == 0 ? applied_target(model) : neural_target_of(model, name);
+      const char* fill = classification ? "priorProbability" : "defaultValue";
+      bool fills = false;
+      for (pugi::xml_node tv : t.children("TargetValue"))
+        if (tv.attribute(fill)) fills = true;
+      warning(code::kNeuralTargetNoOutput, ctx,
+              k < targets.size() ? targets[k] : (model.child("NeuralOutputs") ? model.child("NeuralOutputs") : model),
+              "no NeuralOutput decodes " +
+                  (k == 0 ? std::string("the model's target") : std::string("target")) +
+                  (name.empty() ? std::string() : " " + detail::quoted(name)) +
+                  ": the network gives it no prediction; " +
+                  (fills ? std::string(classification ? "its Target's priors apply" : "its Target's defaultValue applies")
+                         : std::string("no Target of it states ") + fill + ", so it has no prediction") +
+                  " (NeuralNetwork.html: \"For scoring the normalization for the target field is used to "
+                  "denormalize the predicted value in the output neuron\"; Targets.html: priorProbability \"is used "
+                  "if the prediction logic itself did not produce a result\", \"The attribute defaultValue is the "
+                  "counterpart of prior probabilities for continuous fields\"; P6.46, D95, decision (20))");
+    }
+  }
+
+  // Why decoding the NeuralNetwork target `name` (a target MiningField after
+  // the first, `target` its binding) fails a check (check_neural_targets);
+  // empty: it does not. Texts are read as the engine reads them
+  // (target_class_text, load_scope.h target_category_text).
+  std::string neural_target_conflict(pugi::xml_node model, const std::string& name, const Binding* target,
+                                     const bool classification) const {
+    const auto read = [target](std::string_view text) {
+      return lexical::has_trailing_blank(text) ? target_class_text(target, std::string(text)) : std::string(text);
+    };
+    // Two texts written differently, read as one class, or one read as none.
+    const auto merged = [&](const std::vector<std::string_view>& texts, const std::string& what) -> std::string {
+      for (std::size_t j = 0; j < texts.size(); j++) {
+        const std::string b = read(texts[j]);
+        if (b.empty() && !texts[j].empty())
+          return what + " " + detail::quoted_escaped(texts[j]) +
+                 " reads as the empty string, no class (DataDictionary.html: \"categorical values in PMML must not "
+                 "have trailing blanks\"; P6.28, D69)";
+        for (std::size_t i = 0; i < j; i++)
+          if (texts[i] != texts[j] && read(texts[i]) == b)
+            return what + " " + detail::quoted_escaped(texts[i]) + " and " + detail::quoted_escaped(texts[j]) +
+                   " are one class of it once read without their trailing blanks (DataDictionary.html: \"Trailing "
+                   "blanks in categorical input values are not significant\"; P6.28, D69)";
+      }
+      return {};
+    };
+    std::vector<std::string_view> values;
+    for (pugi::xml_node no : model.child("NeuralOutputs").children("NeuralOutput")) {
+      if (neural_output_field(no) != name) continue;
+      const pugi::xml_node nd = no.child("DerivedField").child("NormDiscrete");
+      if (!nd) {
+        if (classification)
+          return "its NeuralOutput of outputNeuron " + detail::quoted_escaped(no.attribute("outputNeuron").value()) +
+                 " decodes it by no NormDiscrete, which names no class of a classification network (NeuralNetwork.html: "
+                 "\"For neural classification with backpropagation, the output layer contains one or more neurons. "
+                 "The neuron with maximal activation determines the predicted class label\")";
+        continue;
+      }
+      values.push_back(nd.attribute("value").value());
+    }
+    if (std::string why = merged(values, "its NeuralOutputs NormDiscrete"); !why.empty()) return why;
+    const pugi::xml_node t = neural_target_of(model, name);
+    if (!t) return {};
+    // Its Target as the engine's Target constructor reads it (core/target.h:
+    // XmlNode::optional_double_attribute, get_double_attribute, CastInteger's
+    // read_enum, TargetValue's priorProbability and defaultValue), which
+    // throws on an attribute that is not of its XSD type: base never built
+    // a second target's Target, so a document whose Target of it is
+    // malformed loads there (P6.46 verification, probes t_badmin,
+    // t_badprior, t_badcast, t_badrescale).
+    const auto not_double = [](pugi::xml_node n, const char* a) {
+      const pugi::xml_attribute v = n.attribute(a);
+      double d = 0;
+      return v && !lexical::parse_double(v.value(), d);
+    };
+    for (const char* a : {"min", "max", "rescaleConstant", "rescaleFactor"})
+      if (not_double(t, a))
+        return std::string("its Target's ") + a + "=" + detail::quoted_escaped(t.attribute(a).value()) +
+               " is not an xs:double (pmml-4-4.xsd Target: " + a + " NUMBER)";
+    if (const pugi::xml_attribute c = t.attribute("castInteger");
+        c && !detail::one_of(std::string_view(c.value()), {"round", "ceiling", "floor"}))
+      return "its Target's castInteger=" + detail::quoted_escaped(c.value()) +
+             " is not one of round, ceiling, floor (pmml-4-4.xsd Target@castInteger)";
+    for (pugi::xml_node tv : t.children("TargetValue"))
+      for (const char* a : {"priorProbability", "defaultValue"})
+        if (not_double(tv, a))
+          return std::string("its Target's TargetValue ") + a + "=" +
+                 detail::quoted_escaped(tv.attribute(a).value()) + " is not an xs:double (pmml-4-4.xsd TargetValue: " +
+                 a + (std::string_view(a) == "priorProbability" ? " PROB-NUMBER)" : " NUMBER)");
+    std::vector<std::string_view> classes;
+    for (pugi::xml_node tv : t.children("TargetValue"))
+      if (tv.attribute("value") && *tv.attribute("value").value()) classes.push_back(tv.attribute("value").value());
+    if (std::string why = merged(classes, "its Target's TargetValues"); !why.empty()) return why;
+    const std::optional<TypeId> type = target ? target->type.type : std::nullopt;
+    for (std::size_t j = 1; j < classes.size(); j++)
+      for (std::size_t i = 0; i < j; i++)
+        if (same_class_value(read(classes[i]), read(classes[j]), type))
+          return "its Target's TargetValues " + detail::quoted_escaped(classes[i]) + " and " +
+                 detail::quoted_escaped(classes[j]) +
+                 " name one class (Targets.html: \"The attribute priorProbability specifies a default probability "
+                 "for the corresponding target category\"; P6.39, D84)";
+    return {};
+  }
+
   void bind_targets(Ctx& ctx, pugi::xml_node targets, Scope& m) {
     // P6.42 (D90): the Target of the prediction (applied_target, the
     // engine's too).
@@ -3438,7 +3675,11 @@ class Binder {
       } else {
         field = m.target;
       }
-      if (field && t != applied) {
+      // P6.46: the Target of another target a NeuralNetwork predicts applies
+      // to that target's prediction (neural_target_of).
+      const bool neural_applied = attr(t, "field") && neural_predicts(m.element, *attr(t, "field")) &&
+                                  neural_target_of(m.element, *attr(t, "field")) == t;
+      if (field && t != applied && !neural_applied) {
         const auto f = attr(t, "field");
         const std::string why =
             m.target ? (!f ? "has no field, and an earlier Target describes the model's target " +

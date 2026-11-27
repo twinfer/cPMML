@@ -700,23 +700,12 @@ inline void require_distinct_target_classes(const std::vector<XmlNode>& nodes, c
 // boolean one, and "NaN" twice (XML Schema Part 2 Second Edition §3.2.5:
 // "there is only one NaN"). A text that is no value of the type is its own
 // class, as label_text keeps it. No allocation.
+inline TypeId type_id(const DataType& t);
+
+// The rule is binder.h same_class_value's, one definition with the binder
+// (P6.46: it checks a NeuralNetwork's other targets).
 inline bool same_target_class(std::string_view a, std::string_view b, const DataType& target) {
-  if (a == b) return true;
-  switch (target.value) {
-    case DataType::DataTypeValue::STRING:
-      return false;
-    case DataType::DataTypeValue::BOOLEAN: {
-      bool x = false, y = false;
-      return lexical::parse_boolean(a, x) && lexical::parse_boolean(b, y) && x == y;
-    }
-    default: {
-      double x = 0, y = 0;
-      if (!java::parse(a, x) || !java::parse(b, y)) return false;
-      if (std::isnan(x) || std::isnan(y)) return std::isnan(x) && std::isnan(y);
-      if (target.value == DataType::DataTypeValue::FLOAT) return static_cast<float>(x) == static_cast<float>(y);
-      return x == y;
-    }
-  }
+  return same_class_value(a, b, type_id(target));
 }
 
 // Design item P6.39 (closes B106; D84): one entry per class in a table of

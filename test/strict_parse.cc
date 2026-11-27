@@ -6137,6 +6137,271 @@ static void regression_normalizations() {
   CHECK(near(predicts(reg("loglog"), "-1"), 0.06598803584531254));
 }
 
+// Design item P6.46 (B118, B117, B114; D95, D91): a NeuralNetwork predicts
+// every target MiningField, each from the NeuralOutputs that decode it
+// (bind::neural_output_target; NeuralNetwork.html: "the computed activation
+// of the output neurons is compared with the normalized values of the
+// corresponding target fields"); the first is the model's (P6.42), the
+// others Result::target(name)'s and their OutputFields' (P6.48). A target
+// after the first whose decoding would fail a load check the document never
+// met before is not predicted, and the document loads (W-NEURAL-TARGET-
+// UNEXPOSED). A layer's simplemax p_j = y_j / Sum(y_i) is undefined over a
+// sum of 0 or one that is not finite: no prediction (D91). Fixtures
+// fix_nn_two_targets_* and fix_nn_simplemax*.
+static void neural_network_targets() {
+  // y1 {a, b} from neurons 1, 2 (x, 1); y2 from neurons 3, 4 (-x, 0.5).
+  const auto two = [](const std::string& y2_values, const std::string& outputs, const std::string& output_fields,
+                      const std::string& y1_field = R"(<DataField name="y1" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/></DataField>)") {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary><DataField name="x" optype="continuous" dataType="double"/>
+  )" + y1_field + R"(
+  <DataField name="y2" optype="categorical" dataType="string">)" +
+           y2_values + R"(</DataField></DataDictionary>
+  <NeuralNetwork functionName="classification" activationFunction="identity">
+  <MiningSchema><MiningField name="x"/><MiningField name="y1" usageType="target"/><MiningField name="y2" usageType="target"/></MiningSchema>
+  <Output>)" + output_fields +
+           R"(</Output>
+  <NeuralInputs><NeuralInput id="0"><DerivedField optype="continuous" dataType="double"><FieldRef field="x"/></DerivedField></NeuralInput></NeuralInputs>
+  <NeuralLayer><Neuron id="1" bias="0"><Con from="0" weight="1"/></Neuron><Neuron id="2" bias="1"><Con from="0" weight="0"/></Neuron>
+  <Neuron id="3" bias="0"><Con from="0" weight="-1"/></Neuron><Neuron id="4" bias="0.5"><Con from="0" weight="0"/></Neuron></NeuralLayer>
+  <NeuralOutputs>)" + outputs +
+           R"(</NeuralOutputs></NeuralNetwork></PMML>)";
+  };
+  const auto nd = [](const char* neuron, const char* field, const char* value) {
+    return std::string(R"(<NeuralOutput outputNeuron=")") + neuron +
+           R"("><DerivedField optype="categorical" dataType="string"><NormDiscrete field=")" + field + R"(" value=")" +
+           value + R"("/></DerivedField></NeuralOutput>)";
+  };
+  const std::string ab = R"(<Value value="a"/><Value value="b"/>)";
+  const std::string y1 = nd("1", "y1", "a") + nd("2", "y1", "b");
+  const std::string y2 = nd("3", "y2", "a") + nd("4", "y2", "b");
+  // An OutputField without targetField in a multi-target model (Output.html:
+  // "targetField is a required attribute in case the model has multiple
+  // target fields"; JPMML 1.7.7 refuses it): the model's target's, y1. One
+  // with targetField="y2" is y2's, its residual against y2's actual value
+  // (JPMML 1.7.7: P(y2 = a) 1.0, residual -1.0 for y2 = b at x = -1).
+  const std::string untargeted = R"(<OutputField name="pv" feature="predictedValue" dataType="string"/>)"
+                                 R"(<OutputField name="pa" feature="probability" value="a" dataType="double"/>)"
+                                 R"(<OutputField name="pa2" feature="probability" value="a" targetField="y2" dataType="double"/>)"
+                                 R"(<OutputField name="r2" feature="residual" targetField="y2" dataType="double"/>)";
+  {
+    cpmml::Model model = load(two(ab, y2 + y1, untargeted));
+    const auto result = model.evaluate(cpmml::Input{{"x", "-1"}, {"y2", "b"}});  // y1 (-1, 1): b; y2 (1, 0.5): a
+    CHECK(result.as_string() == "b");
+    CHECK(result.str_outputs().count("pv") && result.str_outputs().at("pv") == "b");
+    CHECK(result.num_outputs().count("pa") && result.num_outputs().at("pa") == -1.0);
+    CHECK(result.num_outputs().count("pa2") && result.num_outputs().at("pa2") == 1.0);
+    CHECK(result.num_outputs().count("r2") && result.num_outputs().at("r2") == -1.0);
+    CHECK(result.target("y2").as_string() == "a");
+    // y2's actual value goes through its MiningField: invalid, the record fails
+    // (JPMML 1.7.7: ValueCheckException); absent, no residual (D58).
+    CHECK(throws<cpmml::InvalidValueException>([&] { model.evaluate(cpmml::Input{{"x", "-1"}, {"y2", "zz"}}); }));
+    CHECK(!model.evaluate(cpmml::Input{{"x", "-1"}}).num_outputs().count("r2"));
+  }
+  // y2's classes c, d no longer join y1's: P(c) is 0 in y1's distribution, and
+  // y2 predicts c.
+  {
+    cpmml::Model model = load(two(R"(<Value value="c"/><Value value="d"/>)", y1 + nd("3", "y2", "c") + nd("4", "y2", "d"),
+                                  R"(<OutputField name="pc" feature="probability" value="c" dataType="double"/>)"));
+    const auto result = model.evaluate(cpmml::Input{{"x", "-1"}});  // c (1.0) would win across both
+    CHECK(result.as_string() == "b");
+    CHECK(result.num_outputs().count("pc") && result.num_outputs().at("pc") == 0.0);
+    CHECK(result.target("y2").as_string() == "c");
+  }
+  // No output decodes y1 and no Target of it states priors: no prediction
+  // (W-NEURAL-TARGET-NO-OUTPUT, decision (20)), also
+  // through a segment's predicted value (predict_raw); y2 is predicted.
+  {
+    const std::string only_y2 = two(ab, y2, "");
+    cpmml::Model model = load(only_y2);
+    const auto result = model.evaluate(cpmml::Input{{"x", "2"}});
+    CHECK(result.empty());
+    CHECK(result.target("y2").as_string() == "b");
+  }
+  // y2 a double target: its classes are written as its dataType writes them,
+  // "2.0" (InternalModel::present, D83; JPMML 1.7.7: 2.0), and an OutputField
+  // of y2 reads the class by value.
+  {
+    std::string doubles = two("", y1 + nd("3", "y2", "1") + nd("4", "y2", "2"),
+                              R"(<OutputField name="p21" feature="probability" value="1.0" targetField="y2" dataType="double"/>)");
+    doubles.replace(doubles.find(R"(<DataField name="y2" optype="categorical" dataType="string">)"),
+                    std::string(R"(<DataField name="y2" optype="categorical" dataType="string">)").size(),
+                    R"(<DataField name="y2" optype="categorical" dataType="double"><Value value="1"/><Value value="2"/>)");
+    cpmml::Model model = load(doubles);
+    const auto result = model.evaluate(cpmml::Input{{"x", "2"}});  // y2 (-2, 0.5): 2
+    CHECK(result.target("y2").as_string() == "2.0");
+    CHECK(result.num_outputs().count("p21") && result.num_outputs().at("p21") == -2.0);
+  }
+  // P6.28 per target: y1's "a" and y2's "a " are not one class (they were a
+  // load error, the check comparing every output by y1).
+  CHECK(load_error(two(ab, y1 + nd("3", "y2", "a ") + nd("4", "y2", "b"), "")).empty());
+  // y2's "a " is read by y2, whose Values have no "a ": the class a, though
+  // y1 declares a Value "a " (read by y1 it kept its blank, no class of y2).
+  {
+    cpmml::Model model = load(two(ab, y1 + nd("3", "y2", "a ") + nd("4", "y2", "b"),
+                                  R"(<OutputField name="pa2" feature="probability" value="a" targetField="y2" dataType="double"/>)",
+                                  R"(<DataField name="y1" optype="categorical" dataType="string"><Value value="a "/><Value value="a"/><Value value="b"/></DataField>)"));
+    const auto result = model.evaluate(cpmml::Input{{"x", "-1"}});
+    CHECK(result.target("y2").as_string() == "a");
+    CHECK(result.num_outputs().count("pa2") && result.num_outputs().at("pa2") == 1.0);
+  }
+  // Within y2, "a " and "a" are one class of y2 (P6.28): before P6.46 they
+  // were read as classes of y1, which kept them apart (y1's Value "a ", or y1
+  // an integer target), and the document loaded; it still loads, y2 is not
+  // predicted (W-NEURAL-TARGET-UNEXPOSED), and its OutputFields have no
+  // value (the P6.46 verification probes w/pr/p5.pmml and p6.pmml; JPMML
+  // 1.7.7 keeps "a " and "a" as two classes of y2).
+  {
+    const std::string pa2 = R"(<OutputField name="pa2" feature="probability" value="a" targetField="y2" dataType="double"/>)";
+    const std::string p5 = two(ab, nd("1", "y1", "a") + nd("2", "y1", "b") + nd("3", "y2", "a ") + nd("4", "y2", "a"), pa2,
+                               R"(<DataField name="y1" optype="categorical" dataType="string"><Value value="a "/><Value value="a"/><Value value="b"/></DataField>)");
+    const std::string p6 = two(ab, nd("1", "y1", "1") + nd("2", "y1", "2") + nd("3", "y2", "a ") + nd("4", "y2", "a"), pa2,
+                               R"(<DataField name="y1" optype="categorical" dataType="integer"><Value value="1"/><Value value="2"/></DataField>)");
+    for (const std::string* doc : {&p5, &p6}) {
+      CHECK(load_error(*doc).empty());
+      if (!load_error(*doc).empty()) continue;
+      cpmml::Model model = load(*doc);
+      const auto result = model.evaluate(cpmml::Input{{"x", "-1"}});
+      CHECK(!result.empty() && result.target("y2").empty() && !result.num_outputs().count("pa2"));
+    }
+    CHECK(load(p5).evaluate(cpmml::Input{{"x", "2"}}).as_string() == "a");
+    CHECK(load(p6).evaluate(cpmml::Input{{"x", "-1"}}).as_string() == "2");
+  }
+  // y2's Target with an attribute that is not of its XSD type: before P6.46
+  // it was never built (W-TARGET-IGNORED) and the document loaded (JPMML
+  // 1.7.7 loads it too); it still loads, y2 is not predicted
+  // (W-NEURAL-TARGET-UNEXPOSED), y1 as base (the P6.46 verification probes
+  // v/pr/t_badmin, t_badprior, t_badcast, t_badrescale). The model's own
+  // target's malformed Target stays a load error, as on base.
+  {
+    const auto with_targets = [&](const std::string& targets) {
+      std::string doc = two(ab, y1 + y2, R"(<OutputField name="pa2" feature="probability" value="a" targetField="y2" dataType="double"/>)");
+      doc.replace(doc.find("<NeuralInputs>"), 0, "<Targets>" + targets + "</Targets>");
+      return doc;
+    };
+    for (const char* bad : {R"(<Target field="y2" min="abc"/>)", R"(<Target field="y2" max="abc"/>)",
+                            R"(<Target field="y2"><TargetValue value="a" priorProbability="abc"/></Target>)",
+                            R"(<Target field="y2"><TargetValue value="a" defaultValue="abc"/></Target>)",
+                            R"(<Target field="y2" castInteger="bogus"/>)", R"(<Target field="y2" rescaleFactor="zz"/>)",
+                            R"(<Target field="y2" rescaleConstant="zz"/>)"}) {
+      const std::string doc = with_targets(bad);
+      CHECK(load_error(doc).empty());
+      if (!load_error(doc).empty()) continue;
+      cpmml::Model model = load(doc);
+      const auto result = model.evaluate(cpmml::Input{{"x", "-1"}});
+      CHECK(result.as_string() == "b" && result.target("y2").empty() && !result.num_outputs().count("pa2"));
+    }
+    CHECK(!load_error(with_targets(R"(<Target field="y1" min="abc"/>)")).empty());
+    // A well-formed Target of y2 applies to y2 (displayValue).
+    cpmml::Model shown = load(with_targets(
+        R"(<Target field="y2"><TargetValue value="a" displayValue="A2"/><TargetValue value="b" displayValue="B2"/></Target>)"));
+    CHECK(shown.evaluate(cpmml::Input{{"x", "-1"}}).target("y2").as_string() == "A2");
+  }
+  // A network without NeuralOutputs (pmml-4-4.xsd: minOccurs="0") has
+  // nothing to decode: no prediction (it read past the end of its classes).
+  {
+    std::string none = two(ab, "", "");
+    none.replace(none.find("<NeuralOutputs>"), std::string("<NeuralOutputs></NeuralOutputs>").size(), "");
+    cpmml::Model model = load(none);
+    const auto result = model.evaluate(cpmml::Input{{"x", "2"}});
+    CHECK(result.empty() && result.target("y2").empty());
+  }
+  // Through a selectAll segment (Segment::predict, predict_raw): y1's class;
+  // the segment's OutputField of y2 is y2's (selectFirst returns it).
+  {
+    std::string segment = two(ab, y2 + y1, R"(<OutputField name="s2" feature="predictedValue" targetField="y2" dataType="string"/>)");
+    segment = segment.substr(segment.find("<NeuralNetwork"));
+    segment = segment.substr(0, segment.find("</PMML>"));
+    const auto mining = [&segment](const char* method) {
+      return std::string(R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary><DataField name="x" optype="continuous" dataType="double"/>
+  <DataField name="y1" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/></DataField>
+  <DataField name="y2" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/></DataField></DataDictionary>
+  <MiningModel functionName="classification"><MiningSchema><MiningField name="x"/><MiningField name="y1" usageType="target"/><MiningField name="y2" usageType="target"/></MiningSchema>
+  <Segmentation multipleModelMethod=")") + method + R"("><Segment><True/>)" + segment + R"(</Segment></Segmentation></MiningModel></PMML>)";
+    };
+    cpmml::Model model = load(mining("selectAll"));
+    CHECK(model.evaluate(cpmml::Input{{"x", "-1"}}).as_string() == "[b]");
+    cpmml::Model first = load(mining("selectFirst"));
+    const auto result = first.evaluate(cpmml::Input{{"x", "-1"}});
+    CHECK(result.as_string() == "b");
+    CHECK(result.str_outputs().count("s2") && result.str_outputs().at("s2") == "a");
+  }
+
+  // B114: simplemax, y = (x, s) with s the second neuron's bias.
+  const auto simplemax = [](const std::string& bias, const std::string& activation) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary><DataField name="x" optype="continuous" dataType="double"/><DataField name="y" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/></DataField></DataDictionary>
+  <NeuralNetwork functionName="classification" activationFunction=")" +
+           activation + R"("><MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+  <Output><OutputField name="pa" feature="probability" value="a" dataType="double"/><OutputField name="pb" feature="probability" value="b" dataType="double"/></Output>
+  <NeuralInputs><NeuralInput id="0"><DerivedField optype="continuous" dataType="double"><FieldRef field="x"/></DerivedField></NeuralInput></NeuralInputs>
+  <NeuralLayer normalizationMethod="simplemax"><Neuron id="1" bias="0"><Con from="0" weight="1"/></Neuron><Neuron id="2" bias=")" +
+           bias + R"("><Con from="0" weight="0"/></Neuron></NeuralLayer>
+  <NeuralOutputs><NeuralOutput outputNeuron="1"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="y" value="a"/></DerivedField></NeuralOutput>
+  <NeuralOutput outputNeuron="2"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="y" value="b"/></DerivedField></NeuralOutput></NeuralOutputs>
+  </NeuralNetwork></PMML>)";
+  };
+  {
+    cpmml::Model model = load(simplemax("-1", "identity"));
+    // (0, -1) / -1: 0 / -1 is the probability 0, one zero (XML Schema Part 2
+    // §3.2.5), not -0 (JPMML 1.7.7 writes 0.0).
+    const auto outputs = model.evaluate(cpmml::Input{{"x", "0"}}).num_outputs();
+    CHECK(outputs.count("pa") && outputs.at("pa") == 0 && !std::signbit(outputs.at("pa")));
+    CHECK(outputs.count("pb") && outputs.at("pb") == 1.0);
+    // (-2, -1) / -3: the formula, a: 2/3 (it kept the raw activations: b).
+    CHECK(model.evaluate(cpmml::Input{{"x", "-2"}}).as_string() == "a");
+    CHECK(model.evaluate(cpmml::Input{{"x", "1"}}).empty());  // sum 0
+    CHECK(model.evaluate(cpmml::Input{{"x", "INF"}}).empty());  // inf / inf
+    CHECK(model.evaluate(cpmml::Input{{"x", "NaN"}}).empty());  // sum NaN
+  }
+  // Through a selectAll segment (predict_raw): no prediction is null.
+  {
+    std::string segment = simplemax("1", "identity");
+    segment = segment.substr(segment.find("<NeuralNetwork"));
+    segment = segment.substr(0, segment.find("</PMML>"));
+    const std::string mining = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary><DataField name="x" optype="continuous" dataType="double"/><DataField name="y" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/></DataField></DataDictionary>
+  <MiningModel functionName="classification"><MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+  <Segmentation multipleModelMethod="selectAll"><Segment><True/>)" + segment + R"(</Segment></Segmentation></MiningModel></PMML>)";
+    cpmml::Model model = load(mining);
+    CHECK(model.evaluate(cpmml::Input{{"x", "-3"}}).as_string() == "[a]");  // 1.5, -0.5
+    CHECK(model.evaluate(cpmml::Input{{"x", "-1"}}).as_string() == "[null]");
+  }
+  // softmax is shifted by the largest activation: y = (1000, 1) is 1.0, 0.0,
+  // not inf / inf (JPMML 1.7.7 alike).
+  {
+    std::string softmax = simplemax("1", "identity");
+    softmax.replace(softmax.find("simplemax"), 9, "softmax");
+    cpmml::Model model = load(softmax);
+    const auto outputs = model.evaluate(cpmml::Input{{"x", "1000"}}).num_outputs();
+    CHECK(outputs.count("pa") && outputs.at("pa") == 1.0 && outputs.at("pb") == 0.0);
+  }
+  // A simplemax quotient keeps its IEEE sign outside a classification
+  // network's output layer (D83, decision (12u)): a regression network's
+  // (0, -2) / -2 predicts -0.0, as JPMML 1.7.7 (it was written +0).
+  {
+    const std::string regression = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary><DataField name="x" optype="continuous" dataType="double"/><DataField name="y" optype="continuous" dataType="double"/></DataDictionary>
+  <NeuralNetwork functionName="regression" activationFunction="identity"><MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+  <Output><OutputField name="py" feature="predictedValue" dataType="double"/></Output>
+  <NeuralInputs><NeuralInput id="0"><DerivedField optype="continuous" dataType="double"><FieldRef field="x"/></DerivedField></NeuralInput></NeuralInputs>
+  <NeuralLayer normalizationMethod="simplemax"><Neuron id="1" bias="0"><Con from="0" weight="1"/></Neuron><Neuron id="2" bias="-2"><Con from="0" weight="0"/></Neuron></NeuralLayer>
+  <NeuralOutputs><NeuralOutput outputNeuron="1"><DerivedField optype="continuous" dataType="double"><FieldRef field="y"/></DerivedField></NeuralOutput></NeuralOutputs>
+  </NeuralNetwork></PMML>)";
+    cpmml::Model model = load(regression);
+    const auto outputs = model.evaluate(cpmml::Input{{"x", "0"}}).num_outputs();
+    CHECK(outputs.count("py") && outputs.at("py") == 0 && std::signbit(outputs.at("py")));
+    CHECK(model.evaluate(cpmml::Input{{"x", "0"}}).as_string() == "-0.0");
+    CHECK(model.evaluate(cpmml::Input{{"x", "1"}}).as_string() == "-1.0");
+  }
+}
+
 int main() {
   segment_scope_fields();
   bound_predicates();
@@ -6186,6 +6451,7 @@ int main() {
   target_of_prediction();
   regression_normalizations();
   classification_residual_no_distribution();
+  neural_network_targets();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;

@@ -214,6 +214,24 @@ inline constexpr std::string_view kOutputTargetImplicit = "W-OUTPUT-TARGET-IMPLI
 // prediction of the model's target, as before P6.48; JPMML 1.7.7 fails the
 // record ('The value for field "x" is not defined').
 inline constexpr std::string_view kOutputTargetUnpredicted = "W-OUTPUT-TARGET-UNPREDICTED";
+// A NeuralNetwork target MiningField after the first that the network does
+// not predict (design item P6.46, D95): decoding it would fail a load check
+// the document never met before P6.46, which read its NeuralOutputs as
+// classes of the model's target and never applied its Target (two of its
+// NormDiscrete values, or TargetValues, read as one class, P6.28 or P6.39;
+// an output that is no NormDiscrete in a classification network). Its
+// prediction (Result::target) and its OutputFields have no value. A warning:
+// such documents load as before.
+inline constexpr std::string_view kNeuralTargetUnexposed = "W-NEURAL-TARGET-UNEXPOSED";
+// A NeuralNetwork target MiningField none of whose NeuralOutputs decodes it
+// (design item P6.46, D95), or a network without NeuralOutputs: the network
+// gives that target no prediction, so its Target's priors (classification)
+// or defaultValue (regression) apply when stated, else it has no prediction
+// (decided 2026-11-27 after P6.48, (20); Targets.html: priorProbability "is
+// used if the prediction logic itself did not produce a result"). The
+// message says which. A warning: such documents load (JPMML 1.7.7 refuses
+// them).
+inline constexpr std::string_view kNeuralTargetNoOutput = "W-NEURAL-TARGET-NO-OUTPUT";
 
 // The binder does not type this element yet.
 inline constexpr std::string_view kUnsupportedElement = "U-ELEMENT";

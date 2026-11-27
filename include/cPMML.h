@@ -285,7 +285,9 @@ class CPMML_API Result {
    * str_outputs() of the Result evaluate() returned hold every OutputField,
    * whichever target its targetField names) and its targets() is empty. A
    * target the model does not predict gives an empty Result (empty() is
-   * true): in this release every model type predicts its first target only.
+   * true): in this release a NeuralNetwork predicts every target, each from
+   * its own NeuralOutputs and after its own Target; every other model type
+   * predicts its first target only.
    *
    * @code{.cpp}
    * cpmml::Result result = model.evaluate(sample);

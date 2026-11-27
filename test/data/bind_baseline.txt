@@ -1,6 +1,6 @@
 # Binder report-mode baseline (test/bind_report.cc, docs/design/typed-core.md §3.7).
 # Regenerate with: bind_report.exe <source-dir> --update
-# documents: 694
+# documents: 705
 # E-REQUIRED: 1
 # E-SCOPE-UNRESOLVED: 1
 # E-TYPE-PARAM: 5
@@ -13,12 +13,13 @@
 # W-FORWARD-REF: 10
 # W-NAME-SHADOWS-MININGFIELD: 7
 # W-NAME-SHADOWS-TD: 5
+# W-NEURAL-TARGET-NO-OUTPUT: 3
 # W-ORDINAL-STRING-NO-VALUES: 2
 # W-OUTLIERS-NOT-NUMERIC: 3
 # W-OUTPUT-NO-DATATYPE: 4
 # W-OUTPUT-TARGET-IMPLICIT: 1
 # W-SCOPE-FLAT: 1
-# W-SCOPE-IMPLICIT: 8
+# W-SCOPE-IMPLICIT: 10
 # W-SLOT-WIDENED: 7
 # W-TARGET-IGNORED: 8
 # W-TEXT-WIDENED: 37
@@ -429,6 +430,11 @@ test/data/model/fix_nested_string_in_number_slot_uppercase.zip:13	W-CAST-NARROWI
 test/data/model/fix_nested_string_in_number_slot_uppercase.zip:21	W-CAST-NARROWING	1		DerivedField "u_trim": declares integer over an expression of type string: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_nested_string_in_number_slot_uppercase.zip:29	W-CAST-NARROWING	1		DerivedField "u_sub0": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_nested_string_in_number_slot_uppercase.zip:47	W-CAST-NARROWING	1		DerivedField "u_up_b": declares boolean over an expression of type string: the cast can fail at runtime (§2.6, Q2)
+test/data/model/fix_nn_chain_second_target.zip:13	W-SCOPE-IMPLICIT	1	MiningModel	MiningField "y1": field "y1" is not in this model's scope; it is a DataField of the document (FieldScope.html: "Within a model element, all data must flow in through its MiningSchema"; accepted as a pass-through, Q3)
+test/data/model/fix_nn_chain_second_target.zip:13	W-SCOPE-IMPLICIT	1	MiningModel	MiningField "y2": field "y2" is not in this model's scope; it is a DataField of the document (FieldScope.html: "Within a model element, all data must flow in through its MiningSchema"; accepted as a pass-through, Q3)
+test/data/model/fix_nn_model_target_no_output_priors.zip:5	W-NEURAL-TARGET-NO-OUTPUT	1	NeuralNetwork	MiningField "y1": no NeuralOutput decodes the model's target "y1": the network gives it no prediction; its Target's priors apply (NeuralNetwork.html: "For scoring the normalization for the target field is used to denormalize the predicted value in the output neuron"; Targets.html: priorProbability "is used if the prediction logic itself did not produce a result", "The attribute defaultValue is the counterpart of prior probabilities for continuous fields"; P6.46, D95, decision (20))
+test/data/model/fix_nn_target_no_output_default.zip:5	W-NEURAL-TARGET-NO-OUTPUT	1	NeuralNetwork	MiningField "y2": no NeuralOutput decodes target "y2": the network gives it no prediction; its Target's defaultValue applies (NeuralNetwork.html: "For scoring the normalization for the target field is used to denormalize the predicted value in the output neuron"; Targets.html: priorProbability "is used if the prediction logic itself did not produce a result", "The attribute defaultValue is the counterpart of prior probabilities for continuous fields"; P6.46, D95, decision (20))
+test/data/model/fix_nn_target_no_output_priors.zip:5	W-NEURAL-TARGET-NO-OUTPUT	1	NeuralNetwork	MiningField "y2": no NeuralOutput decodes target "y2": the network gives it no prediction; its Target's priors apply (NeuralNetwork.html: "For scoring the normalization for the target field is used to denormalize the predicted value in the output neuron"; Targets.html: priorProbability "is used if the prediction logic itself did not produce a result", "The attribute defaultValue is the counterpart of prior probabilities for continuous fields"; P6.46, D95, decision (20))
 test/data/model/fix_normdiscrete_field_type.zip:17	W-TEXT-WIDENED	1	RegressionModel	NormDiscrete "i" in OutputField "nd_i30": value="3.0" of integer field "i" is an xs:double literal, read as double (§3.4 rule 2, D22)
 test/data/model/fix_normdiscrete_field_type.zip:25	W-CAST-NARROWING	1	RegressionModel	OutputField "o_ndm": declares double over its expression of type string: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_normdiscrete_integer_decimal.zip:10	W-TEXT-WIDENED	1	RegressionModel	NormDiscrete "i" in OutputField "nd35": value="3.5" of integer field "i" is an xs:double literal, read as double (§3.4 rule 2, D22)

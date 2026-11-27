@@ -182,7 +182,9 @@ result.target("x");  // throws std::out_of_range: not a target of the model
 
 `target(name)` of another target holds that target's prediction and
 distribution, or is empty when the model does not predict it: in this
-release every model type predicts its first target only. A model without a
+release a NeuralNetwork predicts every target, each from the NeuralOutputs
+that decode it and after its own Target, and every other model type predicts
+its first target only. A model without a
 target MiningField (clustering, association) has no targets: `targets()` is
 empty and `target()` throws. Every OutputField value is in the Result
 `evaluate()` returns, whichever target it reads: an OutputField reads the
@@ -219,6 +221,29 @@ git clone https://github.com/AmadeusITGroup/cPMML.git && cd cPMML && install.bat
 - MinGW-W64 with C++20 support
 
 ## Changelog
+
+### Changed: a NeuralNetwork predicts each of its targets
+
+A NeuralNetwork with several target MiningFields decodes each target from
+the NeuralOutputs whose field names it: the model's target (the first) no
+longer takes the classes or the outputs of another target, and
+`Result::target(name)` and the OutputFields whose `targetField` names another
+target give that target's prediction, after its own Target (they had no
+value). A residual OutputField of another target reads that target's actual
+value through its MiningField, so an invalid one fails the record under
+`returnInvalid`; and a second target's prediction is checked against its own
+dataType, so an integer regression target predicted as 1.5 now fails the
+whole record, as the model's target does (JPMML alike). A target that no
+NeuralOutput decodes gets no prediction from the network: its Target's
+priors (classification) or defaultValue (regression) apply when stated,
+otherwise it has no prediction (load warning W-NEURAL-TARGET-NO-OUTPUT). A
+second target whose outputs or Target would fail a load
+check the document never met before (two NormDiscrete values that are one
+class once read without trailing blanks, for instance) is left unpredicted
+with the load warning W-NEURAL-TARGET-UNEXPOSED, so such documents still
+load. A NeuralNetwork layer with `normalizationMethod="simplemax"` now
+divides by every sum it is defined for, a negative one included, and gives
+no prediction over a sum of 0 or one that is not finite.
 
 ### Added: the targets of a Result
 

@@ -1021,6 +1021,75 @@ static void results_of_several_targets() {
         "cpmml::Result::target: \"y4\" is not a target of the model (its targets: \"y1\", \"y2\", \"y3\")");
 }
 
+// Design item P6.46 (B118, B117): a NeuralNetwork predicts every target
+// MiningField, each from its own NeuralOutputs (NeuralNetwork.html: "the
+// computed activation of the output neurons is compared with the normalized
+// values of the corresponding target fields"), so Result::target(name) of
+// its second target is that target's prediction and distribution, after its
+// own Target. Expected values are JPMML 1.7.7's (probes
+// p6q/p6_46_neuralnetwork_targets/probe/c_disp, r_resc).
+static const char* const NEURAL_TWO_TARGETS_CLASSIFICATION = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary><DataField name="x" optype="continuous" dataType="double"/>
+  <DataField name="y1" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/></DataField>
+  <DataField name="y2" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/></DataField></DataDictionary>
+  <NeuralNetwork functionName="classification" activationFunction="identity">
+  <MiningSchema><MiningField name="x"/><MiningField name="y1" usageType="target"/><MiningField name="y2" usageType="target"/></MiningSchema>
+  <Output><OutputField name="pv2" feature="predictedValue" targetField="y2" dataType="string"/></Output>
+  <Targets><Target field="y2"><TargetValue value="a" displayValue="Y2-A" priorProbability="0.3"/><TargetValue value="b" displayValue="Y2-B" priorProbability="0.7"/></Target></Targets>
+  <NeuralInputs><NeuralInput id="0"><DerivedField optype="continuous" dataType="double"><FieldRef field="x"/></DerivedField></NeuralInput></NeuralInputs>
+  <NeuralLayer><Neuron id="1" bias="0"><Con from="0" weight="1"/></Neuron><Neuron id="2" bias="1"><Con from="0" weight="0"/></Neuron>
+  <Neuron id="3" bias="0"><Con from="0" weight="-1"/></Neuron><Neuron id="4" bias="0.5"><Con from="0" weight="0"/></Neuron></NeuralLayer>
+  <NeuralOutputs>
+  <NeuralOutput outputNeuron="1"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="y1" value="a"/></DerivedField></NeuralOutput>
+  <NeuralOutput outputNeuron="2"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="y1" value="b"/></DerivedField></NeuralOutput>
+  <NeuralOutput outputNeuron="3"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="y2" value="a"/></DerivedField></NeuralOutput>
+  <NeuralOutput outputNeuron="4"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="y2" value="b"/></DerivedField></NeuralOutput>
+  </NeuralOutputs></NeuralNetwork></PMML>)";
+
+static const char* const NEURAL_TWO_TARGETS_REGRESSION = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary><DataField name="x" optype="continuous" dataType="double"/><DataField name="y1" optype="continuous" dataType="double"/>
+  <DataField name="y2" optype="continuous" dataType="double"/></DataDictionary>
+  <NeuralNetwork functionName="regression" activationFunction="identity">
+  <MiningSchema><MiningField name="x"/><MiningField name="y1" usageType="target"/><MiningField name="y2" usageType="target"/></MiningSchema>
+  <Targets><Target field="y2" rescaleFactor="10" rescaleConstant="1"/><Target field="y1" rescaleFactor="2"/></Targets>
+  <NeuralInputs><NeuralInput id="0"><DerivedField optype="continuous" dataType="double"><FieldRef field="x"/></DerivedField></NeuralInput></NeuralInputs>
+  <NeuralLayer><Neuron id="1" bias="0"><Con from="0" weight="1"/></Neuron><Neuron id="2" bias="1"><Con from="0" weight="2"/></Neuron></NeuralLayer>
+  <NeuralOutputs>
+  <NeuralOutput outputNeuron="2"><DerivedField optype="continuous" dataType="double"><FieldRef field="y2"/></DerivedField></NeuralOutput>
+  <NeuralOutput outputNeuron="1"><DerivedField optype="continuous" dataType="double"><FieldRef field="y1"/></DerivedField></NeuralOutput>
+  </NeuralOutputs></NeuralNetwork></PMML>)";
+
+static void neural_network_target_results() {
+  const std::vector<std::string> y12{"y1", "y2"};
+  const cpmml::Model classification = cpmml::Model::from_buffer(std::string_view(NEURAL_TWO_TARGETS_CLASSIFICATION));
+  CHECK(classification.target_names() == y12);
+  const cpmml::Result c = classification.evaluate(cpmml::Input{{"x", "2"}});  // y1 (2, 1): a; y2 (-2, 0.5): b
+  CHECK(c.targets() == y12 && c.as_string() == "a" && c.target("y1").as_string() == "a");
+  CHECK(c.distribution().size() == 2 && c.distribution().at("a") == 2.0 && c.distribution().at("b") == 1.0);
+  const cpmml::Result c2 = c.target("y2");
+  CHECK(!c2.empty() && c2.as_string() == "Y2-B");  // its Target's displayValue, as the model target's would be
+  CHECK(c2.distribution().size() == 2 && c2.distribution().at("a") == -2.0 && c2.distribution().at("b") == 0.5);
+  CHECK(c2.num_outputs().empty() && c2.str_outputs().empty() && c2.targets().empty());
+  CHECK(c.str_outputs().count("pv2") == 1 && c.str_outputs().at("pv2") == "b");  // the raw class
+  // No activations (x missing): y1 has no prediction, y2 its Target's priors.
+  const cpmml::Result none = classification.evaluate(cpmml::Input{});
+  CHECK(none.empty() && none.target("y1").empty());
+  const cpmml::Result none2 = none.target("y2");
+  CHECK(!none2.empty() && none2.as_string() == "Y2-B" && none2.distribution().at("b") == 0.7);
+
+  const cpmml::Model regression = cpmml::Model::from_buffer(std::string_view(NEURAL_TWO_TARGETS_REGRESSION));
+  CHECK(regression.target_names() == y12);
+  const cpmml::Result r = regression.evaluate(cpmml::Input{{"x", "2"}});  // y1 = 2 * 2; y2 = 10 * 5 + 1
+  CHECK(r.as_string() == "4.0" && r.as_double() == 4.0);
+  CHECK(r.target("y2").as_string() == "51.0" && r.target("y2").as_double() == 51.0);
+  CHECK(regression.evaluate(cpmml::Input{{"x", "-1"}}).target("y2").as_double() == -9.0);
+  CHECK(regression.evaluate(cpmml::Input{}).target("y2").empty());
+  CHECK(out_of_range_message([&] { return r.target("x"); }) ==
+        "cpmml::Result::target: \"x\" is not a target of the model (its targets: \"y1\", \"y2\")");
+}
+
 int main() {
   default_result_is_answerable();
   default_model_throws();
@@ -1044,6 +1113,13 @@ int main() {
     results_of_several_targets();
   } catch (const std::exception& e) {
     std::cerr << "FAIL results_of_several_targets: " << e.what() << "\n";
+    ++failures;
+  }
+
+  try {
+    neural_network_target_results();
+  } catch (const std::exception& e) {
+    std::cerr << "FAIL neural_network_target_results: " << e.what() << "\n";
     ++failures;
   }
 

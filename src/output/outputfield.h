@@ -66,12 +66,17 @@ class OutputField {
 
   OutputField(const XmlNode& node, const std::shared_ptr<Indexer>& indexer, const std::string& model_target,
               const MiningFunction& mining_function)
+      : OutputField(node, indexer, model_target, mining_function,
+                    cpmml::bind::output_field_target(node.xml().parent().parent(), node.xml())) {}
+
+ private:
+  // `about`: the target the field is about, read once (P6.48).
+  OutputField(const XmlNode& node, const std::shared_ptr<Indexer>& indexer, const std::string& model_target,
+              const MiningFunction& mining_function, const cpmml::bind::OutputTarget& about)
       : name(node.required_attribute("name")),
         optype(OpType::read_optional(node)),
-        target_position(cpmml::bind::output_field_target(node.xml().parent().parent(), node.xml()).position),
-        target_field(target_position == 0
-                         ? model_target
-                         : std::string(cpmml::bind::output_field_target(node.xml().parent().parent(), node.xml()).name)),
+        target_position(about.position),
+        target_field(target_position == 0 ? model_target : std::string(about.name)),
         expression_type(OutputExpressionType::read(node)),
         derived(expression_type.value == OutputExpressionType::OutputExpressionTypeValue::TRANSFORMED_VALUE)
   {
@@ -115,6 +120,7 @@ class OutputField {
       set_cast(node, indexer, target_field);
   }
 
+ public:
   // The static type of what the feature gives and the cast from it (§3.4):
   //   transformedValue  the expression's (bind::expression_type), the cast of
   //                     §2.6, a string's text read strictly (Source::Value);
@@ -180,8 +186,10 @@ class OutputField {
     if (target_position != 0) [[unlikely]] {
       // P6.48: another target's field reads that target's prediction; none
       // when the model does not predict it (it read the model target's).
+      // An empty one is none too, as InternalModel::_write_outputs_to_sample
+      // reads it (P6.46).
       const InternalScore* own = from.target_score(target_position);
-      if (own == nullptr) return Value();
+      if (own == nullptr || own->empty) return Value();
       return add_output_of(sample, *own, into);
     }
     return add_output_of(sample, from, into);

@@ -119,16 +119,21 @@ class InternalModel {
     reads_actual_target = declares_residual();
   }
 
-  void set_shown() {
-    shown_kind = java_kind(target_field.datatype);
-    const bool text = target_field.datatype.value == DataType::DataTypeValue::STRING;
+  void set_shown() { shown_of(mining_function, target_field.datatype, shown, shown_kind, target_cast); }
+
+  // How the prediction of a target of dataType `datatype` is written (set_shown;
+  // P6.46: a NeuralNetwork's other targets too).
+  static void shown_of(const MiningFunction& mining_function, const DataType& datatype, Shown& shown,
+                       java::Kind& shown_kind, cpmml::fn::DeclaredCast& target_cast) {
+    shown_kind = java_kind(datatype);
+    const bool text = datatype.value == DataType::DataTypeValue::STRING;
     // A double target is rewritten too: most models already compute a double
     // and write it with Double.toString, but a TreeModel's prediction is the
     // Node@score text, which is "10" or "1e7" in the document and 10.0 or
     // 1.0E7 to JPMML.
     if (mining_function.value == MiningFunction::MiningFunctionType::REGRESSION && !text) {
       shown = Shown::NUMBER;
-      const auto to = cpmml::bind::type_id(target_field.datatype);
+      const auto to = cpmml::bind::type_id(datatype);
       if (to == cpmml::bind::TypeId::Integer || to == cpmml::bind::TypeId::Boolean || to == cpmml::bind::TypeId::Float)
         target_cast = cpmml::fn::DeclaredCast(cpmml::bind::TypeId::Double, to);
     } else if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION && !text)
@@ -142,16 +147,20 @@ class InternalModel {
   // classes with a handful of texts, so the answer is remembered per thread
   // (it depends on the text and shown_kind only): rewriting "1" as "1.0" on
   // every record cost AuditBinaryReg 15% before.
-  inline const std::string& label_text(const std::string& label) const {
+  inline const std::string& label_text(const std::string& label) const { return label_text_as(label, shown_kind); }
+
+  // The same for a target written as `shown_kind` (P6.46: a NeuralNetwork's
+  // other targets).
+  static inline const std::string& label_text_as(const std::string& label, const java::Kind shown_kind) {
     thread_local std::unordered_map<std::string, std::string> known[4];
     auto& cache = known[static_cast<size_t>(shown_kind)];
     const auto it = cache.find(label);
     if (it != cache.end()) return it->second;
     if (cache.size() > 4096) cache.clear();  // labels are few; this bounds a pathological model
-    return cache.emplace(label, compute_label_text(label)).first->second;
+    return cache.emplace(label, compute_label_text(label, shown_kind)).first->second;
   }
 
-  inline std::string compute_label_text(const std::string& label) const {
+  static inline std::string compute_label_text(const std::string& label, const java::Kind shown_kind) {
     if (shown_kind == java::Kind::BOOLEAN) {
       bool parsed = false;
       return lexical::parse_boolean(label, parsed) ? java::boolean_text(parsed) : label;
@@ -189,10 +198,17 @@ class InternalModel {
   // displayValue is text and is left alone: the score is a displayValue when
   // the Target set raw_score to something else.
   inline void present(InternalScore& score) const {
+    present_as(score, shown, shown_kind, target_cast, target_field.name);
+  }
+
+  // The same for a target written as `shown`, `shown_kind`, cast by
+  // `target_cast`, named `name` (P6.46: a NeuralNetwork's other targets).
+  static inline void present_as(InternalScore& score, const Shown shown, const java::Kind shown_kind,
+                                const cpmml::fn::DeclaredCast& target_cast, const std::string& name) {
     if (shown == Shown::AS_IS || score.empty) return;
     if (shown == Shown::NUMBER) {
       if (!score.double_score) return;  // not a number: nothing to rewrite
-      cast_target(*score.double_score);
+      cast_target_as(*score.double_score, target_cast, name);
       score.score = java::text({*score.double_score, shown_kind});
       return;
     }
@@ -201,10 +217,10 @@ class InternalModel {
       // class -0 is +0 there too, as label_text writes it (a numeric
       // predictedValue reads it). A displayValue's number is left alone.
       if (score.double_score && *score.double_score == 0) score.double_score = 0.0;
-      score.score = label_text(score.score);
+      score.score = label_text_as(score.score, shown_kind);
       if (!score.raw_score.empty()) score.raw_score = score.score;
     } else {
-      score.raw_score = label_text(score.raw_score);  // score is a displayValue
+      score.raw_score = label_text_as(score.raw_score, shown_kind);  // score is a displayValue
     }
     // Rename the classes of the distribution in place: the nodes are moved,
     // not reallocated. Two spellings of one class ("1", "1.0") add up.
@@ -215,7 +231,7 @@ class InternalModel {
     size_t renamed = 0;
     for (auto it = probabilities.begin(); it != probabilities.end();) {
       const auto next = std::next(it);
-      const std::string& shown_label = label_text(it->first);
+      const std::string& shown_label = label_text_as(it->first, shown_kind);
       if (shown_label != it->first) {
         Node node = probabilities.extract(it);
         node.key() = shown_label;
@@ -260,14 +276,18 @@ class InternalModel {
   // 1.7.7 gives 0.10000000149011612 for a double OutputField over the float
   // prediction 0.1, Infinity for 1e300), which always has a value; a double
   // target is not cast.
-  inline void cast_target(double& value) const {
+  inline void cast_target(double& value) const { cast_target_as(value, target_cast, target_field.name); }
+
+  // The same for the target `name` and its cast (P6.46).
+  static inline void cast_target_as(double& value, const cpmml::fn::DeclaredCast& target_cast,
+                                    const std::string& name) {
     if (target_cast.op == cpmml::fn::DeclaredCast::Op::None) return;
-    if (!target_cast.apply_number(value)) raise_target_invalid(value);
+    if (!target_cast.apply_number(value)) raise_target_invalid(value, target_cast, name);
   }
 
-  [[noreturn]] [[gnu::cold]] [[gnu::noinline]] void raise_target_invalid(double value) const {
-    throw cpmml::InvalidValueException("target \"" + target_field.name + "\": the predicted " +
-                                       target_cast.failure(value).substr(4));
+  [[noreturn]] [[gnu::cold]] [[gnu::noinline]] static void raise_target_invalid(
+      double value, const cpmml::fn::DeclaredCast& target_cast, const std::string& name) {
+    throw cpmml::InvalidValueException("target \"" + name + "\": the predicted " + target_cast.failure(value).substr(4));
   }
 
   // The same for a prediction carried as text (predict_raw). A label is
@@ -583,14 +603,18 @@ class InternalModel {
         // P6.48: another target's field, from that target's prediction
         // only (its slot may hold that target's actual value); none when
         // the model gives none.
+        // P6.46: the value OutputField::add_output gives the field (one
+        // reading: a string field over a number, the cast), so the next
+        // steps read what the Output reports.
         const InternalScore* own = score.target_score(of.target_position);
         if (own == nullptr || own->empty) continue;
-        if (of.datatype.value == DataType::DataTypeValue::STRING) {
-          const std::string text = of.expression->eval_str(sample, *own);
-          if (!text.empty()) sample.change_value_if_missing(of.index, Value::document(text, of.datatype));
-        } else if (const std::optional<double> v = of.expression->eval_double(sample, *own)) {
-          sample.change_value(of.index, Value(*v));
-        }
+        InternalScore unused;
+        const Value value = of.add_output_of(sample, *own, unused);
+        if (value.is_missing()) continue;
+        if (of.datatype.value == DataType::DataTypeValue::STRING)
+          sample.change_value_if_missing(of.index, value);
+        else
+          sample.change_value(of.index, value);
         continue;
       }
       if (shown &&
@@ -687,6 +711,16 @@ class InternalModel {
              actual_field.is_missing_value(actual)))
           actual = Value();
       }
+    }
+
+    // Design item P6.46: the actual value of each other target a residual
+    // OutputField reads (other_actuals, a NeuralNetwork's), through its
+    // target MiningField's treatments as the model target's above.
+    for (const MiningField& field : other_actuals) {
+      const auto it = sample.find(field.name);
+      if (MiningSchema::prepare_field(field, internal_sample[field.index].value,
+                                      it != sample.end() ? &it->second : nullptr))
+        invalid_input(field, sample);
     }
 
     std::unique_ptr<InternalScore> score = score_raw(internal_sample);
@@ -834,6 +868,11 @@ class InternalModel {
   // "residual"), fixed at load: only then is the actual value judged and
   // treated by the target MiningField (P6.18).
   bool reads_actual_target = false;
+  // Design item P6.46: the target MiningFields, other than the model's
+  // target, whose actual value a residual OutputField of that target reads,
+  // for a model that predicts them (a NeuralNetwork); empty for every other
+  // model, whose other targets have no prediction and so no residual (P6.48).
+  std::vector<MiningField> other_actuals;
 
   inline bool declares_residual() const {
     for (const auto& of : output.raw_outputfields)

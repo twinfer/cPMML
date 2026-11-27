@@ -18,6 +18,7 @@
 #include "core/derivedfield.h"
 #include "core/internal_model.h"
 #include "core/miningfunction.h"
+#include "core/target.h"
 #include "core/transformationdictionary.h"
 #include "core/xmlnode.h"
 #include "neuralactivation.h"
@@ -74,8 +75,33 @@ class NeuralNetworkModel : public InternalModel {
 
   std::vector<NeuralInput> neural_inputs;
   std::vector<Layer> layers;
+  // The model's target's NeuralOutputs and classes (P6.46: those that decode
+  // it, bind::neural_output_target).
   std::vector<NeuralOutput> neural_outputs;
   std::vector<std::string> classes;
+
+  // Design item P6.46 (B118, B117; D95): each target MiningField after the
+  // first, in document order (bind::target_mining_fields): its position k is
+  // that of its prediction in InternalScore::Targets::others[k - 1] (P6.48).
+  // It is decoded from its own NeuralOutputs and finished by its own Target,
+  // written as its dataType writes it, as the model's target is
+  // (InternalModel::finish); `predicted` false: the network does not predict
+  // it (binder W-NEURAL-TARGET-UNEXPOSED), so its prediction and its
+  // OutputFields have no value. A target without outputs (binder
+  // W-NEURAL-TARGET-NO-OUTPUT) is `predicted` with `outputs` empty: the
+  // network gives it no prediction, so its Target's priors or defaultValue
+  // apply, else it has none (decided 2026-11-27 after P6.48, (20)).
+  struct OtherTarget {
+    std::string name;
+    bool predicted = false;
+    std::vector<NeuralOutput> outputs;
+    std::vector<std::string> classes;
+    Target target;
+    Shown shown = Shown::AS_IS;
+    java::Kind shown_kind = java::Kind::DOUBLE;
+    cpmml::fn::DeclaredCast cast;
+  };
+  std::vector<OtherTarget> other_targets;
 
   // Prebuilt: output neuron id → index in last layer output vector
   std::unordered_map<std::string, size_t> output_id_to_idx;
@@ -94,12 +120,19 @@ class NeuralNetworkModel : public InternalModel {
         model_normalization(read_enum(node, "normalizationMethod", NN_NORMALIZATION_TABLE, NeuralNormalization::NONE)) {
     parse_neural_inputs(node.get_child("NeuralInputs"), indexer);
     parse_layers(node);
-    parse_neural_outputs(node.get_child("NeuralOutputs"), data_dictionary);
+    parse_neural_outputs(node, node.get_child("NeuralOutputs"), data_dictionary);
+    finish_other_targets(node, indexer);
 
     if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION)
       for (const auto& no : neural_outputs) classes.push_back(no.target_category);
     else
       classes.push_back(mining_schema.target.name);
+    for (OtherTarget& other : other_targets) {
+      if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION)
+        for (const auto& no : other.outputs) other.classes.push_back(no.target_category);
+      else
+        other.classes.push_back(other.name);
+    }
 
     // Build output lookup map (avoid rebuilding per score call)
     if (!layers.empty()) {
@@ -119,25 +152,30 @@ class NeuralNetworkModel : public InternalModel {
   // neuron is connected to. A NeuralInput that defines its own substitute
   // (mapMissingTo, or missingValueReplacement in MiningSchema, applied
   // earlier) is not missing and scores normally.
+  //
+  // The prediction is the model's target's (P6.42, bind::target_mining_field),
+  // decoded from its own NeuralOutputs only (P6.46, neural_outputs); with none
+  // the network gives it no prediction, so its Target's priors or
+  // defaultValue apply (InternalModel::finish), else it has none (binder
+  // W-NEURAL-TARGET-NO-OUTPUT, D95 (b), decision (20)). A layer whose
+  // simplemax is undefined gives no prediction either (forward_pass, B114,
+  // D91). Each other target's prediction is decoded from the same
+  // activations (other_targets, P6.46).
   inline std::unique_ptr<InternalScore> score_raw(const Sample& sample) const override {
-    Eigen::VectorXd x;
-    if (!neural_input_values(sample, x)) return std::make_unique<InternalScore>();
-    Eigen::VectorXd out = forward_pass(std::move(x));
-    std::vector<double> scores = collect_scores(out);
-
-    if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION) {
-      size_t best = std::max_element(scores.begin(), scores.end()) - scores.begin();
-      return std::make_unique<RegressionScore>(classes[best], scores[best], classes, scores);
-    }
-
-    return std::make_unique<RegressionScore>(java::double_text(scores[0]), scores[0], classes, scores);
+    Eigen::VectorXd out;
+    const bool activated = neural_input_values(sample, out) && forward_pass(out);
+    std::unique_ptr<InternalScore> score = activated && !neural_outputs.empty()
+                                               ? decode(out, neural_outputs, classes)
+                                               : std::make_unique<InternalScore>();
+    if (!other_targets.empty()) [[unlikely]]
+      score->targets = decode_others(activated ? &out : nullptr);
+    return score;
   }
 
   inline std::string predict_raw(const Sample& sample) const override {
-    Eigen::VectorXd x;
-    if (!neural_input_values(sample, x)) return "";
-    Eigen::VectorXd out = forward_pass(std::move(x));
-    std::vector<double> scores = collect_scores(out);
+    Eigen::VectorXd out;
+    if (neural_outputs.empty() || !neural_input_values(sample, out) || !forward_pass(out)) return "";
+    std::vector<double> scores = collect_scores(out, neural_outputs);
 
     if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION) {
       size_t best = std::max_element(scores.begin(), scores.end()) - scores.begin();
@@ -148,6 +186,50 @@ class NeuralNetworkModel : public InternalModel {
   }
 
  private:
+  // The prediction of one target from the last layer's activations `out`:
+  // its outputs' activations, denormalized; the class of the first largest
+  // one (classification, NeuralNetwork.html: "If there is no unique neuron
+  // with maximal activation then the predicted value is the first output
+  // neuron with maximal activation") or the first output's value.
+  inline std::unique_ptr<InternalScore> decode(const Eigen::VectorXd& out, const std::vector<NeuralOutput>& outputs,
+                                               const std::vector<std::string>& target_classes) const {
+    std::vector<double> scores = collect_scores(out, outputs);
+    if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION) {
+      size_t best = std::max_element(scores.begin(), scores.end()) - scores.begin();
+      return std::make_unique<RegressionScore>(target_classes[best], scores[best], target_classes, scores);
+    }
+    return std::make_unique<RegressionScore>(java::double_text(scores[0]), scores[0], target_classes, scores);
+  }
+
+  // The other targets' predictions (P6.46, P6.48 InternalScore::Targets),
+  // each after its own Target and written as its dataType writes it, as
+  // InternalModel::finish does the model's target's; `out` null: the record
+  // has no activations (a missing input, an undefined simplemax), so each
+  // target's Target alone predicts (priors, defaultValue), as the model's
+  // target's does. A target the network does not predict has none (null).
+  // Finished with its displayValue (display = true): its predictedValue
+  // OutputFields read the raw class (raw_score), its predictedDisplayValue
+  // ones the displayValue, whether the network is scored on its own or as a
+  // segment (JPMML 1.7.7 reports a segment's displayValue in its own
+  // OutputFields).
+  std::shared_ptr<InternalScore::Targets> decode_others(const Eigen::VectorXd* out) const {
+    auto targets = std::make_shared<InternalScore::Targets>();
+    targets->others.reserve(other_targets.size());
+    for (const OtherTarget& other : other_targets) {
+      if (!other.predicted) {
+        targets->others.emplace_back();
+        continue;
+      }
+      std::shared_ptr<InternalScore> score = out && !other.outputs.empty()
+                                                 ? std::shared_ptr<InternalScore>(decode(*out, other.outputs, other.classes))
+                                                 : std::make_shared<InternalScore>();
+      other.target(*score, true);
+      present_as(*score, other.shown, other.shown_kind, other.cast, other.name);
+      targets->others.push_back(std::move(score));
+    }
+    return targets;
+  }
+
   // --- Parse helpers ---
 
   void parse_neural_inputs(const XmlNode& inputs_node, const std::shared_ptr<Indexer>& indexer) {
@@ -212,26 +294,58 @@ class NeuralNetworkModel : public InternalModel {
     }
   }
 
-  void parse_neural_outputs(const XmlNode& outputs_node, const DataDictionary& data_dictionary) {
-    // P6.28: two NeuralOutputs whose NormDiscrete value reads as one class
-    // are a load error (bind/load_scope.h require_distinct_target_classes).
+  // Design item P6.46 (B118, B117; D95): each NeuralOutput decodes the target
+  // its field names (bind::neural_output_target: NeuralNetwork.html, "the
+  // computed activation of the output neurons is compared with the
+  // normalized values of the corresponding target fields"; an output of no
+  // field or of a field that is no target is the model's target's): the
+  // model's target's are neural_outputs, which its prediction is decoded
+  // from, each other target's its OtherTarget's. They were all decoded as the
+  // target's: two targets y1, y2 of classes a, b gave y1 four classes, the
+  // probability of a being y2's and the winner any of the four (B118), and
+  // nothing predicted y2 (B117). A target the binder does not let the
+  // network predict (W-NEURAL-TARGET-UNEXPOSED: decoding it would fail a
+  // load check the document never met before) is neither decoded nor
+  // checked.
+  void parse_neural_outputs(const XmlNode& model_node, const XmlNode& outputs_node,
+                            const DataDictionary& data_dictionary) {
+    const pugi::xml_node model = model_node.xml();
+    const std::vector<pugi::xml_node> targets = cpmml::bind::target_mining_fields(model.child("MiningSchema"));
+    if (targets.size() > 1) {
+      const cpmml::bind::LoadScope* scope = cpmml::bind::LoadScope::current();
+      if (!scope) throw std::logic_error("P6.46: NeuralNetwork targets read outside a model load");
+      for (std::size_t k = 1; k < targets.size(); k++) {
+        OtherTarget other;
+        other.name = targets[k].attribute("name").value();
+        other.predicted = scope->binder().neural_predicts(model, other.name);
+        other_targets.push_back(std::move(other));
+      }
+    }
+    // P6.28: two NeuralOutputs of one target whose NormDiscrete value reads
+    // as one class are a load error (bind/load_scope.h
+    // require_distinct_target_classes), each target's read by that target.
     std::vector<XmlNode> discrete;
+    std::vector<std::vector<XmlNode>> other_discrete(other_targets.size());
     // Their target fields (NormDiscrete@field) and classes, for P6.39 below.
     std::vector<std::pair<std::string_view, std::string>> discrete_classes;
     for (const auto& no : outputs_node.get_childs("NeuralOutput")) {
+      const std::size_t k = cpmml::bind::neural_output_target(model, no.xml());
+      if (k > 0 && !other_targets[k - 1].predicted) continue;
+      const std::string& name = k == 0 ? mining_schema.target.name : other_targets[k - 1].name;
       NeuralOutput output;
       output.output_neuron = no.required_attribute("outputNeuron");
 
       XmlNode df = no.get_child("DerivedField");
       if (df.exists_child("NormDiscrete")) {
         // P6.28: a categorical string target's class without its trailing
-        // blanks (bind/load_scope.h target_category_text).
+        // blanks (bind/load_scope.h target_category_text), by its target.
         const XmlNode nd = df.get_child("NormDiscrete");
-        output.target_category = cpmml::bind::target_category_text(nd, nd.required_attribute("value"));
-        discrete.push_back(nd);
+        output.target_category = k == 0 ? cpmml::bind::target_category_text(nd, nd.required_attribute("value"))
+                                        : cpmml::bind::target_category_text(nd, nd.required_attribute("value"), name);
+        (k == 0 ? discrete : other_discrete[k - 1]).push_back(nd);
         discrete_classes.emplace_back(nd.xml().attribute("field").value(), output.target_category);
       } else {
-        output.target_category = mining_schema.target.name;
+        output.target_category = name;
         if (df.exists_child("NormContinuous"))
           for (const auto& linear_norm : df.get_child("NormContinuous").get_childs("LinearNorm")) {
             output.orig.push_back(linear_norm.required_double_attribute("orig"));
@@ -239,9 +353,14 @@ class NeuralNetworkModel : public InternalModel {
           }
       }
 
-      neural_outputs.push_back(std::move(output));
+      (k == 0 ? neural_outputs : other_targets[k - 1].outputs).push_back(std::move(output));
     }
     cpmml::bind::require_distinct_target_classes(discrete, "value", "the NeuralOutputs");
+    for (std::size_t k = 0; k < other_discrete.size(); k++)
+      cpmml::bind::require_distinct_target_classes(
+          other_discrete[k], "value",
+          "the NeuralOutputs of target " + cpmml::bind::detail::quoted_escaped(other_targets[k].name),
+          other_targets[k].name);
     // P6.39 (B106, D84): one NeuralOutput per class of each target field
     // (bind/load_scope.h require_one_entry_per_class). Each output neuron's
     // activation is one probability, keyed by its class: two outputs of one
@@ -275,6 +394,46 @@ class NeuralNetworkModel : public InternalModel {
     }
   }
 
+  // Design item P6.46: each other target the network predicts is finished
+  // by its own Target (bind::neural_target_of: the Target naming it;
+  // Targets.html, min, max, rescaleFactor, rescaleConstant and castInteger
+  // transform "the predicted value", priorProbability "is used if the
+  // prediction logic itself did not produce a result") and written as its
+  // dataType writes it (InternalModel::shown_of); a residual OutputField of
+  // it reads its actual value through its target MiningField's treatments
+  // (other_actuals; MiningSchema.html, the target MiningField "is necessary
+  // when: ... The model needs to compute residual values as one of the
+  // outputs").
+  void finish_other_targets(const XmlNode& model_node, const std::shared_ptr<Indexer>& indexer) {
+    for (std::size_t k = 0; k < other_targets.size(); k++) {
+      OtherTarget& other = other_targets[k];
+      if (!other.predicted) continue;
+      const auto field = mining_schema.raw_miningfields.find(other.name);
+      MiningSchema own = mining_schema;
+      if (field != mining_schema.raw_miningfields.end()) {
+        own.target = field->second;
+      } else {
+        // A target that is no DataField (a segment's, of its MiningModel): typed by its slot.
+        const bool known = indexer->contains(other.name);
+        own.target = MiningField(other.name, known ? indexer->get_type(other.name)
+                                                   : mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION
+                                                         ? DataType(DataType::DataTypeValue::STRING)
+                                                         : DataType(DataType::DataTypeValue::DOUBLE));
+      }
+      own.target_name = other.name;
+      if (const pugi::xml_node t = cpmml::bind::neural_target_of(model_node.xml(), other.name))
+        other.target = Target(XmlNode(t), own, transformation_dictionary, mining_function);
+      shown_of(mining_function, own.target.datatype, other.shown, other.shown_kind, other.cast);
+      if (field == mining_schema.raw_miningfields.end()) continue;
+      for (const OutputField& of : output.raw_outputfields)
+        if (of.target_position == k + 1 &&
+            of.expression_type.value == OutputExpressionType::OutputExpressionTypeValue::RESIDUAL) {
+          other_actuals.push_back(field->second);
+          break;
+        }
+    }
+  }
+
   // --- Forward pass ---
 
   // Applies the NeuralInput DerivedFields and fills x with their values.
@@ -296,7 +455,11 @@ class NeuralNetworkModel : public InternalModel {
     return true;
   }
 
-  Eigen::VectorXd forward_pass(Eigen::VectorXd x) const {
+  // Replaces x, the NeuralInput activations, by the last layer's outputs.
+  // Returns false when a layer's normalization is undefined (simplemax over
+  // a sum of 0 or not finite): the record has no prediction.
+  bool forward_pass(Eigen::VectorXd& x) const {
+    const bool classification = mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION;
     // Layer-by-layer forward pass
     for (const auto& layer : layers) {
       Eigen::VectorXd pre(layer.weights.rows());
@@ -317,26 +480,52 @@ class NeuralNetworkModel : public InternalModel {
           pre[j] = apply_activation(pre[j], layer.activation, layer.threshold);
       }
 
-      // Layer normalization (softmax/simplemax)
+      // Layer normalization. NeuralNetwork.html: "A normalization method
+      // softmax ( p j = exp(y j ) / Sum i (exp(y i ) ) ) or simplemax ( p j =
+      // y j / Sum i (y i ) ) can be applied to the computed activation
+      // values", the network's normalizationMethod or the layer's.
       if (layer.normalization == NeuralNormalization::SOFTMAX) {
+        // Shifted by the largest activation, which leaves the quotient as it
+        // is and keeps exp from overflowing (y = 1000: 1.0 and 0.0, as JPMML
+        // 1.7.7). An infinite activation still gives NaN (inf - inf), as in
+        // JPMML 1.7.7.
         const double max_val = pre.maxCoeff();
         Eigen::VectorXd shifted = (pre.array() - max_val).exp();
         pre = shifted / shifted.sum();
       } else if (layer.normalization == NeuralNormalization::SIMPLEMAX) {
-        const double s = pre.sum();
-        if (s > 0.0) pre /= s;
+        // B114 (P6.46): the quotient for every sum it is defined for, a
+        // negative one included (y = (-3, 1): 1.5, -0.5; JPMML 1.7.7
+        // alike); over a sum of 0 or one that is not finite it is undefined
+        // and the record has no prediction, in a hidden layer as in the
+        // output layer (D91, the rule of math/normalizationmethods.h
+        // categorical_simplemax; JPMML 1.7.7: UndefinedResultException on a
+        // sum of 0, NaN over an infinite one). It divided only by a positive
+        // sum and kept the raw activations otherwise. Summed in neuron
+        // order, as categorical_simplemax. A quotient keeps its IEEE sign
+        // (D83, decision (12u): arithmetic keeps the sign; a regression
+        // output 0/-2 is -0.0, as JPMML 1.7.7), but the output layer of a
+        // classification network gives class probabilities, and a zero
+        // probability is +0 (D91: 0/-2 is 0.0, as JPMML 1.7.7).
+        const bool probabilities = classification && &layer == &layers.back();
+        double sum = 0;
+        for (Eigen::Index j = 0; j < pre.size(); j++) sum += pre[j];
+        if (sum == 0 || !std::isfinite(sum)) return false;
+        for (Eigen::Index j = 0; j < pre.size(); j++) {
+          const double p = pre[j] / sum;
+          pre[j] = probabilities && p == 0 ? 0.0 : p;
+        }
       }
 
       x = std::move(pre);
     }
 
-    return x;
+    return true;
   }
 
-  std::vector<double> collect_scores(const Eigen::VectorXd& out) const {
+  std::vector<double> collect_scores(const Eigen::VectorXd& out, const std::vector<NeuralOutput>& outputs) const {
     std::vector<double> scores;
-    scores.reserve(neural_outputs.size());
-    for (const auto& no : neural_outputs) {
+    scores.reserve(outputs.size());
+    for (const auto& no : outputs) {
       const auto it = output_id_to_idx.find(no.output_neuron);
       if (it == output_id_to_idx.end()) {
         scores.push_back(0.0);
