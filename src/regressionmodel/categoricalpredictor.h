@@ -30,6 +30,13 @@ class CategoricalPredictor {
   std::string name;
   size_t index = std::numeric_limits<size_t>::max();
   DataType datatype;
+  // Design item P6.52 (B126; decided 2026-11-20 after P6.7, (7a); D55): the
+  // coefficient of a CategoricalPredictor whose value is NaN (a float or
+  // double field), which a NaN input matches. A NaN key in `coefficients`
+  // would be found by no lookup (NaN != NaN), so it is kept apart. Declared
+  // before `coefficients`, whose initializer sets them.
+  bool has_nan = false;
+  double nan_coefficient = 0;
   // Keyed by the ContainerKey of each value (core/compare.h): a number
   // itself, a string its pool id (the value is read in the field's type).
   std::unordered_map<double, double> coefficients;
@@ -41,18 +48,27 @@ class CategoricalPredictor {
       : name(name),
         index(index),
         datatype(datatype),
-        coefficients(
-            get_coefficients(node.get_childs_byattribute("CategoricalPredictor", "name", name), index, datatype)) {}
+        coefficients(get_coefficients(node.get_childs_byattribute("CategoricalPredictor", "name", name), index,
+                                      datatype, has_nan, nan_coefficient)) {}
 
+  // Regression.html: "If the specified value of an independent value occurs,
+  // the term variable_name(value) is replaced with 1 ... If the value does
+  // not occur, the term variable_name(value) is replaced with 0". A NaN
+  // input is the value NaN (P6.52: XML Schema Part 2 Second Edition §3.2.5,
+  // "for schema purposes NaN = NaN"); it is looked for only once the lookup
+  // has failed, so the common path is unchanged.
   inline double get_term(const Sample& sample) const {
     const Value& value = sample[index].value;
     if (value.is_missing()) return 0;
-    const auto it = coefficients.find(cpmml::ContainerKey::of(value));
-    return it == coefficients.cend() ? 0 : it->second;
+    const double key = cpmml::ContainerKey::of(value);
+    const auto it = coefficients.find(key);
+    if (it != coefficients.cend()) return it->second;
+    return has_nan && key != key ? nan_coefficient : 0;
   }
 
   static std::unordered_map<double, double> get_coefficients(const std::vector<XmlNode>& nodes, const size_t& index,
-                                                              const DataType& datatype) {
+                                                             const DataType& datatype, bool& has_nan,
+                                                             double& nan_coefficient) {
     std::unordered_map<double, double> result;
     if (nodes.empty()) return result;
     // P6.6b: a categorical string input's values without trailing blanks, as
@@ -81,7 +97,13 @@ class CategoricalPredictor {
         first = it->second;
       }
       if (first < nodes.size()) throw_value_twice(nodes, first, i);
-      result[key] = nodes[i].required_double_attribute("coefficient");
+      if (key != key) {
+        // P6.52 (B126): NaN apart, where a NaN input finds it.
+        has_nan = true;
+        nan_coefficient = nodes[i].required_double_attribute("coefficient");
+      } else {
+        result[key] = nodes[i].required_double_attribute("coefficient");
+      }
     }
 
     return result;

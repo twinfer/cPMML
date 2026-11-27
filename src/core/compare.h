@@ -351,7 +351,10 @@ inline std::optional<Tri> relate(const Relation r, const types::Value& a, const 
 // indicators; GRM factor levels; Association items): two strings by text; a
 // string and a number by the number's Java text (D2); numbers and booleans by
 // the number they are (IEEE: INF is INF here, these are no built-in
-// comparison). Neither is missing.
+// comparison), NaN the value NaN (design item P6.52, B126: XML Schema Part 2
+// Second Edition §3.2.5, "for schema purposes NaN = NaN", decided 2026-11-20
+// after P6.7 (7a), D55; the comparison functions keep NaN != NaN, D9).
+// Neither is missing.
 inline bool same_value(const ::Value& a, const ::Value& b) {
   const auto* sa = std::get_if<types::String>(&a.typed());
   const auto* sb = std::get_if<types::String>(&b.typed());
@@ -361,7 +364,9 @@ inline bool same_value(const ::Value& a, const ::Value& b) {
   if (sb && detail::is_number(types::type_of(a.typed())))
     return detail::text_against(*sb, a.typed()) == std::partial_ordering::equivalent;
   if (sa || sb) return false;  // a string and a boolean
-  return a.as_double() == b.as_double();
+  const double x = a.as_double();
+  const double y = b.as_double();
+  return x == y || (x != x && y != y);
 }
 
 }  // namespace cpmml::compare

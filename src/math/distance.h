@@ -87,7 +87,14 @@ inline CompareFunc read_compare_function(const XmlNode& node, CompareFunc when_a
 // a KNN training cell is read with the field's dataType). So x = y is equality
 // of the field's values. Value carries no type tag to compare by, so this is
 // done by reading both sides alike. s is never 0 (read_comparison_field), and
-// missing values never reach this.
+// missing values never reach this. x = y is the identity of two values, as
+// compare::same_value's: NaN is NaN (design item P6.52, B126: XML Schema Part
+// 2 Second Edition §3.2.5, "for schema purposes NaN = NaN", decided
+// 2026-11-20 after P6.7 (7a), D55), so a NaN query matches a NaN training
+// cell or center (JPMML 1.7.7 alike); absDiff and gaussSim stay arithmetic
+// (NaN).
+inline bool same_number(double xi, double yi) { return xi == yi || (xi != xi && yi != yi); }
+
 inline double field_compare(double xi, double yi, CompareFunc cf, double scale) {
   switch (cf) {
     case CompareFunc::ABS_DIFF:
@@ -97,9 +104,9 @@ inline double field_compare(double xi, double yi, CompareFunc cf, double scale) 
       return std::exp(-std::log(2.0) * z * z / (scale * scale));
     }
     case CompareFunc::DELTA:
-      return xi == yi ? 0.0 : 1.0;
+      return same_number(xi, yi) ? 0.0 : 1.0;
     case CompareFunc::EQUAL:
-      return xi == yi ? 1.0 : 0.0;
+      return same_number(xi, yi) ? 1.0 : 0.0;
   }
   throw std::logic_error("field_compare: unknown CompareFunc");
 }

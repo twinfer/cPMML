@@ -49,6 +49,11 @@ class NaiveBayesModel : public InternalModel {
     std::optional<DerivedField> derived;
     // input_value (as double via Value encoding) → class → count
     std::unordered_map<double, std::unordered_map<std::string, double>> counts;
+    // Design item P6.52 (B126; decided 2026-11-20 after P6.7, (7a); D55): the
+    // counts of the PairCounts whose value is NaN (a float or double field),
+    // which a NaN value of the field matches. A NaN key in `counts` would be
+    // found by no lookup (NaN != NaN), so they are kept apart.
+    std::optional<std::unordered_map<std::string, double>> nan_counts;
     // Σ counts over every input value, per class, aligned to `classes`. It is a
     // property of the model, but scoring recomputed it by walking the whole
     // counts map once per class per record.
@@ -269,7 +274,8 @@ class NaiveBayesModel : public InternalModel {
           const auto pair_value_counts = pvc.get_child("TargetValueCounts").get_childs("TargetValueCount");
           cpmml::bind::require_distinct_target_classes(pair_value_counts, "value",
                                                        "the TargetValueCounts of a PairCounts");
-          auto& class_counts = di.counts[key];
+          // P6.52 (B126): NaN apart, where a NaN value finds it.
+          auto& class_counts = is_nan ? di.nan_counts.emplace() : di.counts[key];
           std::vector<std::pair<std::string, std::string>> listed;  // (class_identity, class text)
           listed.reserve(pair_value_counts.size());
           for (const auto& tvc : pair_value_counts) {
@@ -301,11 +307,14 @@ class NaiveBayesModel : public InternalModel {
           }
         }
         di.class_totals.assign(classes.size(), 0.0);
-        for (const auto& [v, cls_map] : di.counts)
+        const auto add_totals = [&](const std::unordered_map<std::string, double>& cls_map) {
           for (size_t i = 0; i < classes.size(); i++) {
             const auto jt = cls_map.find(classes[i]);
             if (jt != cls_map.end()) di.class_totals[i] += jt->second;
           }
+        };
+        for (const auto& [v, cls_map] : di.counts) add_totals(cls_map);
+        if (di.nan_counts) add_totals(*di.nan_counts);
 
         discrete_inputs.push_back(std::move(di));
       }
@@ -462,13 +471,18 @@ class NaiveBayesModel : public InternalModel {
       } else {
         x = xv.as_double();
       }
+      // The counts of the value x: a NaN finds the PairCounts NaN (P6.52,
+      // B126: XML Schema Part 2 Second Edition §3.2.5, "for schema purposes
+      // NaN = NaN"), looked for only once the lookup has failed.
       const auto it = di.counts.find(x);
+      const std::unordered_map<std::string, double>* value_counts =
+          it != di.counts.end() ? &it->second : (di.nan_counts && x != x ? &*di.nan_counts : nullptr);
       for (size_t i = 0; i < classes.size(); i++) {
         double cnt = 0.0;
         const double class_total = di.class_totals[i];
-        if (it != di.counts.end()) {
-          const auto jt = it->second.find(classes[i]);
-          if (jt != it->second.end()) cnt = jt->second;
+        if (value_counts != nullptr) {
+          const auto jt = value_counts->find(classes[i]);
+          if (jt != value_counts->end()) cnt = jt->second;
         }
         const double p = (cnt > 0 && class_total > 0) ? cnt / class_total : threshold;
         log_posts[i] += std::log(p);
