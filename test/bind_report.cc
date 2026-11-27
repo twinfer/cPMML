@@ -1707,6 +1707,57 @@ void rule_cases() {
     }
   }
 
+  // ---- P6.54 (B127, D102): a link normalizationMethod on a categorical
+  // target with more than two RegressionTables is "classification other any
+  // ERROR"; it loads and scores as before, with a warning.
+  {
+    const std::string link_rule =
+        "Regression.html, Valid combinations: \"classification with an ordinal target logit, probit, cauchit, "
+        "cloglog, loglog, none >1\"; \"classification with a binary target logit, probit, cauchit, cloglog, "
+        "loglog 2\"; \"classification other any ERROR\"";
+    // optype: the DataField's; target: the MiningField's optype attribute,
+    // if any; tables: the targetCategory of each RegressionTable.
+    const auto model = [](const std::string& method, const std::string& optype, const std::string& target_optype,
+                          const std::vector<std::string>& tables) {
+      std::string body;
+      for (const auto& t : tables)
+        body += "<RegressionTable intercept=\"0\" targetCategory=\"" + t +
+                "\"><NumericPredictor name=\"x\" coefficient=\"1\"/></RegressionTable>";
+      return pmml(field("x", "double") +
+                      field("y", "string", optype, "<Value value=\"a\"/><Value value=\"b\"/><Value value=\"c\"/>"),
+                  "<RegressionModel functionName=\"classification\" normalizationMethod=\"" + method +
+                      "\">\n<MiningSchema>" + mf("x") +
+                      mf("y", "usageType=\"target\"" +
+                                  (target_optype.empty() ? std::string() : " optype=\"" + target_optype + "\"")) +
+                      "</MiningSchema>\n" + body + "\n</RegressionModel>\n");
+    };
+    const std::vector<std::string> three{"a", "b", "c"}, two{"a", "b"};
+    for (const char* m : {"logit", "probit", "cloglog", "loglog", "cauchit"}) {
+      expect(std::string("link-categorical-3-") + m, link_rule, model(m, "categorical", "", three),
+             {"W-NORMALIZATION-LINK-CATEGORICAL"});
+      expect(std::string("link-ordinal-3-") + m, link_rule, model(m, "ordinal", "", three), {});
+      expect(std::string("link-categorical-2-") + m, link_rule, model(m, "categorical", "", two), {});
+    }
+    // The optype in the model's scope decides: a MiningField optype
+    // overrides the DataField's (MiningSchema.html).
+    expect("link-miningfield-ordinal", link_rule, model("logit", "categorical", "ordinal", three), {});
+    expect("link-miningfield-categorical", link_rule, model("logit", "ordinal", "categorical", three),
+           {"W-NORMALIZATION-LINK-CATEGORICAL"});
+    // The methods the table gives a categorical target: no warning.
+    for (const char* m : {"softmax", "simplemax", "none"})
+      expect(std::string("link-categorical-3-") + m, link_rule, model(m, "categorical", "", three), {});
+    // none on an ordinal target, two tables included: a valid row (D100, D101).
+    expect("none-ordinal-2", link_rule, model("none", "ordinal", "", two), {});
+    {
+      const Binder b(model("probit", "categorical", "", three));
+      const auto& all = b.diagnostics().all();
+      check(all.size() == 1 &&
+                all[0].message.find("normalizationMethod=\"probit\" with 3 RegressionTables and a target that is "
+                                    "not ordinal") != std::string::npos,
+            "link-categorical-message", link_rule + "\n" + dump(b));
+    }
+  }
+
   // ---- types and layout (§3.1, §3.3)
   {
     const Binder b(pmml(kNum, regression(kMining, "<Output><OutputField name=\"o\" feature=\"transformedValue\">" +

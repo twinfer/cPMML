@@ -2980,6 +2980,33 @@ class Binder {
     }
   }
 
+  // P6.54 (B127, D102): Regression.html, Valid combinations, lists the link
+  // methods for "classification with an ordinal target" (">1" tables, "apply
+  // norm.method to y1 .. yn to find cumulative probabilities") and
+  // "classification with a binary target" ("2", "apply norm.method to y1,
+  // p2=1-p1"); a categorical target with more tables has only
+  // "softmax,simplemax" and "none", and "classification other any ERROR".
+  // The target is ordinal by its optype in the model's scope (the
+  // MiningField's, else the DataField's), as the engine's is_ordinal; the
+  // categories are the RegressionTables ("Let there be N target categories
+  // with N RegressionTable elements"). The engine scores the ordinal row's
+  // cumulative form, as before: a warning, the document loads.
+  void check_regression_normalization(Ctx& ctx, pugi::xml_node model, const Scope& m) {
+    if (std::string_view(model.attribute("functionName").value()) != "classification") return;
+    const std::string_view method = model.attribute("normalizationMethod").value();
+    if (!detail::one_of(method, {"logit", "probit", "cloglog", "loglog", "cauchit"})) return;
+    if (m.target && m.target->type.optype == OpType::Ordinal) return;
+    std::size_t tables = 0;
+    for (pugi::xml_node t = model.child("RegressionTable"); t; t = t.next_sibling("RegressionTable")) ++tables;
+    if (tables <= 2) return;
+    warning(code::kNormalizationLinkCategorical, ctx, model,
+            "normalizationMethod=\"" + std::string(method) + "\" with " + std::to_string(tables) +
+                " RegressionTables and a target that is not ordinal; scored as the cumulative probabilities of an "
+                "ordinal target (Regression.html, Valid combinations: \"classification with an ordinal target "
+                "logit, probit, cauchit, cloglog, loglog, none >1\", \"classification with a binary target logit, "
+                "probit, cauchit, cloglog, loglog 2\", \"classification other any ERROR\"; D102)");
+  }
+
   // Returns the index of the ModelBinding.
   std::size_t bind_model(pugi::xml_node node, Scope& parent, Scope* parent_model, const std::string& prefix) {
     Scope& m =
@@ -3030,6 +3057,8 @@ class Binder {
     if (std::string_view(node.name()) == "NeuralNetwork") check_neural_targets(ctx, node, m);
     if (mode_ == Mode::Report && std::string_view(node.name()) == "AssociationModel")
       check_association_entries(ctx, node);
+    if (mode_ == Mode::Report && std::string_view(node.name()) == "RegressionModel")
+      check_regression_normalization(ctx, node, m);
     if (const pugi::xml_node targets = node.child("Targets")) bind_targets(ctx, targets, m);
     // P6.28: a predictedValue OutputField's value is a class of its target.
     for (Binding* o : outputs)

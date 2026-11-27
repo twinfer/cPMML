@@ -129,6 +129,13 @@ inline std::vector<double> ordinal_loglog(const std::vector<double>& values) { r
 
 inline std::vector<double> ordinal_cauchit(const std::vector<double>& values) { return ordinal_base(values, cauchit); }
 
+/**
+ * none on an ordinal target, Regression.html: "none, ordinal p1 = y1, pj = yj -
+ * yj-1, for 2 <= j < N, pN = 1 - yN-1", as written: no clipping, the spec's
+ * N=2 clipping note is "none, categorical"'s (P6.54, D100, D101). A yj
+ * outside [0, 1], or a yj below yj-1, gives probabilities outside [0, 1];
+ * JPMML 1.7.7 clips each yj to [0, 1] first.
+ */
 inline std::vector<double> ordinal_none(const std::vector<double>& values) {
   return ordinal_base(values, [](double a) { return a; });
 }

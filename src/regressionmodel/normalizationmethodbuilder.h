@@ -67,12 +67,28 @@ class SingleNormalizationMethodBuilder {
  */
 class MultiNormalizationMethodBuilder {
  public:
-  // is_ordinal comes from the target's optype. It only changes the answer for
-  // "none", which the spec allows for both kinds and defines differently for
-  // each: categorical fills the last category with 1 - sum of the others, while
-  // ordinal treats the values as cumulative and differences them. The link
-  // methods are prohibited for multinomial categorical targets, so they are
-  // unconditionally the cumulative form.
+  // is_ordinal comes from the target's optype (the MiningField's, else the
+  // DataField's). It only changes the answer for "none", which the spec
+  // defines differently for each (P6.54):
+  //   * ordinal (any number of tables, 2 included): "none, ordinal p1 = y1,
+  //     pj = yj - yj-1, for 2 <= j < N, pN = 1 - yN-1", unclipped. Regression
+  //     .html gives no clipping for it: the note "if N=2 and the probabilities
+  //     are outside of [0,1] they should be changed to the closest 0 or 1"
+  //     belongs to "none, categorical", and the confidence values "only mimic
+  //     probabilities by post-processing the values yi". A binary ordinal
+  //     target, where the table's ordinal row (">1", cumulative) and binary
+  //     row ("2", "if y1<0 p1=0, if y1>1 p1=1") meet, takes the formula of
+  //     its optype, "none, ordinal" (D100, D101; JPMML 1.7.7 clips each yj to
+  //     [0, 1] before the differences);
+  //   * categorical: "pj = yj for j = 1 to N - 1, pN = 1 - Sum(pi)", with the
+  //     N=2 clipping note (categorical_none).
+  // The link methods are the cumulative form for every target: the table
+  // lists them for "an ordinal target" (">1") and "a binary target" ("2",
+  // "apply norm.method to y1, p2=1-p1", which the cumulative form gives).
+  // On a categorical target with more than two tables the table says
+  // "classification other any ERROR"; such a document loads, scores the
+  // cumulative form as before and gets W-NORMALIZATION-LINK-CATEGORICAL in
+  // report mode (bind/binder.h check_regression_normalization; B127, D102).
   static std::function<std::vector<double>(const std::vector<double>&)> build(
       const NormalizationMethodType& normalizationMethodType, bool is_ordinal = false) {
     switch (normalizationMethodType.value) {

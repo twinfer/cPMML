@@ -278,6 +278,17 @@ inline constexpr std::string_view kAssociationRefUnknown = "W-ASSOCIATION-REF-UN
 // own item, both present in the same records), as before; JPMML 1.7.7 alike.
 // A warning: such documents load.
 inline constexpr std::string_view kItemValueTwice = "W-ITEM-VALUE-TWICE";
+// A classification RegressionModel with normalizationMethod logit, probit,
+// cloglog, loglog or cauchit, a target that is not ordinal and more than two
+// RegressionTables (P6.54). Regression.html, Valid combinations: the link
+// methods are listed for "classification with an ordinal target" (">1"
+// tables) and "classification with a binary target" ("2"), "a categorical
+// target with 2 or more categories" lists only "softmax,simplemax" and one
+// with ">2 categories" only "none"; "classification other any ERROR". The
+// model scores the cumulative form of the ordinal row, as before (JPMML
+// 1.7.7 scores logit as each table's logistic over their sum and refuses the
+// other four, D102). A warning: such documents load.
+inline constexpr std::string_view kNormalizationLinkCategorical = "W-NORMALIZATION-LINK-CATEGORICAL";
 
 // The binder does not type this element yet.
 inline constexpr std::string_view kUnsupportedElement = "U-ELEMENT";
