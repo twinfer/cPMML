@@ -6025,6 +6025,45 @@ static void target_of_prediction() {
 // under classification and exp under regression were refused because the
 // other builder ran too. simplemax over a sum of 0 or an infinite sum gives
 // no prediction (D91), and loglog is exp(-exp(-y)) (B113).
+// P6.44 (B93): a classification residual needs "the predicted probability for
+// the target value" (Output.html residual). A MiningModel `average` over
+// segments without a distribution predicts no class (B94, open: the empty
+// class with every probability 0.0); its residual without a value attribute
+// names no target value, so it has no value, as base gave (the numeric
+// residual of the empty class had none). The TreeModel without
+// ScoreDistribution (the fixtures' case) is checked here once more, by the
+// API, together with a regression TreeModel, whose residual is unchanged.
+static void classification_residual_no_distribution() {
+  const auto tree = [](const std::string& function, const std::string& score, const std::string& outputs) {
+    return R"(<TreeModel functionName=")" + function +
+           R"("><MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>)" +
+           outputs + R"(<Node score=")" + score + R"("><True/></Node></TreeModel>)";
+  };
+  const std::string head = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary><DataField name="x" optype="continuous" dataType="double"/>)";
+  const std::string cat_y =
+      R"(<DataField name="y" optype="categorical" dataType="integer"><Value value="1"/><Value value="2"/></DataField></DataDictionary>)";
+  const std::string residual =
+      R"(<Output><OutputField name="r" optype="continuous" dataType="double" feature="residual"/></Output>)";
+  const auto residual_of = [](const std::string& document, const std::string& y) -> std::string {
+    cpmml::Model model = load(document);
+    const auto outputs = model.evaluate(cpmml::Input{{"x", "1"}, {"y", y}}).num_outputs();
+    return outputs.count("r") ? std::to_string(outputs.at("r")) : std::string("N/A");
+  };
+  const std::string average = head + cat_y +
+      R"(<MiningModel functionName="classification"><MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>)" +
+      residual + R"(<Segmentation multipleModelMethod="average"><Segment><True/>)" + tree("classification", "1", "") +
+      R"(</Segment><Segment><True/>)" + tree("classification", "2", "") + R"(</Segment></Segmentation></MiningModel></PMML>)";
+  CHECK(residual_of(average, "1") == "N/A");
+  CHECK(residual_of(average, "2") == "N/A");
+  const std::string single = head + cat_y + tree("classification", "2", residual) + "</PMML>";
+  CHECK(residual_of(single, "1") == "N/A");  // base: 1 - 2
+  const std::string regression = head + R"(<DataField name="y" optype="continuous" dataType="double"/></DataDictionary>)" +
+                                 tree("regression", "2", residual) + "</PMML>";
+  CHECK(residual_of(regression, "5") == std::to_string(3.0));
+}
+
 static void regression_normalizations() {
   const auto reg = [](const std::string& method) {
     return R"(<?xml version="1.0" encoding="UTF-8"?>
@@ -6146,6 +6185,7 @@ int main() {
   duplicate_category_merges();
   target_of_prediction();
   regression_normalizations();
+  classification_residual_no_distribution();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;

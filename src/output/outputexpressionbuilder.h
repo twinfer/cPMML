@@ -33,7 +33,8 @@ class OutputExpressionBuilder {
   inline static std::shared_ptr<OutputExpression> build(const XmlNode& node, const unsigned int& output_index,
                                                         const DataType& output_type,
                                                         const std::shared_ptr<Indexer>& indexer,
-                                                        const std::string& model_target) {
+                                                        const std::string& model_target,
+                                                        const MiningFunction& mining_function) {
     switch (OutputExpressionType::read(node).value) {
       case OutputExpressionType::OutputExpressionTypeValue::PREDICTED_VALUE:
         return std::make_shared<PredictedValue>(
@@ -56,7 +57,8 @@ class OutputExpressionBuilder {
       case OutputExpressionType::OutputExpressionTypeValue::RESIDUAL:
         return std::make_shared<Residual>(
             node, indexer, output_index, output_type, model_target,
-            indexer->contains(model_target) ? indexer->get_type(model_target) : DataType::DataTypeValue::STRING);
+            indexer->contains(model_target) ? indexer->get_type(model_target) : DataType::DataTypeValue::STRING,
+            mining_function);
       case OutputExpressionType::OutputExpressionTypeValue::RULE_VALUE:
         return AssociationOutput::from_rule_value(node, indexer, output_index, output_type);
       case OutputExpressionType::OutputExpressionTypeValue::ANTECEDENT:

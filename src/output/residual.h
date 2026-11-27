@@ -11,6 +11,7 @@
 #include <unordered_map>
 
 #include "bind/load_scope.h"
+#include "core/miningfunction.h"
 #include "core/target.h"
 #include "outputexpression.h"
 #include "utils/lexical.h"
@@ -44,6 +45,23 @@
  *
  * A record with no actual value has no residual: "in order for residual values
  * to be computed the input data must include target values".
+ *
+ * Which of the two definitions applies is the model's functionName (P6.44,
+ * B93): "For classification this is [actual value = target value] minus the
+ * predicted probability for the target value", so a classification model's
+ * residual is always that one, never the numeric "actual value minus the
+ * predicted value" over its class. A classification prediction that came
+ * without a distribution (a TreeModel Node without ScoreDistribution, a
+ * RuleSetModel without ScoreDistributions, a selectFirst MiningModel whose
+ * segment gave none) has no "predicted probability for the target value", so
+ * its residual has no value, as Probability has none there, value attribute
+ * or not, whatever the target's dataType (D92; JPMML 1.7.7 refuses the
+ * record). With a distribution, a predicted class the distribution does not
+ * name has probability 0.0, as for a value attribute no class has (D32,
+ * Probability): [actual value = class] - 0.0 (B115). No predicted class (the
+ * empty class) is no target value: no value. Any other functionName keeps
+ * the rule it had: the classification definition when the prediction carries
+ * a distribution, else actual minus the predicted value.
  */
 class Residual : public OutputExpression {
  public:
@@ -52,9 +70,11 @@ class Residual : public OutputExpression {
   Residual() : target_index(std::numeric_limits<size_t>::max()) {}
 
   Residual(const XmlNode& node, const std::shared_ptr<Indexer>& indexer, const size_t& output_index,
-           const DataType& output_type, const std::string& target_name, const DataType& target_type)
+           const DataType& output_type, const std::string& target_name, const DataType& target_type,
+           const MiningFunction& mining_function)
       : OutputExpression(output_index, output_type, indexer),
         target_index(target_name.empty() ? std::numeric_limits<size_t>::max() : indexer->get_index(target_name)),
+        classification(mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION),
         target_type(target_type.value),
         category(target_type),
         // P6.28: a categorical string target's class without its trailing
@@ -70,8 +90,20 @@ class Residual : public OutputExpression {
     const Value& actual_val = sample[target_index].value;
     if (actual_val.is_missing()) return std::nullopt;
 
-    // Classification: the model gave a probability distribution. Anything
-    // else is a numeric prediction.
+    // A classification model (B93, B115): the classification definition only.
+    if (classification) {
+      if (score.empty || score.probabilities.empty()) return std::nullopt;  // no distribution (D92)
+      const std::string& key =
+          has_target_value ? target_value : (score.raw_score.empty() ? score.score : score.raw_score);
+      if (key.empty()) return std::nullopt;  // no predicted class
+      const Class cls = has_target_value ? target_class : read_class(key);
+      const auto it = find_probability(score.probabilities, key, cls);
+      return (same(actual_val, cls, key) ? 1.0 : 0.0) - (it != score.probabilities.cend() ? it->second : 0.0);
+    }
+
+    // Any other functionName, as before P6.44: the classification definition
+    // when the model gave a probability distribution, else a numeric
+    // prediction.
     if (!score.empty && !score.probabilities.empty()) {
       const std::string& key =
           has_target_value ? target_value : (score.raw_score.empty() ? score.score : score.raw_score);
@@ -96,6 +128,8 @@ class Residual : public OutputExpression {
     double number = 0.0;
   };
 
+  // The model's functionName is "classification".
+  bool classification = false;
   DataType::DataTypeValue target_type;
   Category category;
   std::string target_value;

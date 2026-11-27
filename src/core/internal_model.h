@@ -106,7 +106,7 @@ class InternalModel {
         transformation_dictionary(transformation_dictionary),
         has_local_transformations(add_local_transformations(node, this->transformation_dictionary, indexer)),
         target(get_target(node, mining_schema, this->transformation_dictionary, mining_function)),
-        output(get_output(node, indexer, target_field.name)),
+        output(get_output(node, indexer, target_field.name, mining_function)),
         base_sample(create_basesample(indexer)),
         derivedfields_dag(DagBuilder::build(mining_schema, this->transformation_dictionary, node.xml())),
         local_derivedfields(get_local_derivedfields(node)),
@@ -795,9 +795,11 @@ class InternalModel {
   }
 
   static inline OutputDictionary get_output(const XmlNode& node, const std::shared_ptr<Indexer>& indexer,
-                                            const std::string& target_field_name) {
-    return node.exists_child("Output") ? OutputDictionary(node.get_child("Output"), indexer, target_field_name)
-                                       : OutputDictionary();
+                                            const std::string& target_field_name,
+                                            const MiningFunction& mining_function) {
+    return node.exists_child("Output")
+               ? OutputDictionary(node.get_child("Output"), indexer, target_field_name, mining_function)
+               : OutputDictionary();
   }
 
   bool is_scorable = true;

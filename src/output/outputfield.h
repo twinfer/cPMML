@@ -56,7 +56,8 @@ class OutputField {
 
   OutputField() : derived(false), index(std::numeric_limits<size_t>::max()) {}
 
-  OutputField(const XmlNode& node, const std::shared_ptr<Indexer>& indexer, const std::string& model_target)
+  OutputField(const XmlNode& node, const std::shared_ptr<Indexer>& indexer, const std::string& model_target,
+              const MiningFunction& mining_function)
       : name(node.required_attribute("name")),
         optype(OpType::read_optional(node)),
         expression_type(OutputExpressionType::read(node)),
@@ -97,7 +98,7 @@ class OutputField {
     }
 
     index = indexer->get_or_set(name, datatype).first;
-    expression = OutputExpressionBuilder::build(node, index, datatype, indexer, model_target);
+    expression = OutputExpressionBuilder::build(node, index, datatype, indexer, model_target, mining_function);
     if (node.exists_attribute("dataType") && datatype.value != DataType::DataTypeValue::STRING)
       set_cast(node, indexer, model_target);
   }
@@ -253,11 +254,12 @@ class OutputField {
 
   inline static std::vector<OutputField> to_outputfields(const std::vector<XmlNode>& nodes,
                                                           std::shared_ptr<Indexer> indexer,
-                                                          const std::string& model_target) {
+                                                          const std::string& model_target,
+                                                          const MiningFunction& mining_function) {
     std::vector<OutputField> result;
     result.reserve(nodes.size());
     for (const auto& node : nodes)
-      result.emplace_back(node, indexer, model_target);
+      result.emplace_back(node, indexer, model_target, mining_function);
     return result;
   }
 };

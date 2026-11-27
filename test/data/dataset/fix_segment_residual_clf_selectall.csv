@@ -1,0 +1,7 @@
+x,y,pv,sr,sr2
+1,1,"[1, 1]","[0.19999999999999996, null]","[-0.2, null]"
+1,2,"[1, 1]","[-0.8, null]","[0.8, null]"
+1,,"[1, 1]","[null, null]","[null, null]"
+7,1,"[2, 2]","[null, null]","[null, null]"
+7,2,"[2, 2]","[null, null]","[null, null]"
+7,,"[2, 2]","[null, null]","[null, null]"

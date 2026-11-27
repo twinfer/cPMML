@@ -34,9 +34,13 @@ class OutputDictionary {
 
   OutputDictionary() : empty(true) {}
 
-  OutputDictionary(const XmlNode& node, const std::shared_ptr<Indexer>& indexer, const std::string& model_target)
+  // mining_function: the model's functionName, which a residual OutputField's
+  // definition depends on (Residual, P6.44).
+  OutputDictionary(const XmlNode& node, const std::shared_ptr<Indexer>& indexer, const std::string& model_target,
+                   const MiningFunction& mining_function)
       : empty(false),
-        raw_outputfields(OutputField::to_outputfields(node.get_childs("OutputField"), indexer, model_target)),
+        raw_outputfields(
+            OutputField::to_outputfields(node.get_childs("OutputField"), indexer, model_target, mining_function)),
         dag(build_dag(raw_outputfields)),
         reads_outputs(any_reads_outputs(raw_outputfields)) {}
 
