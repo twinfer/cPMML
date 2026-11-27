@@ -6027,10 +6027,10 @@ static void target_of_prediction() {
 // no prediction (D91), and loglog is exp(-exp(-y)) (B113).
 // P6.44 (B93): a classification residual needs "the predicted probability for
 // the target value" (Output.html residual). A MiningModel `average` over
-// segments without a distribution predicts no class (B94, open: the empty
-// class with every probability 0.0); its residual without a value attribute
-// names no target value, so it has no value, as base gave (the numeric
-// residual of the empty class had none). The TreeModel without
+// segments without a distribution has no prediction (B94, closed by P6.45,
+// D93; before it, the empty class with every probability 0.0); its residual
+// without a value attribute names no target value, so it has no value, as
+// base gave (the numeric residual of the empty class had none). The TreeModel without
 // ScoreDistribution (the fixtures' case) is checked here once more, by the
 // API, together with a regression TreeModel, whose residual is unchanged.
 static void classification_residual_no_distribution() {

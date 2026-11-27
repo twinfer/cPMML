@@ -553,6 +553,23 @@ class MultipleModelMethod {
     return std::make_unique<InternalScore>(winner, probabilities);
   }
 
+  // Design item P6.45 (B94, D93): average, weightedAverage and max "are
+  // applied to the predicted probabilities of target categories in each of
+  // the models used for the case" (MultipleModels.html). A usable segment
+  // that predicts without a distribution (a TreeModel Node without
+  // ScoreDistribution, a RuleSetModel rule, D76) gives no probabilities to
+  // combine, so the combination is undefined and the MiningModel has no
+  // prediction; its own Targets priors then apply (Targets.html
+  // priorProbability: "used if the prediction logic itself did not produce
+  // a result"). Such a segment has a result, so missingPredictionTreatment,
+  // which treats "a missing result", does not skip it. JPMML 1.7.7 fails
+  // the record (TypeCheckException: Expected HasProbability).
+  static bool without_distribution(const std::vector<Selected<std::unique_ptr<InternalScore>>>& results) {
+    for (const auto& r : results)
+      if (r.result->probabilities.empty()) return true;
+    return false;
+  }
+
   inline static std::unique_ptr<InternalScore> classification_average(const Sample& sample,
                                                                       const Segments& ensemble,
                                                                       const MissingPrediction& mp,
@@ -560,7 +577,8 @@ class MultipleModelMethod {
                                                                       const Classes& classes) {
     auto usable = apply_missing_prediction(evaluate_selected<std::unique_ptr<InternalScore>>(sample, ensemble, score),
                                            mp, false, weighted);
-    if (usable.missing || usable.results.empty()) return std::make_unique<InternalScore>();
+    if (usable.missing || usable.results.empty() || without_distribution(usable.results))
+      return std::make_unique<InternalScore>();
 
     std::unordered_map<std::string, double> probabilities;
     double total = 0;
@@ -603,6 +621,11 @@ class MultipleModelMethod {
     return values;
   }
 
+  // The median of the segments' predicted values. For classification the spec
+  // takes the median of their probabilities instead ("average,
+  // weightedAverage, median, weightedMedian, and max are applied to the
+  // predicted probabilities of target categories", MultipleModels.html);
+  // this one reads the predicted classes as numbers (B116, open).
   inline static std::unique_ptr<InternalScore> median(const Sample& sample, const Segments& ensemble,
                                                       const MissingPrediction& mp) {
     auto usable = apply_missing_prediction(evaluate_selected<std::string>(sample, ensemble, predict), mp, false, false);
@@ -704,6 +727,8 @@ class MultipleModelMethod {
   //   returnMissing void the result, skipSegment drops it (missingThreshold
   //   weighs by Segment@weight). No usable segment is no prediction (JPMML
   //   throws "Empty classification").
+  // - A usable segment without a distribution is no prediction, as by
+  //   average (P6.45, D93; JPMML fails the record).
   //
   // JPMML departs in one case cPMML cannot follow: when a segment chosen above
   // gives a second category the same, highest probability, JPMML predicts
@@ -716,7 +741,8 @@ class MultipleModelMethod {
                                                                   const MissingPrediction& mp, const Classes& classes) {
     auto usable = apply_missing_prediction(evaluate_selected<std::unique_ptr<InternalScore>>(sample, ensemble, score),
                                            mp, false, false);
-    if (usable.missing || usable.results.empty()) return std::make_unique<InternalScore>();
+    if (usable.missing || usable.results.empty() || without_distribution(usable.results))
+      return std::make_unique<InternalScore>();
 
     std::string winner;
     double highest = -1;
