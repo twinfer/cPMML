@@ -833,8 +833,12 @@ static void loading_from_memory_and_streams() {
   same_error("not xml", "XML parsing error: No document element found");
   same_error("<model/>", "not a PMML document: the root element is <model>, not <PMML>");
   same_error(zip_of({{"model.pmml", "<pmml/>"}}), "not a PMML document: the root element is <pmml>, not <PMML>");
-  same_error("<p:PMML xmlns:p=\"http://www.dmg.org/PMML-4_4\" version=\"4.4\"/>",
-             "not a PMML document: the root element is <p:PMML>; only an unprefixed <PMML> root is supported");
+  // P6.49: a prefixed root in a PMML namespace is the PMML element.
+  same_error("<p:PMML xmlns:p=\"http://www.dmg.org/PMML-4_4\" version=\"4.4\"/>", "unsupported model type");
+  same_error("<p:PMML version=\"4.4\"/>",
+             "not a PMML document: the root element is <p:PMML>, whose namespace prefix \"p\" is not declared");
+  same_error("<p:Model xmlns:p=\"http://www.dmg.org/PMML-4_4\"/>",
+             "not a PMML document: the root element is <p:Model>, not <PMML>");
   same_error(xml.substr(0, xml.size() / 2), "XML parsing error: Error parsing start element tag");
   same_error("<PMML version=\"4.4\"/>", "unsupported model type");
   // An archive's second entry is not read: the first is the document.
@@ -1090,6 +1094,190 @@ static void neural_network_target_results() {
         "cpmml::Result::target: \"x\" is not a target of the model (its targets: \"y1\", \"y2\")");
 }
 
+// Design item P6.49: PMML elements by namespace, not by prefix
+// (utils/xml_namespace.h). Namespaces in XML 1.0 §1: an element's name is "a
+// pair consisting of a namespace name and a local name"; §6.2: "A default
+// namespace declaration applies to all unprefixed element names within its
+// scope"; "The namespace name for an unprefixed attribute name always has no
+// value"; GeneralStructure.html: "PMML cannot be mixed with content of a
+// different namespace" (pmml-4-4.xsd: other elements in Extension and row
+// only).
+static std::string replace_once(std::string text, const std::string& from, const std::string& to) {
+  const std::size_t at = text.find(from);
+  if (at == std::string::npos) throw std::logic_error("replace_once: \"" + from + "\" not found");
+  return text.replace(at, from.size(), to);
+}
+
+// Every element of MEMORY_PMML prefixed `p`, bound to `uri` on the root.
+static std::string prefixed_memory_pmml(const std::string& p, const std::string& uri) {
+  const std::string xml = MEMORY_PMML;
+  std::string out;
+  for (std::size_t i = 0; i < xml.size(); i++) {
+    out += xml[i];
+    if (xml[i] != '<' || xml[i + 1] == '?' || xml[i + 1] == '!') continue;
+    if (xml[i + 1] == '/') {
+      out += '/';
+      i++;
+    }
+    out += p + ":";
+  }
+  return replace_once(out, "xmlns=\"http://www.dmg.org/PMML-4_4\"", "xmlns:" + p + "=\"" + uri + "\"");
+}
+
+static void namespace_prefixed_documents() {
+  const auto loads_as_memory_pmml = [](const std::string& doc, const char* what) {
+    try {
+      const cpmml::Model model = cpmml::Model::from_buffer(doc);
+      if (predicted(model, "3") != 7.0 || model.output_name() != "y") {
+        std::cerr << "FAIL " << what << ": not MEMORY_PMML's prediction\n";
+        ++failures;
+      }
+    } catch (const std::exception& e) {
+      std::cerr << "FAIL " << what << ": " << e.what() << "\n";
+      ++failures;
+    }
+  };
+  const std::string xml = MEMORY_PMML;
+  loads_as_memory_pmml(prefixed_memory_pmml("p", "http://www.dmg.org/PMML-4_4"), "prefix p");
+  loads_as_memory_pmml(prefixed_memory_pmml("pmml", "http://www.dmg.org/PMML-3_2"), "PMML 3.2 namespace");
+  loads_as_memory_pmml(prefixed_memory_pmml("p", "https://www.dmg.org/PMML-4_4"), "https namespace");
+  // Two PMML namespaces in one document (JPMML 1.7.7 refuses it,
+  // IllegalStateException in PMMLFilter.updateSource; D97).
+  loads_as_memory_pmml(replace_once(prefixed_memory_pmml("p", "http://www.dmg.org/PMML-4_4"), "<p:RegressionModel ",
+                                    "<p:RegressionModel xmlns:p=\"http://www.dmg.org/PMML-4_3\" "),
+                       "two PMML namespaces");
+  // The default namespace re-declared on an inner element, and a second
+  // prefix bound to it.
+  loads_as_memory_pmml(
+      replace_once(replace_once(prefixed_memory_pmml("p", "http://www.dmg.org/PMML-4_4"), "<p:DataDictionary>",
+                                "<DataDictionary xmlns=\"http://www.dmg.org/PMML-4_4\">"),
+                   "</p:DataDictionary>", "</DataDictionary>"),
+      "default namespace re-declared");
+  loads_as_memory_pmml(
+      replace_once(replace_once(xml, "<MiningSchema>", "<q:MiningSchema xmlns:q=\"http://www.dmg.org/PMML-4_4\">"),
+                   "</MiningSchema>", "</q:MiningSchema>"),
+      "a second prefix");
+  // A prolog with a comment, a PI and a document type declaration whose
+  // internal subset holds '>' and quotes; a comment after the root.
+  loads_as_memory_pmml(replace_once(prefixed_memory_pmml("p", "http://www.dmg.org/PMML-4_4"), "<p:PMML",
+                                    "<!-- c: <p:x> --><?pi a:b?><!DOCTYPE p:PMML [ <!ENTITY e \"a>b\"> "
+                                    "<!-- ]> --> ]>\n<p:PMML") +
+                           "<!-- p:y -->",
+                       "prolog");
+  // Elements of another namespace, or with an undeclared prefix, outside an
+  // Extension are ignored with everything in them; in an Extension they are
+  // Extension content.
+  const std::string with_prefix = prefixed_memory_pmml("p", "http://www.dmg.org/PMML-4_4");
+  loads_as_memory_pmml(replace_once(with_prefix, "<p:NumericPredictor ",
+                                    "<x:NumericPredictor xmlns:x=\"urn:example:x\" name=\"x\" coefficient=\"100\"/>"
+                                    "<z:NumericPredictor name=\"x\" coefficient=\"100\"/><p:NumericPredictor "),
+                       "foreign NumericPredictor");
+  loads_as_memory_pmml(replace_once(with_prefix, "<p:RegressionModel ",
+                                    "<x:RegressionModel xmlns:x=\"urn:example:x\" functionName=\"regression\">"
+                                    "<p:MiningSchema/></x:RegressionModel><p:RegressionModel "),
+                       "foreign model element");
+  loads_as_memory_pmml(replace_once(with_prefix, "<p:Header/>",
+                                    "<p:Header><p:Extension><x:Header xmlns:x=\"urn:example:x\"/>"
+                                    "<RegressionModel xmlns=\"urn:example:y\"/></p:Extension></p:Header>"),
+                       "foreign elements in an Extension");
+  // A prefixed attribute is not a PMML attribute, whatever its namespace.
+  loads_as_memory_pmml(replace_once(with_prefix, "coefficient=\"2\"", "p:coefficient=\"100\" coefficient=\"2\""),
+                       "prefixed attribute beside the attribute");
+  CHECK(parsing_error([&] {
+          cpmml::Model::from_buffer(replace_once(with_prefix, "coefficient=\"2\"", "p:coefficient=\"2\""));
+        }) == "NumericPredictor: required attribute coefficient is missing");
+  // An InlineTable row's columns are looked up by the name the column
+  // attribute gives: a column of another namespace keeps its name (JPMML's
+  // data: columns), one in the PMML namespace loses its prefix.
+  {
+    const std::string mapped = replace_once(
+        replace_once(replace_once(with_prefix, "<p:DataField name=\"x\" optype=\"continuous\" dataType=\"double\"/>",
+                                  "<p:DataField name=\"s\" optype=\"categorical\" dataType=\"string\"/>"),
+                     "<p:MiningField name=\"x\"/>", "<p:MiningField name=\"s\"/>"),
+        "</p:MiningSchema>",
+        "</p:MiningSchema><p:LocalTransformations><p:DerivedField name=\"x\" optype=\"continuous\" "
+        "dataType=\"double\"><p:MapValues outputColumn=\"data:out\" dataType=\"double\"><p:FieldColumnPair "
+        "field=\"s\" column=\"in\"/><p:InlineTable xmlns:data=\"http://jpmml.org/jpmml-model/InlineTable\">"
+        "<p:row><p:in>a</p:in><data:out>3</data:out></p:row><p:row><p:in>b</p:in><data:out>1</data:out></p:row>"
+        "</p:InlineTable></p:MapValues></p:DerivedField></p:LocalTransformations>");
+    try {
+      const cpmml::Model model = cpmml::Model::from_buffer(mapped);
+      CHECK(model.evaluate(cpmml::Input{{"s", "a"}}).as_double() == 7.0);
+      CHECK(model.evaluate(cpmml::Input{{"s", "b"}}).as_double() == 3.0);
+    } catch (const std::exception& e) {
+      std::cerr << "FAIL InlineTable columns: " << e.what() << "\n";
+      ++failures;
+    }
+  }
+  // Line numbers are the document's: a multi-line foreign element removed
+  // before an error leaves the error's line where it was.
+  {
+    const std::string bad = replace_once(with_prefix, "</p:MiningSchema>",
+                                         "</p:MiningSchema><p:LocalTransformations><p:DerivedField name=\"d\" "
+                                         "optype=\"continuous\" dataType=\"double\"><p:FieldRef field=\"nowhere\"/>"
+                                         "</p:DerivedField></p:LocalTransformations>");
+    const std::string removed = replace_once(bad, "<p:Header/>", "<x:Header xmlns:x=\"urn:example:x\">\n\n</x:Header>");
+    const std::string kept = replace_once(bad, "<p:Header/>", "<p:Header>\n\n</p:Header>");
+    const std::string error_removed = parsing_error([&] { cpmml::Model::from_buffer(removed); });
+    const std::string error_kept = parsing_error([&] { cpmml::Model::from_buffer(kept); });
+    CHECK(!error_kept.empty() && error_removed == error_kept);
+    CHECK(error_kept.find("line 14:") != std::string::npos);
+  }
+  // A removed foreign element leaves its parent's text as it was read before
+  // P6.49, when it was an element child and the XML reader dropped every
+  // blank-only piece beside it: " <x:a/> " stays "" (not the lone blanks "  "
+  // a Constant keeps), " <x:a/>b" stays "b", "1<x:a/>2" stays "12". JPMML 1.7.7
+  // keeps only the text after the last element child (" ", "b", "2"; D98).
+  {
+    const auto field = [](const std::string& name, const std::string& content) {
+      return "<OutputField name=\"" + name +
+             "\" optype=\"categorical\" dataType=\"string\" feature=\"transformedValue\"><Apply "
+             "function=\"concat\"><Constant dataType=\"string\">[</Constant><Constant dataType=\"string\">" +
+             content + "</Constant><Constant dataType=\"string\">]</Constant></Apply></OutputField>";
+    };
+    for (const bool prefixed : {false, true}) {
+      const std::string doc = replace_once(
+          replace_once(prefixed ? with_prefix : xml, prefixed ? "</p:MiningSchema>" : "</MiningSchema>",
+                       std::string(prefixed ? "</p:MiningSchema><p:Output>" : "</MiningSchema><Output>") +
+                           field("o1", " <x:a/> ") + field("o2", " <x:a>\n</x:a>\n ") + field("o3", " <x:a/>b") +
+                           field("o4", "1<x:a/>2") + field("o5", " <!-- c --> <x:a/> ") + field("o6", "a <x:a/> b") +
+                           (prefixed ? "</p:Output>" : "</Output>")),
+          prefixed ? "<p:PMML " : "<PMML ",
+          prefixed ? "<p:PMML xmlns:x=\"urn:example:x\" " : "<PMML xmlns:x=\"urn:example:x\" ");
+      try {
+        const cpmml::Model model = cpmml::Model::from_buffer(doc);
+        const auto out = model.evaluate(cpmml::Input{{"x", "1"}}).str_outputs();
+        CHECK(out.at("o1") == "[]");
+        CHECK(out.at("o2") == "[]");
+        CHECK(out.at("o3") == "[b]");
+        CHECK(out.at("o4") == "[12]");
+        CHECK(out.at("o5") == "[]");
+        CHECK(out.at("o6") == "[a  b]");
+      } catch (const std::exception& e) {
+        std::cerr << "FAIL blanks beside a foreign element" << (prefixed ? " (prefixed)" : "") << ": " << e.what()
+                  << "\n";
+        ++failures;
+      }
+    }
+  }
+  // A document in UTF-16 is not scanned: a prefixed root is refused with a
+  // message that says why; an unprefixed one loads as before.
+  const auto utf16le = [](const std::string& ascii) {
+    std::string out = "\xFF\xFE";
+    for (const char c : ascii) {
+      out += c;
+      out += '\0';
+    }
+    return out;
+  };
+  loads_as_memory_pmml(utf16le(replace_once(xml, "encoding=\"UTF-8\"", "encoding=\"UTF-16\"")), "UTF-16");
+  CHECK(parsing_error([&] {
+          cpmml::Model::from_buffer(utf16le(replace_once(with_prefix, "encoding=\"UTF-8\"", "encoding=\"UTF-16\"")));
+        }) ==
+        "not a PMML document: the root element is <p:PMML>; a namespace prefix is read only in a document "
+        "in UTF-8 or another ASCII-compatible encoding");
+}
+
 int main() {
   default_result_is_answerable();
   default_model_throws();
@@ -1106,6 +1294,13 @@ int main() {
     loading_from_memory_and_streams();
   } catch (const std::exception& e) {  // a load that should have scored
     std::cerr << "FAIL loading_from_memory_and_streams: " << e.what() << "\n";
+    ++failures;
+  }
+
+  try {
+    namespace_prefixed_documents();
+  } catch (const std::exception& e) {
+    std::cerr << "FAIL namespace_prefixed_documents: " << e.what() << "\n";
     ++failures;
   }
 

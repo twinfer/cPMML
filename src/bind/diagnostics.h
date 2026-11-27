@@ -232,6 +232,23 @@ inline constexpr std::string_view kNeuralTargetUnexposed = "W-NEURAL-TARGET-UNEX
 // message says which. A warning: such documents load (JPMML 1.7.7 refuses
 // them).
 inline constexpr std::string_view kNeuralTargetNoOutput = "W-NEURAL-TARGET-NO-OUTPUT";
+// A prefixed element outside an Extension whose namespace is not a PMML
+// namespace, or whose prefix is not declared (design item P6.49,
+// utils/xml_namespace.h). Namespaces in XML 1.0 §1: an element's name is its
+// namespace name and local name; GeneralStructure.html: "PMML cannot be mixed
+// with content of a different namespace" (pmml-4-4.xsd admits other elements
+// inside Extension only). It is not a PMML element: it is ignored, with
+// everything in it, as a prefixed element was before P6.49 by every reader
+// that looks children up by name. A warning: such documents load (JPMML
+// 1.7.7 ignores one of a declared namespace, refuses an undeclared prefix).
+inline constexpr std::string_view kElementForeign = "W-ELEMENT-FOREIGN";
+// A PMML root in no namespace or in a namespace other than
+// http(s)://www.dmg.org/PMML-<d>_<d>, or an element outside an Extension that
+// makes such a namespace the default one (P6.49): pmml-4-4.xsd declares every
+// element in its targetNamespace. Its unprefixed elements are read as PMML
+// elements, as before P6.49. A warning: such documents load (JPMML 1.7.7
+// refuses them).
+inline constexpr std::string_view kNamespaceNotPmml = "W-NAMESPACE-NOT-PMML";
 
 // The binder does not type this element yet.
 inline constexpr std::string_view kUnsupportedElement = "U-ELEMENT";

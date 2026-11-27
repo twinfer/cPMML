@@ -76,6 +76,7 @@
 #include "core/types/value.h"
 #include "utils/java_format.h"
 #include "utils/lexical.h"
+#include "utils/xml_namespace.h"
 #include "utils/xml_text.h"
 
 namespace cpmml::bind {
@@ -771,6 +772,28 @@ class Binder {
 
   // Parses `text` and binds it. Every defect is in diagnostics().
   explicit Binder(std::string_view text) {
+    // P6.49: the document as the engine reads it (core/modelbuilder.h): its
+    // PMML elements without their namespace prefix, its foreign elements
+    // outside an Extension removed (utils/xml_namespace.h). The normalized
+    // text keeps every line end where it was, so lines are the document's.
+    {
+      pugi::xml_document first;
+      if (first.load_buffer(text.data(), text.size(), pugi::parse_default | pugi::parse_ws_pcdata_single)) {
+        xml::Namespaces namespaces = xml::normalize_namespaces(text, first.document_element().name());
+        if (!namespaces.error.empty()) {
+          add(Severity::Error, code::kXml, nullptr, pugi::xml_node(), namespaces.error, 1);
+          return;
+        }
+        for (xml::NamespaceNote& note : namespaces.notes)
+          add(Severity::Warning,
+              note.kind == xml::NamespaceNote::Kind::Foreign ? code::kElementForeign : code::kNamespaceNotPmml, nullptr,
+              pugi::xml_node(), std::move(note.message), note.line);
+        if (namespaces.changed) {
+          normalized_ = std::move(namespaces.text);
+          text = std::string_view(normalized_.data(), normalized_.size());
+        }
+      }
+    }
     for (std::size_t i = 0; i < text.size(); i++)
       if (text[i] == '\n') newlines_.push_back(i);
     newlines_ready_ = true;
@@ -1144,6 +1167,9 @@ class Binder {
   Mode mode_ = Mode::Report;
   pugi::xml_document doc_;
   std::string_view text_;  // Load mode: the engine's text, for line numbers
+  // Report mode: the normalized document (P6.49), when it differs from the
+  // text given; doc_ and texts_ read it.
+  std::vector<char> normalized_;
   // The text content of the bound document's elements (P6.20, B72), current
   // while it is bound and while the engine builds the model
   // (LoadScope::Active); null when there is no PMML element.

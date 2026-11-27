@@ -1,6 +1,6 @@
 # Binder report-mode baseline (test/bind_report.cc, docs/design/typed-core.md §3.7).
 # Regenerate with: bind_report.exe <source-dir> --update
-# documents: 705
+# documents: 712
 # E-REQUIRED: 1
 # E-SCOPE-UNRESOLVED: 1
 # E-TYPE-PARAM: 5
@@ -10,9 +10,11 @@
 # W-CAST-LOSSY: 115
 # W-CAST-NARROWING: 79
 # W-CATEGORY-TRAILING-BLANKS: 229
+# W-ELEMENT-FOREIGN: 6
 # W-FORWARD-REF: 10
-# W-NAME-SHADOWS-MININGFIELD: 7
+# W-NAME-SHADOWS-MININGFIELD: 9
 # W-NAME-SHADOWS-TD: 5
+# W-NAMESPACE-NOT-PMML: 1
 # W-NEURAL-TARGET-NO-OUTPUT: 3
 # W-ORDINAL-STRING-NO-VALUES: 2
 # W-OUTLIERS-NOT-NUMERIC: 3
@@ -439,6 +441,14 @@ test/data/model/fix_normdiscrete_field_type.zip:17	W-TEXT-WIDENED	1	RegressionMo
 test/data/model/fix_normdiscrete_field_type.zip:25	W-CAST-NARROWING	1	RegressionModel	OutputField "o_ndm": declares double over its expression of type string: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_normdiscrete_integer_decimal.zip:10	W-TEXT-WIDENED	1	RegressionModel	NormDiscrete "i" in OutputField "nd35": value="3.5" of integer field "i" is an xs:double literal, read as double (§3.4 rule 2, D22)
 test/data/model/fix_normdiscrete_integer_decimal.zip:11	W-TEXT-WIDENED	1	RegressionModel	NormDiscrete "i" in OutputField "nd30": value="3.0" of integer field "i" is an xs:double literal, read as double (§3.4 rule 2, D22)
+test/data/model/fix_ns_foreign_apply_argument.zip:9	W-ELEMENT-FOREIGN	2		<x:Constant> is not a PMML element (its namespace is "urn:example:vendor"): it is ignored, with everything in it
+test/data/model/fix_ns_foreign_default_namespace.zip:5	W-NAMESPACE-NOT-PMML	1		<DataField> makes "urn:example:other" the default namespace, not a PMML namespace: its unprefixed elements are read as PMML elements
+test/data/model/fix_ns_mixed_regression.zip:29	W-NAME-SHADOWS-MININGFIELD	1	RegressionModel "Multinom_Model"	OutputField "class": OutputField name "class" is already a MiningField of this model (FieldScope.html: names "must be unique from any other names in their scope"; accepted, decided 2026-11-18)
+test/data/model/fix_ns_prefixed_apply_extension.zip:5	W-ELEMENT-FOREIGN	1		<x:DataField> is not a PMML element (its namespace is "urn:example:vendor"): it is ignored, with everything in it
+test/data/model/fix_ns_prefixed_apply_extension.zip:10	W-ELEMENT-FOREIGN	1		<x:Constant> is not a PMML element (its namespace is "urn:example:vendor"): it is ignored, with everything in it
+test/data/model/fix_ns_prefixed_apply_extension.zip:11	W-ELEMENT-FOREIGN	1		<v:FieldRef> is not a PMML element (its namespace is "urn:example:vendor"): it is ignored, with everything in it
+test/data/model/fix_ns_prefixed_apply_extension.zip:20	W-ELEMENT-FOREIGN	1		<w:Apply> is not a PMML element (its namespace is "urn:example:vendor"): it is ignored, with everything in it
+test/data/model/fix_ns_prefixed_tree.zip:89	W-NAME-SHADOWS-MININGFIELD	1	TreeModel "RPart_Model"	OutputField "as.factor(TARGET_Adjusted)": OutputField name "as.factor(TARGET_Adjusted)" is already a MiningField of this model (FieldScope.html: names "must be unique from any other names in their scope"; accepted, decided 2026-11-18)
 test/data/model/fix_ordinal_derived_value_not_of_type.zip:9	W-VALUE-NOT-OF-TYPE	1		Value in DerivedField "k": Value@value="abc" of integer field "k" is not a value of that type: it is no value of the field and takes no place in its order (DataDictionary.html: "the sequence defines the ascending order on the respective field"; P6.12, D51)
 test/data/model/fix_ordinal_derived_value_not_of_type.zip:10	W-VALUE-NOT-OF-TYPE	1		Value in DerivedField "j": Value@value="abc" of integer field "j" is not a value of that type: it is no value of the field and takes no place in its order (DataDictionary.html: "the sequence defines the ascending order on the respective field"; P6.12, D51)
 test/data/model/fix_ordinal_derived_value_not_of_type.zip:10	W-VALUE-NOT-OF-TYPE	1		Value in DerivedField "j": Value@value="def" of integer field "j" is not a value of that type: it is no value of the field and takes no place in its order (DataDictionary.html: "the sequence defines the ascending order on the respective field"; P6.12, D51)

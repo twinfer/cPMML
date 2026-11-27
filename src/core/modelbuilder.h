@@ -9,6 +9,7 @@
 
 #include <memory>
 #include <pugixml.hpp>
+#include <stdexcept>
 #include <string>
 
 #include "anomalydetectionmodel/anomalydetectionevaluator.h"
@@ -33,6 +34,7 @@
 #include "textmodel/textmodel.h"
 #include "timeseriesmodel/timeseriesevaluator.h"
 #include "treemodel/treemodel.h"
+#include "utils/xml_namespace.h"
 #include "xmlnode.h"
 
 /**
@@ -65,25 +67,29 @@ class ModelBuilder {
   // Nothing built keeps a view of them: pugixml's load_buffer copies, and
   // LoadScope's and TextContent's views are read only while the model is
   // built (LoadScope::Active).
-  inline static std::unique_ptr<InternalEvaluator> build(const std::vector<char>& file_data) {
+  inline static std::unique_ptr<InternalEvaluator> build(const std::vector<char>& input) {
     pugi::xml_document document;
-    pugi::xml_parse_result result = document.load_buffer(file_data.data(), file_data.size());
+    pugi::xml_parse_result result = document.load_buffer(input.data(), input.size());
     if (!result) throw cpmml::ParsingException(std::string("XML parsing error: ") + result.description());
+    // P6.49: PMML elements by namespace, not by prefix (utils/xml_namespace.h):
+    // a document whose PMML elements carry a prefix is rewritten without
+    // them, and its foreign elements outside an Extension removed, before
+    // any reader runs; every reader below (the engine, LoadScope, the
+    // binder, TextContent) reads `file_data`, the normalized text when there
+    // is one. Its notes are the binder's report-mode warnings
+    // (Binder(std::string_view)); load mode shows no warning (add()).
+    const cpmml::xml::Namespaces namespaces = cpmml::xml::normalize_namespaces(
+        std::string_view(input.data(), input.size()), document.document_element().name());
+    if (!namespaces.error.empty()) throw cpmml::ParsingException(namespaces.error);
+    const std::vector<char>& file_data = namespaces.changed ? namespaces.text : input;
+    if (namespaces.changed && !document.load_buffer(file_data.data(), file_data.size()))
+      throw std::logic_error("ModelBuilder: the normalized document does not parse");
     // GeneralStructure.html: a PMML document is a PMML element (pmml-4-4.xsd
     // `<xs:element name="PMML">`, the schema's root). Any other document
     // element used to fail later as "unsupported model type".
-    // A root element with a namespace prefix (<p:PMML xmlns:p="...">) may
-    // be of type PMML under XML namespaces, but cPMML reads element names
-    // as written (it failed as "unsupported model type" before); the message
-    // says so rather than that the root is not PMML.
-    if (!document.child("PMML")) {
-      const std::string root = document.document_element().name();
-      const std::size_t colon = root.find(':');
-      if (colon != std::string::npos && root.compare(colon + 1, std::string::npos, "PMML") == 0)
-        throw cpmml::ParsingException("not a PMML document: the root element is <" + root +
-                                      ">; only an unprefixed <PMML> root is supported");
-      throw cpmml::ParsingException("not a PMML document: the root element is <" + root + ">, not <PMML>");
-    }
+    if (!document.child("PMML"))
+      throw cpmml::ParsingException("not a PMML document: the root element is <" +
+                                    std::string(document.document_element().name()) + ">, not <PMML>");
 
     XmlNode xmlNode(document.child("PMML"));
     // The binder decides names and scopes at load (docs/design/typed-core.md

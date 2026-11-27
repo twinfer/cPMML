@@ -157,8 +157,8 @@ cpmml::Model from_stream = cpmml::Model::from_stream(in);
 ```
 
 An empty buffer or stream, a stream already in a failed state, a truncated
-archive, text that is not XML and XML whose root element is not an unprefixed
-`PMML` throw `cpmml::ParsingException`. A stream is read through its buffer,
+archive, text that is not XML and XML whose root element is not `PMML`
+throw `cpmml::ParsingException`. A stream is read through its buffer,
 so its exceptions mask never fires and its state bits are left as they were.
 
 ### Models with several targets
@@ -222,6 +222,31 @@ git clone https://github.com/AmadeusITGroup/cPMML.git && cd cPMML && install.bat
 
 ## Changelog
 
+### Changed: namespace-prefixed PMML documents load
+
+An element is identified by its namespace and local name, not by its prefix
+(Namespaces in XML 1.0), so a document written with prefixes --
+`<p:PMML xmlns:p="http://www.dmg.org/PMML-4_4">` with every element
+prefixed, a second prefix or a default namespace re-declared on an inner
+element, all bound to a PMML namespace (`http://www.dmg.org/PMML-<d>_<d>` or
+`https://...`, or the root's) -- loads and scores as its unprefixed copy
+does; it was refused ("not a PMML document: the root element is <p:PMML>;
+only an unprefixed <PMML> root is supported", or "unsupported model type").
+A prefixed element of another namespace, or with an undeclared prefix,
+outside an `Extension` (or an InlineTable `row`) is not a PMML element and is
+ignored with everything in it (load warning W-ELEMENT-FOREIGN); before, an
+Apply or a predicate counted it as one of its arguments and the document did
+not load. Unprefixed elements are read as PMML elements whatever their
+default namespace, as before (W-NAMESPACE-NOT-PMML when it is not PMML's or
+the root has none). A root `<p:PMML>` whose prefix is not declared is
+refused ("... whose namespace prefix "p" is not declared"), and so is a
+prefixed root in a UTF-16 or UTF-32 document, which cPMML does not scan for
+prefixes. A document that loaded before scores as before: a foreign element
+was looked past by every reader that finds children by name, and failed the
+load where a reader counts children; the text of an element holding one is
+the text it had before (the blank-only pieces beside the foreign element are
+dropped, so `<Constant> <x:a/> </Constant>` is still the empty string).
+
 ### Changed: a NeuralNetwork predicts each of its targets
 
 A NeuralNetwork with several target MiningFields decodes each target from
@@ -266,9 +291,9 @@ Public API addition: `Model::from_buffer(const char* data, std::size_t size)`,
 XML text held in memory or read from a stream (see "Loading from memory or a
 stream" above). The path constructors are unchanged. A document whose root
 element is not `PMML` is now refused, from a file as from memory, with
-"not a PMML document: the root element is <name>, not <PMML>" (or, for a
-prefixed `<p:PMML>`, "... is <p:PMML>; only an unprefixed <PMML> root is
-supported") instead of "unsupported model type".
+"not a PMML document: the root element is <name>, not <PMML>" instead of
+"unsupported model type" (a prefixed `<p:PMML>` loads since the change
+"namespace-prefixed PMML documents load" above).
 
 ### Breaking: values are written as Java writes them
 

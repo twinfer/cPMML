@@ -1501,6 +1501,74 @@ void rule_cases() {
   expect("not-xml", "the document must be XML", "<PMML><DataDictionary>", {"E-XML"});
   expect("clean", "a document with nothing to report", in_model(derived("u", "double", ref("x"))), {});
 
+  // ---- namespaces (P6.49, utils/xml_namespace.h). Namespaces in XML 1.0
+  // §1: an element's name is its namespace name and local name; §6.2: "A
+  // default namespace declaration applies to all unprefixed element names
+  // within its scope"; GeneralStructure.html: "PMML cannot be mixed with
+  // content of a different namespace"; pmml-4-4.xsd: Extension and row hold
+  // `<xs:any processContents="skip"/>`.
+  {
+    const std::string ns_rule = "an element is its namespace and local name; the prefix is not significant";
+    // Every element of `doc` prefixed `p`, the root's default namespace
+    // declaration made the binding of `p`.
+    const auto prefixed = [](const std::string& doc, const std::string& p) {
+      std::string out;
+      for (std::size_t i = 0; i < doc.size(); i++) {
+        out += doc[i];
+        if (doc[i] != '<' || i + 1 >= doc.size() || doc[i + 1] == '?' || doc[i + 1] == '!') continue;
+        if (doc[i + 1] == '/') {
+          out += '/';
+          i++;
+        }
+        out += p + ":";
+      }
+      const std::string from = "xmlns=\"http://www.dmg.org/PMML-4_4\"";
+      return out.replace(out.find(from), from.size(), "xmlns:" + p + "=\"http://www.dmg.org/PMML-4_4\"");
+    };
+    const std::string body = in_model(derived("u", "double", call("+", ref("x") + constant("1"))));
+    expect("ns-prefixed", ns_rule, prefixed(body, "p"), {});
+    // Diagnostics of a prefixed document are those of the unprefixed one, on
+    // the same lines.
+    {
+      const std::string bad = in_model(derived("u", "double", ref("nowhere")));
+      const Binder plain(bad), with_prefix(prefixed(bad, "pmml"));
+      check(dump(plain) == dump(with_prefix) && codes_of(plain) == std::vector<std::string>{"E-SCOPE-UNRESOLVED"},
+            "ns-prefixed-same-diagnostics",
+            ns_rule + "\n    plain:\n" + dump(plain) + "    prefixed:\n" + dump(with_prefix));
+    }
+    const auto replace_once = [](std::string doc, const std::string& from, const std::string& to) {
+      return doc.replace(doc.find(from), from.size(), to);
+    };
+    const std::string root = "<PMML xmlns=\"http://www.dmg.org/PMML-4_4\" version=\"4.4\">";
+    expect("ns-none", "pmml-4-4.xsd declares every element in its targetNamespace",
+           replace_once(body, root, "<PMML version=\"4.4\">"), {"W-NAMESPACE-NOT-PMML"});
+    expect("ns-root-foreign", "pmml-4-4.xsd declares every element in its targetNamespace",
+           replace_once(body, root, "<PMML xmlns=\"urn:example:x\" version=\"4.4\">"), {"W-NAMESPACE-NOT-PMML"});
+    expect("ns-https", "the PMML 4.4.1 schema's targetNamespace is https://www.dmg.org/PMML-4_4",
+           replace_once(prefixed(body, "p"), "\"http://www.dmg.org/PMML-4_4\"", "\"https://www.dmg.org/PMML-4_4\""),
+           {});
+    expect("ns-foreign-outside-extension", "PMML cannot be mixed with content of a different namespace",
+           replace_once(body, "<Header/>", "<Header/>\n<x:Thing xmlns:x=\"urn:example:x\"><x:DataField/></x:Thing>"),
+           {"W-ELEMENT-FOREIGN"});
+    expect("ns-undeclared-prefix", "Namespace constraint: Prefix Declared",
+           replace_once(body, "<Header/>", "<Header/>\n<z:Thing/>"), {"W-ELEMENT-FOREIGN"});
+    expect("ns-foreign-in-extension", "Extension: xs:any processContents=\"skip\"",
+           replace_once(body, "<Header/>",
+                        "<Header><Extension><x:Thing xmlns:x=\"urn:example:x\"/><Foo xmlns=\"urn:example:y\"/>"
+                        "</Extension></Header>"),
+           {});
+    expect("ns-default-foreign", "an unprefixed element is read as a PMML element, with a warning",
+           replace_once(body, "<Header/>", "<Header xmlns=\"urn:example:y\"/>"), {"W-NAMESPACE-NOT-PMML"});
+    expect("ns-default-pmml-again", "a default namespace re-declared as PMML's",
+           replace_once(prefixed(body, "p"), "<p:Header/>", "<Header xmlns=\"http://www.dmg.org/PMML-4_4\"/>"), {});
+    // A root PMML element in another namespace is the PMML element (as
+    // xmlns="urn:x" is, which loaded before P6.49): its DataDictionary is
+    // looked for.
+    expect("ns-foreign-root", "the root element must be PMML",
+           "<p:PMML xmlns:p=\"urn:x\" version=\"4.4\"><p:Header/></p:PMML>", {"E-REQUIRED", "W-NAMESPACE-NOT-PMML"});
+    expect("ns-root-undeclared", "Namespace constraint: Prefix Declared", "<p:PMML version=\"4.4\"/>", {"E-XML"});
+  }
+
   // ---- types and layout (§3.1, §3.3)
   {
     const Binder b(pmml(kNum, regression(kMining, "<Output><OutputField name=\"o\" feature=\"transformedValue\">" +

@@ -50,6 +50,7 @@
 #include <pugixml.hpp>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -57,6 +58,9 @@
 #include "cPMML.h"
 #include "utils/csvreader.h"
 #include "utils/utils.h"
+#if __has_include("utils/xml_namespace.h")
+#include "utils/xml_namespace.h"
+#endif
 
 static const double REL_TOL = 0.001;
 static const double ABS_TOL = 1e-9;
@@ -177,6 +181,22 @@ static bool check_other_outputs(const cpmml::Result& result, const std::unordere
   return true;
 }
 
+// The fixture's document as the library reads it: since P6.49 its PMML
+// elements without their namespace prefix and its foreign elements removed
+// (utils/xml_namespace.h), so that a prefixed fixture has the same columns as
+// its unprefixed copy. tools/fixture-dump-diff.sh builds this file over older
+// revisions, which have no such header: there the document is read as is.
+static void load_document(const std::string& model_zip, pugi::xml_document& xml) {
+  const std::vector<char> document = read_file(model_zip, true);
+  if (!xml.load_string(document.data())) throw std::runtime_error("cannot parse " + model_zip);
+#if __has_include("utils/xml_namespace.h")
+  const cpmml::xml::Namespaces namespaces = cpmml::xml::normalize_namespaces(
+      std::string_view(document.data(), document.size()), xml.document_element().name());
+  if (namespaces.changed && !xml.load_string(namespaces.text.data()))
+    throw std::runtime_error("cannot parse the normalized " + model_zip);
+#endif
+}
+
 // The OutputFields declared inside a Segment, at any depth, other than those
 // named like a DataField (a fixture column of that name is an input). A
 // MiningModel may return them (selectFirst, selectAll, modelChain), and
@@ -184,9 +204,8 @@ static bool check_other_outputs(const cpmml::Result& result, const std::unordere
 // column asserting a segment field passed whenever the field was missing.
 static std::unordered_set<std::string> segment_output_names(const std::string& model_zip) {
   std::unordered_set<std::string> names;
-  const std::vector<char> document = read_file(model_zip, true);
   pugi::xml_document xml;
-  if (!xml.load_string(document.data())) throw std::runtime_error("cannot parse " + model_zip);
+  load_document(model_zip, xml);
   const pugi::xml_node pmml = xml.child("PMML");
   std::unordered_set<std::string> data_fields;
   for (const auto& field : pmml.child("DataDictionary").children("DataField"))
@@ -203,9 +222,8 @@ static std::unordered_set<std::string> segment_output_names(const std::string& m
 // mining_function() says CLASSIFICATION). Its predicted value is compared
 // within tolerance; any other prediction is text.
 static bool predicts_number(const std::string& model_zip) {
-  const std::vector<char> document = read_file(model_zip, true);
   pugi::xml_document xml;
-  if (!xml.load_string(document.data())) throw std::runtime_error("cannot parse " + model_zip);
+  load_document(model_zip, xml);
   for (const auto& child : xml.child("PMML").children())
     if (child.attribute("functionName")) return std::string(child.attribute("functionName").value()) == "regression";
   return false;
@@ -237,9 +255,8 @@ static std::string target_name(const pugi::xml_node& top) {
 // input data must include target values", Output.html), so in its fixture the
 // target column is that input, not a prediction, and is not checked.
 static std::string target_column(const std::string& model_zip) {
-  const std::vector<char> document = read_file(model_zip, true);
   pugi::xml_document xml;
-  if (!xml.load_string(document.data())) throw std::runtime_error("cannot parse " + model_zip);
+  load_document(model_zip, xml);
   const pugi::xml_node pmml = xml.child("PMML");
   if (pmml.select_node("//Output/OutputField[@feature='residual']")) return "";
   return target_name(model_element(pmml));
@@ -666,9 +683,8 @@ static int run_dump_forecast(cpmml::Model& model, const std::string& inputs, std
 
 static int run_dump(cpmml::Model& model, const std::string& model_zip, const std::string& inputs, std::ostream& out) {
   if (model.mining_function() == "TIMESERIES") return run_dump_forecast(model, inputs, out);
-  const std::vector<char> document = read_file(model_zip, true);
   pugi::xml_document xml;
-  if (!xml.load_string(document.data())) throw std::runtime_error("cannot parse " + model_zip);
+  load_document(model_zip, xml);
   const pugi::xml_node pmml = xml.child("PMML");
   const pugi::xml_node top = model_element(pmml);
   std::unordered_map<std::string, std::string> types;
