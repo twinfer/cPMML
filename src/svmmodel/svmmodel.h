@@ -44,6 +44,10 @@
  * its value is below the threshold and for alternateTargetCategory otherwise,
  * and one-against-all predicts the targetCategory of the machine with the
  * smallest value. maxWins="true" turns both comparisons around.
+ *
+ * Probabilities (P6.55): binary and one-against-one report each class's share
+ * of the votes; one-against-all reports none (its machine values are decision
+ * values, not probabilities).
  */
 class SupportVectorMachineModel : public InternalModel {
  public:
@@ -306,25 +310,38 @@ class SupportVectorMachineModel : public InternalModel {
     values.reserve(machines.size());
     for (const auto& m : machines) values.push_back(m.decision(x, kernel));
 
-    // Per-class figures, aligned with `classes` (RegressionScore indexes the two
-    // vectors together): the machine value for one-against-all, the share of
-    // votes for binary and one-against-one.
-    std::vector<double> per_class(classes.size(), 0.0);
-    std::string winner;
-    double winner_value = 0.0;
+    // Design item P6.55 (B128, D103, D104): the probabilities a classifier
+    // reports are its distribution, read by probability and residual
+    // OutputFields and by a MiningModel's average, weightedAverage and max.
+    // SupportVectorMachine.html defines a class only: one-against-one and
+    // binary by "a voting scheme in which the category with the maximum
+    // number of votes wins" ("the corresponding class labels are determined
+    // by comparing the numeric prediction with the threshold"),
+    // one-against-all by "the SVM with the largest or the smallest value
+    // determines the predicted class label". Output.html allows the
+    // probability feature for an SVM classifier; the votes are the one
+    // distribution the spec's scoring gives, so binary and one-against-one
+    // report each class's share of the votes (JPMML 1.7.7's VoteDistribution
+    // alike: P(a) 0.6667 for two votes of three). A one-against-all machine's
+    // value is a decision value, not a probability (it is negative or above 1
+    // and the values do not add up to 1; JPMML 1.7.7's DistanceDistribution
+    // has no probability), so one-against-all predicts its class without a
+    // distribution: a probability OutputField has no value, a residual none
+    // (D92), and average, weightedAverage and max over such a segment give no
+    // prediction (D93). It reported the machines' values as probabilities,
+    // and a MiningModel average then picked the class of the largest value,
+    // the machine that lost (B128).
     if (votes_by_threshold()) {
       std::vector<size_t> vote_order;
       const std::vector<int> votes = count_votes(values, vote_order);
-      winner = classes[most_voted(votes, vote_order)];
-      for (size_t c = 0; c < classes.size(); c++) per_class[c] = double(votes[c]) / double(machines.size());
-      winner_value = per_class[class_index(winner)];
-    } else {
-      const size_t best = best_machine(values);
-      winner = machines[best].target_category;
-      winner_value = values[best];
-      for (size_t i = 0; i < machines.size(); i++) per_class[class_index(machines[i].target_category)] = values[i];
+      const std::string& winner = classes[most_voted(votes, vote_order)];
+      // The share of votes, aligned with `classes` (RegressionScore indexes
+      // the two vectors together).
+      std::vector<double> shares(classes.size(), 0.0);
+      for (size_t c = 0; c < classes.size(); c++) shares[c] = double(votes[c]) / double(machines.size());
+      return std::make_unique<RegressionScore>(winner, shares[class_index(winner)], classes, shares);
     }
-    return std::make_unique<RegressionScore>(winner, winner_value, classes, per_class);
+    return std::make_unique<InternalScore>(machines[best_machine(values)].target_category);
   }
 
   inline std::string predict_raw(const Sample& sample) const override {

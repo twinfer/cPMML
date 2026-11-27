@@ -557,7 +557,8 @@ class MultipleModelMethod {
   // applied to the predicted probabilities of target categories in each of
   // the models used for the case" (MultipleModels.html). A usable segment
   // that predicts without a distribution (a TreeModel Node without
-  // ScoreDistribution, a RuleSetModel rule, D76) gives no probabilities to
+  // ScoreDistribution, a RuleSetModel rule, D76; a one-against-all
+  // SupportVectorMachineModel, P6.55, D103) gives no probabilities to
   // combine, so the combination is undefined and the MiningModel has no
   // prediction; its own Targets priors then apply (Targets.html
   // priorProbability: "used if the prediction logic itself did not produce
