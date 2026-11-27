@@ -161,6 +161,42 @@ archive, text that is not XML and XML whose root element is not an unprefixed
 `PMML` throw `cpmml::ParsingException`. A stream is read through its buffer,
 so its exceptions mask never fires and its state bits are left as they were.
 
+### Models with several targets
+
+A model's targets are its MiningFields of usageType `target` (or
+`predicted`), in the order its MiningSchema declares them. The first is the
+model's target: `as_string()`, `as_double()`, `distribution()` and `empty()`
+of the Result `evaluate()` returns are its prediction, as they always were.
+
+```cpp
+cpmml::Model model("TwoTargets.zip", true);
+std::vector<std::string> names = model.target_names();  // {"y1", "y2"}
+
+cpmml::Result result = model.evaluate(sample);
+for (const std::string& name : result.targets()) {     // the same list
+  cpmml::Result of_target = result.target(name);       // y1: result itself
+  if (!of_target.empty()) std::cout << name << " = " << of_target.as_string() << "\n";
+}
+result.target("x");  // throws std::out_of_range: not a target of the model
+```
+
+`target(name)` of another target holds that target's prediction and
+distribution, or is empty when the model does not predict it: in this
+release every model type predicts its first target only. A model without a
+target MiningField (clustering, association) has no targets: `targets()` is
+empty and `target()` throws. Every OutputField value is in the Result
+`evaluate()` returns, whichever target it reads: an OutputField reads the
+prediction of the target its `targetField` names, and without `targetField`
+the model's target's. Every feature but `transformedValue` and `decision`
+reads that target's prediction (`predictedValue`, `probability`, `residual`
+and the like, but also `entityId`, `clusterId`, `ruleValue`, `reasonCode`),
+so all of them have no value when `targetField` names a target the model
+does not predict. In a model
+with several target MiningFields such an OutputField gets a load warning
+(Output.html: "targetField is a required attribute in case the model has
+multiple target fields"). `output_name()` names an OutputField of the
+model's target only.
+
 ## Set-up
 
 #### Linux / Mac
@@ -183,6 +219,19 @@ git clone https://github.com/AmadeusITGroup/cPMML.git && cd cPMML && install.bat
 - MinGW-W64 with C++20 support
 
 ## Changelog
+
+### Added: the targets of a Result
+
+Public API addition: `Result::targets()`, `Result::target(const std::string&)`
+and `Model::target_names()` name a model's target MiningFields and give each
+target's result (see "Models with several targets" above); the existing calls
+keep meaning the model's target, its first target MiningField. Changed: an
+OutputField whose `targetField` names a target other than the model's first
+reads that target's prediction, so it has no value where the model does not
+predict that target (it reported the first target's values); this holds for
+every feature but `transformedValue` and `decision`, `entityId`, `ruleValue`,
+`reasonCode` and the like included, and
+`Model::output_name()` no longer names such an OutputField.
 
 ### Added: loading a model from memory or a stream
 

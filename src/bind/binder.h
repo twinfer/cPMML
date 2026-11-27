@@ -594,6 +594,104 @@ inline pugi::xml_node applied_target(pugi::xml_node model) {
   return described;
 }
 
+// Design item P6.48 (decision (19a), B117, D94): the model's targets and the
+// target an OutputField is about, ONE definition read by the engine
+// (Model::target_names, OutputField::target_position, InternalModel::
+// output_name) and by the binder (bind_output_body, output_target).
+//
+// The model's target MiningFields, in document order (usageType "target" or
+// "predicted", as target_mining_field reads them); the first is the model's
+// target, whose prediction every single-target call reads (P6.42).
+inline std::vector<pugi::xml_node> target_mining_fields(pugi::xml_node mining_schema) {
+  std::vector<pugi::xml_node> fields;
+  for (pugi::xml_node mf : mining_schema.children("MiningField")) {
+    const std::string_view usage = mf.attribute("usageType").value();
+    if (usage == "target" || usage == "predicted") fields.push_back(mf);
+  }
+  return fields;
+}
+
+// Their names: Model::target_names() and Result::targets() of the model
+// element `model`. Empty for a model without a target MiningField (a
+// clustering or association model, a model whose target only its Targets
+// describe).
+inline std::vector<std::string> target_field_names(pugi::xml_node model) {
+  std::vector<std::string> names;
+  for (pugi::xml_node mf : target_mining_fields(model.child("MiningSchema")))
+    names.emplace_back(mf.attribute("name").value());
+  return names;
+}
+
+// Whether an OutputField of feature `feature` reads a prediction, so that
+// its targetField decides whose: every feature but transformedValue and
+// decision, which compute their EXPRESSION (Output.html: "For this result
+// feature, OutputField must contain an EXPRESSION").
+inline bool feature_reads_prediction(std::string_view feature) {
+  return feature != "transformedValue" && feature != "decision";
+}
+
+// The target an OutputField is about. Output.html: "If present, the attribute
+// targetField must refer either to a MiningField of usage type target or a
+// field described in Targets element"; "targetField is a required attribute
+// in case the model has multiple target fields"; its example, "The values for
+// P_responseYes are determined as the probability that the target field, with
+// name response has the value YES". So:
+//  - targetField naming the k-th target MiningField: that target (position k;
+//    0 is the model's target);
+//  - no targetField: the model's target (position 0); in a model with several
+//    target MiningFields that is the choice the spec leaves to the document,
+//    a warning (W-OUTPUT-TARGET-IMPLICIT; decision (19b)(4); JPMML 1.7.7
+//    refuses the record, "Expected 1 target field, got 2 target fields");
+//  - targetField naming the field the applied Target describes in a model
+//    without a target MiningField (P6.42 (16c), the model's target there):
+//    the model's target;
+//  - targetField naming any other field the binder accepts (a field
+//    described in a Target that is not applied, W-TARGET-IGNORED): the model
+//    does not predict it; the OutputField reads the model's target, as before
+//    P6.48 (W-OUTPUT-TARGET-UNPREDICTED, D94; JPMML 1.7.7 fails the record,
+//    'The value for field "x" is not defined'). A name the binder does not
+//    accept stays E-SCOPE-UNRESOLVED.
+// An OutputField of transformedValue or decision reads no prediction and is
+// position 0, Named, whatever its targetField.
+struct OutputTarget {
+  enum class Kind : std::uint8_t { Named, Implicit, ImplicitAmongSeveral, Unpredicted };
+  std::size_t position = 0;
+  Kind kind = Kind::Implicit;
+  std::string_view name;  // the target MiningField's name; empty: the model's target, unnamed
+};
+
+inline OutputTarget output_field_target(pugi::xml_node model, pugi::xml_node output_field) {
+  const std::vector<pugi::xml_node> targets = target_mining_fields(model.child("MiningSchema"));
+  OutputTarget result;
+  if (!targets.empty()) result.name = targets.front().attribute("name").value();
+  const pugi::xml_attribute feature = output_field.attribute("feature");
+  if (feature && !feature_reads_prediction(feature.value())) {
+    result.kind = OutputTarget::Kind::Named;
+    return result;
+  }
+  const pugi::xml_attribute target_field = output_field.attribute("targetField");
+  if (!target_field) {
+    result.kind = targets.size() > 1 ? OutputTarget::Kind::ImplicitAmongSeveral : OutputTarget::Kind::Implicit;
+    return result;
+  }
+  const std::string_view named = target_field.value();
+  for (std::size_t k = 0; k < targets.size(); k++)
+    if (named == targets[k].attribute("name").value()) {
+      result.position = k;
+      result.name = targets[k].attribute("name").value();
+      result.kind = OutputTarget::Kind::Named;
+      return result;
+    }
+  if (targets.empty())
+    if (const pugi::xml_node applied = applied_target(model);
+        applied && applied.attribute("field") && named == applied.attribute("field").value()) {
+      result.kind = OutputTarget::Kind::Named;
+      return result;
+    }
+  result.kind = OutputTarget::Kind::Unpredicted;
+  return result;
+}
+
 class Binder {
  public:
   // Report: every element is bound (test/bind_report.cc, §3.7). Load: the
@@ -738,8 +836,13 @@ class Binder {
 
   // Design item P6.28: the target whose class an OutputField's value names
   // (feature probability or residual): its targetField's MiningField, else
-  // the model's (target_of).
+  // the model's (target_of). P6.48: by output_field_target, the engine's
+  // definition too, so a targetField naming a field the model does not
+  // predict (W-OUTPUT-TARGET-UNPREDICTED) is the model's target, whose
+  // prediction the engine reads for it.
   const Binding* output_target(pugi::xml_node output_field) const {
+    if (output_field_target(output_field.parent().parent(), output_field).kind == OutputTarget::Kind::Unpredicted)
+      return target_of(output_field);
     return target_of(output_field, output_field.attribute("targetField").value());
   }
 
@@ -3222,12 +3325,31 @@ class Binder {
     // to a MiningField of usage type target or a field described in Targets
     // element."
     const Binding* target = m.target;
+    // P6.48 (decision (19a), D94): the target the OutputField is about, the
+    // engine's definition (output_field_target).
+    const OutputTarget about = output_field_target(m.element, of);
+    if (about.kind == OutputTarget::Kind::ImplicitAmongSeveral)
+      warning(code::kOutputTargetImplicit, ctx, of,
+              std::string("no targetField in a model with several target MiningFields; it reads the model's target ") +
+                  detail::quoted(about.name) +
+                  " (Output.html: \"targetField is a required attribute in case the model has multiple target "
+                  "fields\")");
     if (const auto tf = attr(of, "targetField")) {
       const std::string key(*tf);
       const auto it = m.mining.find(key);
       const bool described = m.target_names.count(key) > 0;
       target = nullptr;
-      if (it != m.mining.end() && (it->second->target_usage || described))
+      if (about.kind == OutputTarget::Kind::Unpredicted && described) {
+        // Accepted by Output.html ("a field described in Targets element"),
+        // but no prediction of the model: it reads the model's target's.
+        target = m.target;
+        warning(code::kOutputTargetUnpredicted, ctx, of,
+                "targetField " + detail::quoted(*tf) +
+                    " names a field the model does not predict (its Target is not applied); the OutputField "
+                    "reads the prediction of the model's target" +
+                    (about.name.empty() ? std::string() : " " + detail::quoted(about.name)) +
+                    " (Output.html: targetField names the target the output is about)");
+      } else if (it != m.mining.end() && (it->second->target_usage || described))
         target = it->second;
       else if (it != m.mining.end())
         error(code::kScopeUnresolved, ctx, of,

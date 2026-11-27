@@ -43,8 +43,16 @@ static InternalEvaluator& require(const std::shared_ptr<InternalEvaluator>& eval
 }
 
 Result Model::evaluate(const Input& arguments) const {
-  return Result(require(evaluator, "evaluate").evaluate(arguments));
+  const InternalEvaluator& loaded = require(evaluator, "evaluate");
+  std::shared_ptr<InternalScore> score = loaded.evaluate(arguments);
+  // P6.48: the model's target names, for Result::targets() and target():
+  // a pointer to the evaluator's interned list (InternalScore::target_names),
+  // no reference count shared by the threads that score.
+  if (score) score->target_names = loaded.target_names;
+  return Result(score);
 }
+
+std::vector<std::string> Model::target_names() const { return *require(evaluator, "read target_names").target_names; }
 
 bool Model::validate(const Input& arguments) const {
   return require(evaluator, "validate").validate(arguments);

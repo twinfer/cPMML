@@ -27,8 +27,16 @@ class OutputField {
  public:
   std::string name;
   OpType optype;
-  //  std::string target_field; // needed in case of multiple outputs, not
-  //  supported by choice
+  // Design item P6.48 (decision (19a)): the target the field is about
+  // (bind::output_field_target, the binder's definition too): its position
+  // among the model's target MiningFields, 0 for the model's target (an
+  // OutputField without targetField, or one of transformedValue or decision,
+  // which reads no prediction), and that target's name (the model's target
+  // name for position 0). A field of another target reads that target's
+  // prediction (InternalScore::target_score) and has no value when the model
+  // gives none.
+  std::size_t target_position = 0;
+  std::string target_field;
   OutputExpressionType expression_type;
   bool derived;
   // Its dataType; INTEGER for dataType="integer" (P2.4), which a selectAll
@@ -60,6 +68,10 @@ class OutputField {
               const MiningFunction& mining_function)
       : name(node.required_attribute("name")),
         optype(OpType::read_optional(node)),
+        target_position(cpmml::bind::output_field_target(node.xml().parent().parent(), node.xml()).position),
+        target_field(target_position == 0
+                         ? model_target
+                         : std::string(cpmml::bind::output_field_target(node.xml().parent().parent(), node.xml()).name)),
         expression_type(OutputExpressionType::read(node)),
         derived(expression_type.value == OutputExpressionType::OutputExpressionTypeValue::TRANSFORMED_VALUE)
   {
@@ -81,14 +93,14 @@ class OutputField {
                  feat == OutputExpressionType::OutputExpressionTypeValue::RULE_ID ||
                  feat == OutputExpressionType::OutputExpressionTypeValue::REASON_CODE) {
         datatype = DataType::DataTypeValue::STRING;
-      } else if (indexer->contains(model_target)) {
+      } else if (indexer->contains(target_field)) {
         // The target's type, as the engine carried it before P2.4: an
         // integer target was a double then, and stays one here, so that a
         // selectAll collection writes such a field as a double (7.0), as
         // before. (An untyped Discretize or MapValues in it finds no enclosing
         // dataType, D21, and bind::expression_type leaves it unknown: its
         // values are computed as doubles, as before.)
-        datatype = indexer->get_type(model_target);
+        datatype = indexer->get_type(target_field);
         if (datatype == DataType::DataTypeValue::INTEGER) datatype = DataType::DataTypeValue::DOUBLE;
       } else {
         throw cpmml::ParsingException("Impossible to determine datatype for output: " + name);
@@ -98,9 +110,9 @@ class OutputField {
     }
 
     index = indexer->get_or_set(name, datatype).first;
-    expression = OutputExpressionBuilder::build(node, index, datatype, indexer, model_target, mining_function);
+    expression = OutputExpressionBuilder::build(node, index, datatype, indexer, target_field, mining_function);
     if (node.exists_attribute("dataType") && datatype.value != DataType::DataTypeValue::STRING)
-      set_cast(node, indexer, model_target);
+      set_cast(node, indexer, target_field);
   }
 
   // The static type of what the feature gives and the cast from it (§3.4):
@@ -165,6 +177,18 @@ class OutputField {
   // outputs. Returns the value, missing when the field has none, so that an
   // OutputField after it can read it (OutputDictionary::add_output).
   inline Value add_output(const Sample& sample, const InternalScore& from, InternalScore& into) const {
+    if (target_position != 0) [[unlikely]] {
+      // P6.48: another target's field reads that target's prediction; none
+      // when the model does not predict it (it read the model target's).
+      const InternalScore* own = from.target_score(target_position);
+      if (own == nullptr) return Value();
+      return add_output_of(sample, *own, into);
+    }
+    return add_output_of(sample, from, into);
+  }
+
+  // The field's value for the prediction `from` of its own target.
+  inline Value add_output_of(const Sample& sample, const InternalScore& from, InternalScore& into) const {
     switch (datatype.value) {
       case DataType::DataTypeValue::STRING: {
         if (derived) return add_transformed_string(sample, into);

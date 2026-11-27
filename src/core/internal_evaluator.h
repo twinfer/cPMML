@@ -7,6 +7,8 @@
 #ifndef CPMML_EVALUATOR_H
 #define CPMML_EVALUATOR_H
 
+#include <mutex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <variant>
@@ -54,6 +56,29 @@ class InternalEvaluator {
   // cost the small regression models 2-6% per record. P7 makes its scopes
   // the engine's.
   std::shared_ptr<const void> load_scope;
+  // Design item P6.48 (decision (19a)): the model's target names, its target
+  // MiningFields in document order (bind::target_field_names of the model
+  // element; the first is the model's target, P6.42), interned for the
+  // process (intern_target_names), so that every Result points at them
+  // (InternalScore::target_names) without a write to memory the Results of
+  // other threads share: a shared reference count, which every Result of
+  // every thread incremented and decremented, cost IrisTree 20-30% per
+  // record at 8 threads. Set by ModelBuilder::build (set_target_names);
+  // Model::target_names() returns the names.
+  const std::vector<std::string>* target_names = intern_target_names({});
+
+  void set_target_names(std::vector<std::string> names) { target_names = intern_target_names(std::move(names)); }
+
+  // One instance of each distinct list of target names for the life of the
+  // process, never freed: a Result keeps naming its model's targets after
+  // the Model is destroyed (P6.48 choice (g)), and the lists are as many as
+  // the distinct lists loaded (a few names each), not as many as the loads.
+  static const std::vector<std::string>* intern_target_names(std::vector<std::string> names) {
+    static std::mutex mutex;
+    static auto* const lists = new std::set<std::vector<std::string>>();  // never destroyed
+    const std::lock_guard<std::mutex> lock(mutex);
+    return &*lists->insert(std::move(names)).first;
+  }
 
   InternalEvaluator() = default;
 

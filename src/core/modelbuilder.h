@@ -104,6 +104,8 @@ class ModelBuilder {
     for (const auto& entry : MODEL_TABLE)
       if (xmlNode.exists_child(entry.element)) {
         evaluator = entry.make(xmlNode, entry.element);
+        // P6.48: the model's targets, by the binder's definition.
+        evaluator->set_target_names(cpmml::bind::target_field_names(document.child("PMML").child(entry.element)));
         break;
       }
 

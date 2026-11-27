@@ -297,17 +297,30 @@ class InternalModel {
     return target(predicted, display);
   }
 
+  // The OutputField that names the model's prediction: its first
+  // predictedValue or predictedDisplayValue OutputField of the model's
+  // target, else its first OutputField of that target, else the target's
+  // name. A field of another target (P6.48, OutputField::target_position)
+  // names that target's prediction, never the model's.
   std::string output_name() const {
     if (!output.empty) {
-      for (const auto& of : output.raw_outputfields) {
-        const auto t = of.expression_type.value;
-        if (t == OutputExpressionType::OutputExpressionTypeValue::PREDICTED_VALUE ||
-            t == OutputExpressionType::OutputExpressionTypeValue::PREDICTED_DISPLAY_VALUE)
-          return of.name;
-      }
-      if (!output.raw_outputfields.empty()) return output.raw_outputfields.front().name;
+      if (const OutputField* of = first_prediction_field()) return of->name;
+      for (const auto& of : output.raw_outputfields)
+        if (of.target_position == 0) return of.name;
     }
     return target_field.name;
+  }
+
+  // The first predictedValue or predictedDisplayValue OutputField of the
+  // model's target, or nullptr.
+  const OutputField* first_prediction_field() const {
+    for (const auto& of : output.raw_outputfields) {
+      const auto t = of.expression_type.value;
+      if (of.target_position == 0 && (t == OutputExpressionType::OutputExpressionTypeValue::PREDICTED_VALUE ||
+                                       t == OutputExpressionType::OutputExpressionTypeValue::PREDICTED_DISPLAY_VALUE))
+        return &of;
+    }
+    return nullptr;
   }
 
   // Every OutputField the document declares, in document order. Callers need
@@ -566,6 +579,20 @@ class InternalModel {
   inline void _write_outputs_to_sample(Sample& sample, const InternalScore& score) const {
     const std::unique_ptr<InternalScore> shown = displayed(score);
     for (const auto& of : output.dag) {
+      if (of.target_position != 0) {
+        // P6.48: another target's field, from that target's prediction
+        // only (its slot may hold that target's actual value); none when
+        // the model gives none.
+        const InternalScore* own = score.target_score(of.target_position);
+        if (own == nullptr || own->empty) continue;
+        if (of.datatype.value == DataType::DataTypeValue::STRING) {
+          const std::string text = of.expression->eval_str(sample, *own);
+          if (!text.empty()) sample.change_value_if_missing(of.index, Value::document(text, of.datatype));
+        } else if (const std::optional<double> v = of.expression->eval_double(sample, *own)) {
+          sample.change_value(of.index, Value(*v));
+        }
+        continue;
+      }
       if (shown &&
           of.expression_type.value == OutputExpressionType::OutputExpressionTypeValue::PREDICTED_DISPLAY_VALUE) {
         // The displayValue, which the next steps read as the field's value
@@ -810,7 +837,9 @@ class InternalModel {
 
   inline bool declares_residual() const {
     for (const auto& of : output.raw_outputfields)
-      if (of.expression_type.value == OutputExpressionType::OutputExpressionTypeValue::RESIDUAL) return true;
+      if (of.target_position == 0 &&
+          of.expression_type.value == OutputExpressionType::OutputExpressionTypeValue::RESIDUAL)
+        return true;
     return false;
   }
 
@@ -892,7 +921,8 @@ class InternalModel {
     actual_trims = mining_schema.target.reads_categories();
     const size_t slot = actual_slot();
     for (const auto& of : output.raw_outputfields)
-      if (auto* residual = dynamic_cast<Residual*>(of.expression.get())) residual->target_index = slot;
+      if (auto* residual = dynamic_cast<Residual*>(of.expression.get()); residual && of.target_position == 0)
+        residual->target_index = slot;
   }
 
   // The actual value of this segment, from the enclosing scope `outer` into

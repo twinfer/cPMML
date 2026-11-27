@@ -279,14 +279,9 @@ class EnsembleModel : public InternalModel {
     if (multiplemodelmethod.value == MultipleModelMethod::MultipleModelMethodType::MODEL_CHAIN
         && !ensemble.empty()) {
       // Check outer Output for an explicit predictedValue field first.
-      if (!output.empty) {
-        for (const auto& of : output.raw_outputfields) {
-          const auto t = of.expression_type.value;
-          if (t == OutputExpressionType::OutputExpressionTypeValue::PREDICTED_VALUE ||
-              t == OutputExpressionType::OutputExpressionTypeValue::PREDICTED_DISPLAY_VALUE)
-            return of.name;
-        }
-      }
+      // P6.48: of the MiningModel's target (InternalModel::first_prediction_field).
+      if (!output.empty)
+        if (const OutputField* of = first_prediction_field()) return of->name;
       // Fall back to last segment's output_name (covers empty outer Output and
       // outer Output with only entityId/transformedValue fields).
       const auto& last_model = ensemble.back().model;

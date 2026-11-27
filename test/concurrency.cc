@@ -208,6 +208,64 @@ static void concurrent_loading_from_memory(const std::string& model_path, const 
   for (auto& worker : workers) worker.join();
 }
 
+/**
+ * Result::targets() and Result::target() (design P6.48): every Result of a
+ * model points at the model's one list of target names (InternalScore::
+ * target_names, interned for the process, no shared reference count); a
+ * Result keeps naming them after its Model is gone. Each thread scores into
+ * Results it keeps, reads them while the others score, and one Result is
+ * read by every thread at once; after the Model is destroyed every kept
+ * Result still names the model's targets and its target's prediction is its
+ * own.
+ */
+static void concurrent_results_share_target_names(const std::string& model_path, const std::string& csv_path) {
+  const std::vector<cpmml::Input> inputs = read_inputs(csv_path);
+  std::vector<std::vector<cpmml::Result>> kept(THREADS);
+  std::vector<std::string> names;
+  {
+    const cpmml::Model model(model_path, true);
+    names = model.target_names();
+    CHECK(names.size() == 1);
+    if (names.size() != 1) return;
+    const std::vector<std::string> expected = score_all(model, inputs);
+    cpmml::Result shared;
+    for (const auto& input : inputs) {
+      try {
+        shared = model.evaluate(input);
+        break;
+      } catch (const cpmml::Exception&) {
+      }
+    }
+    std::vector<std::thread> workers;
+    for (int t = 0; t < THREADS; t++)
+      workers.emplace_back([&, t] {
+        for (int round = 0; round < ROUNDS; round++) {
+          if (shared.targets() != names || shared.target(names.front()).as_string() != shared.as_string()) {
+            std::cerr << "FAIL a shared Result named its targets differently\n";
+            ++failures;
+            return;
+          }
+          for (size_t i = 0; i < inputs.size(); i++) {
+            try {
+              const cpmml::Result result = model.evaluate(inputs[i]);
+              if (result.targets() != names || result.target(names.front()).as_string() != expected[i]) {
+                std::cerr << "FAIL a concurrent Result named its targets differently\n";
+                ++failures;
+                return;
+              }
+              if (round == 0) kept[t].push_back(result);
+            } catch (const cpmml::Exception&) {
+            }
+          }
+        }
+      });
+    for (auto& worker : workers) worker.join();
+  }
+  for (const auto& results : kept)
+    for (const auto& result : results)
+      CHECK(result.targets() == names && result.target(names.front()).as_string() == result.as_string());
+}
+
 int main(int argc, char** argv) {
   if (argc < 3) {
     std::cerr << "usage: concurrency.exe <model.zip> <dataset.csv> [categorical-field]\n";
@@ -221,6 +279,7 @@ int main(int argc, char** argv) {
   const std::string phase = argc > 4 ? argv[4] : "all";
 
   if (phase == "all" || phase == "score") concurrent_scoring_matches_serial(argv[1], argv[2], categorical_field);
+  if (phase == "all" || phase == "score") concurrent_results_share_target_names(argv[1], argv[2]);
   if (phase == "all" || phase == "load") concurrent_loading_is_isolated(argv[1], argv[2]);
   if (phase == "all" || phase == "load") concurrent_loading_from_memory(argv[1], argv[2]);
 

@@ -5,6 +5,9 @@
  *******************************************************************************/
 
 #include "cPMML.h"
+
+#include <stdexcept>
+
 #include "core/internal_score.h"
 #include "utils/utils.h"
 
@@ -40,4 +43,29 @@ std::vector<std::pair<double, double>> Result::series_with_variance() const {
 }
 
 bool Result::empty() const { return score_ == nullptr || score_->empty; }
+
+// Design item P6.48 (decision (19a)): the model's targets, the list the
+// evaluator made at load (bind::target_field_names), set by Model::evaluate.
+std::vector<std::string> Result::targets() const {
+  return score_ && score_->target_names ? *score_->target_names : std::vector<std::string>();
+}
+
+Result Result::target(const std::string& name) const {
+  const std::vector<std::string>* names = score_ ? score_->target_names : nullptr;
+  if (names != nullptr)
+    for (std::size_t k = 0; k < names->size(); k++) {
+      if ((*names)[k] != name) continue;
+      if (k == 0) return *this;  // the model's target: this Result
+      // Another target: its prediction, or no prediction when the model gives
+      // none (InternalScore::Targets::others).
+      if (!score_->targets) return Result();
+      const auto& others = score_->targets->others;
+      return k <= others.size() && others[k - 1] ? Result(others[k - 1]) : Result();
+    }
+  std::string known;
+  if (names != nullptr)
+    for (const std::string& t : *names) known += (known.empty() ? "\"" : ", \"") + t + "\"";
+  throw std::out_of_range("cpmml::Result::target: \"" + name + "\" is not a target of the model (its targets: " +
+                          (known.empty() ? std::string("none") : known) + ")");
+}
 }  // namespace cpmml

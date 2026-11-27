@@ -7,9 +7,12 @@
 #ifndef CPMML_SCORE_H
 #define CPMML_SCORE_H
 
+#include <cstddef>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "core/value.h"
 #include "utils/utils.h"
@@ -34,6 +37,16 @@ class InternalScore {
     double support    = 0.0;
     double confidence = 0.0;
     double lift       = 1.0;
+  };
+
+  // P6.48: this score is the prediction of the model's target, the first
+  // target MiningField (bind::target_mining_field, P6.42); others[k-1] is the
+  // prediction of the k-th target after the first, null or absent when the
+  // model does not predict it. A model that predicts several targets makes
+  // its own instance in score_raw (each entry finished with that target's
+  // Targets); OutputField::add_output reads the entry its targetField names.
+  struct Targets {
+    std::vector<std::shared_ptr<InternalScore>> others;
   };
 
   bool empty = true;
@@ -66,6 +79,27 @@ class InternalScore {
   // Time series forecast data
   std::vector<double> forecast_values;
   std::vector<std::pair<double, double>> forecast_with_variance_values;
+
+  // Design item P6.48 (decision (19a)): the model's target names
+  // (bind::target_field_names), set by Model::evaluate for Result::targets()
+  // and Result::target(): the evaluator's interned list
+  // (InternalEvaluator::intern_target_names), alive for the process, so a
+  // record writes one pointer into its own score and touches no memory
+  // other threads' Results share; null in a score Model::evaluate did not
+  // return (another target's, a segment's).
+  const std::vector<std::string>* target_names = nullptr;
+  // The predictions of the model's other targets (Targets, above); null for
+  // a model that predicts one target, so a single-target score carries one
+  // empty pointer more.
+  std::shared_ptr<Targets> targets;
+
+  // The prediction of the target at `position` (0: this one), or nullptr
+  // when the model gives none.
+  const InternalScore* target_score(const std::size_t position) const {
+    if (position == 0) return this;
+    if (!targets || position > targets->others.size()) return nullptr;
+    return targets->others[position - 1].get();
+  }
 
   InternalScore() = default;
 

@@ -200,6 +200,20 @@ inline constexpr std::string_view kOutliersNotNumeric = "W-OUTLIERS-NOT-NUMERIC"
 // not applied. A warning, not an error: such documents load (JPMML 1.7.7
 // ignores the Target too).
 inline constexpr std::string_view kTargetIgnored = "W-TARGET-IGNORED";
+// An OutputField reading a prediction (any feature but transformedValue and
+// decision) without targetField in a model with two or more target
+// MiningFields (design item P6.48, decision (19b)(4)). Output.html:
+// "targetField is a required attribute in case the model has multiple target
+// fields". It reads the model's target, the first target MiningField
+// (bind::output_field_target); JPMML 1.7.7 refuses the record ("Expected 1
+// target field, got 2 target fields"). A warning: such documents load.
+inline constexpr std::string_view kOutputTargetImplicit = "W-OUTPUT-TARGET-IMPLICIT";
+// An OutputField whose targetField names a field the model does not predict:
+// a field its Targets describe that is not its target (P6.48, D94). Output.html
+// accepts it ("a field described in Targets element"); it reads the
+// prediction of the model's target, as before P6.48; JPMML 1.7.7 fails the
+// record ('The value for field "x" is not defined').
+inline constexpr std::string_view kOutputTargetUnpredicted = "W-OUTPUT-TARGET-UNPREDICTED";
 
 // The binder does not type this element yet.
 inline constexpr std::string_view kUnsupportedElement = "U-ELEMENT";

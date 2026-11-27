@@ -259,6 +259,47 @@ class CPMML_API Result {
    */
   bool empty() const;
 
+  /**
+   * @brief Names of the model's target fields: its MiningFields of usageType
+   * "target" (or "predicted"), in the order the MiningSchema declares them,
+   * the same list as Model::target_names().
+   *
+   * The first is the model's target: as_string(), as_double(),
+   * distribution() and empty() are its prediction, as they always were. A
+   * model without a target MiningField (a clustering or association model,
+   * a model whose target only its Targets describe) gives an empty list, and
+   * so does a default-constructed Result and a Result returned by target()
+   * for a target other than the first.
+   *
+   * Public API addition, in this release.
+   */
+  std::vector<std::string> targets() const;
+
+  /**
+   * @brief The result of the target field *name*, one of targets().
+   *
+   * For the model's target, targets().front(), this Result itself (a copy
+   * sharing the same prediction). For another target, a Result holding that
+   * target's prediction: as_string(), as_double(), distribution() and
+   * empty(); it carries no OutputField values (num_outputs() and
+   * str_outputs() of the Result evaluate() returned hold every OutputField,
+   * whichever target its targetField names) and its targets() is empty. A
+   * target the model does not predict gives an empty Result (empty() is
+   * true): in this release every model type predicts its first target only.
+   *
+   * @code{.cpp}
+   * cpmml::Result result = model.evaluate(sample);
+   * for (const std::string& name : result.targets())
+   *   std::cout << name << " = " << result.target(name).as_string() << "\n";
+   * @endcode
+   *
+   * Public API addition, in this release.
+   *
+   * @throws std::out_of_range when *name* is not one of targets() (always,
+   * for a Result whose targets() is empty).
+   */
+  Result target(const std::string& name) const;
+
  private:
   std::shared_ptr<InternalScore> score_;
 };
@@ -425,6 +466,11 @@ class CPMML_API Model {
 
   /**
    * @brief Returns the name of the primary output field produced by this model.
+   *
+   * The first predictedValue or predictedDisplayValue OutputField of the
+   * model's target (target_names().front()), else the first OutputField of
+   * that target, else the target's name. An OutputField whose targetField
+   * names another target is never it.
    */
   std::string output_name() const;
 
@@ -436,6 +482,21 @@ class CPMML_API Model {
    * Result::num_outputs() and str_outputs() carry only what was computed.
    */
   std::vector<std::string> output_names() const;
+
+  /**
+   * @brief Names of the model's target fields, its MiningFields of usageType
+   * "target" (or "predicted") in document order; the first is the model's
+   * target, the one evaluate()'s Result predicts. Empty for a model without
+   * a target MiningField. Result::targets() returns the same list.
+   *
+   * An OutputField reads the prediction of the target its targetField names,
+   * and without targetField the model's target's (in a model with several
+   * target MiningFields the document gets a load warning: Output.html makes
+   * targetField required there).
+   *
+   * Public API addition, in this release.
+   */
+  std::vector<std::string> target_names() const;
 
   /**
    * @brief Returns the PMML mining function type as a string.

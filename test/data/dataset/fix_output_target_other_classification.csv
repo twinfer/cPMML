@@ -1,0 +1,4 @@
+x,y,z,zpred,zdisp,zpa,zp,zres,ypred,ydisp,ypa,yres
+1,a,a,N/A,N/A,N/A,N/A,N/A,a,Y-A,0.75,0.25
+-1,a,b,N/A,N/A,N/A,N/A,N/A,b,Y-B,0.2,0.8
+2,b,,N/A,N/A,N/A,N/A,N/A,a,Y-A,0.75,-0.75

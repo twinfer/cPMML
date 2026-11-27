@@ -1188,6 +1188,48 @@ void rule_cases() {
          pmml(kNum, regression(no_target, "<Targets><Target field=\"y\"/><Target rescaleFactor=\"2\"/></Targets>\n")),
          {"W-SCOPE-IMPLICIT", "W-TARGET-IGNORED"});
 
+  // P6.48 (decision (19a), D94): the target an OutputField is about
+  // (bind::output_field_target, the engine's too). Output.html: "If present,
+  // the attribute targetField must refer either to a MiningField of usage
+  // type target or a field described in Targets element"; "targetField is a
+  // required attribute in case the model has multiple target fields".
+  const std::string of_rule = "Output.html: targetField names the target the OutputField is about (P6.48, D94)";
+  const auto out = [](const std::string& fields) { return "<Output>" + fields + "</Output>\n"; };
+  const auto of = [](const std::string& name, const std::string& extra) {
+    return "<OutputField name=\"" + name + "\" optype=\"continuous\" dataType=\"double\" " + extra + "/>";
+  };
+  expect("output-target-named-second", of_rule,
+         pmml(kNum, regression(two_targets, out(of("pi", "targetField=\"i\"") + of("py", "targetField=\"y\"")))), {});
+  expect("output-target-implicit-among-several", of_rule,
+         pmml(kNum, regression(two_targets, out(of("p", "feature=\"predictedValue\"")))),
+         {"W-OUTPUT-TARGET-IMPLICIT"});
+  expect("output-target-implicit-residual", of_rule,
+         pmml(kNum, regression(two_targets, out(of("r", "feature=\"residual\"")))), {"W-OUTPUT-TARGET-IMPLICIT"});
+  expect("output-target-implicit-transformed", of_rule,
+         pmml(kNum, regression(two_targets, "<Output><OutputField name=\"t\" optype=\"continuous\" dataType=\"double\" "
+                                            "feature=\"transformedValue\"><FieldRef field=\"x\"/></OutputField>"
+                                            "</Output>\n")),
+         {});
+  expect("output-target-implicit-one-target", of_rule,
+         pmml(kNum, regression(kMining, out(of("p", "feature=\"predictedValue\"")))), {});
+  expect("output-target-unpredicted", of_rule,
+         pmml(kNum, regression(kMining, out(of("px", "targetField=\"x\"")) +
+                                            "<Targets><Target field=\"x\" rescaleFactor=\"2\"/></Targets>\n")),
+         {"W-OUTPUT-TARGET-UNPREDICTED", "W-TARGET-IGNORED"});
+  expect("output-target-unpredicted-unlisted", of_rule,
+         pmml(kNum, regression(mf("x") + mf("i", "usageType=\"target\""),
+                               out(of("py", "targetField=\"y\"")) +
+                                   "<Targets><Target field=\"y\" rescaleFactor=\"2\"/></Targets>\n")),
+         {"W-OUTPUT-TARGET-UNPREDICTED", "W-SCOPE-IMPLICIT", "W-TARGET-IGNORED"});
+  expect("output-target-described-applied", of_rule,
+         pmml(kNum, regression(no_target, out(of("py", "targetField=\"y\"")) +
+                                              "<Targets><Target field=\"y\" rescaleFactor=\"2\"/></Targets>\n")),
+         {"W-SCOPE-IMPLICIT"});
+  expect("output-target-input-not-described", of_rule,
+         pmml(kNum, regression(kMining, out(of("px", "targetField=\"x\"")))), {"E-SCOPE-UNRESOLVED"});
+  expect("output-target-unknown", of_rule, pmml(kNum, regression(kMining, out(of("pq", "targetField=\"q\"")))),
+         {"E-SCOPE-UNRESOLVED"});
+
   // The model's target is its first target MiningField whatever it names
   // (bind::target_mining_field, the engine's MiningSchema::target_name): a
   // segment's target d, a DerivedField of its MiningModel. Verifier probes

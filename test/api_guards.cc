@@ -20,11 +20,13 @@
 #include <stdexcept>
 #include <streambuf>
 #include <string_view>
+#include <unordered_map>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "cPMML.h"
+#include "core/internal_score.h"
 #include "utils/csvreader.h"
 #include "utils/utils.h"
 
@@ -74,6 +76,7 @@ static void default_model_throws() {
   CHECK(throws([&] { return model.validate(cpmml::Input{}); }));
   CHECK(throws([&] { return model.output_name(); }));
   CHECK(throws([&] { return model.mining_function(); }));
+  CHECK(throws([&] { return model.target_names(); }));
 }
 
 // mkstring opened by advancing a lookahead iterator past cbegin(), which has
@@ -846,6 +849,178 @@ static void loading_from_memory_and_streams() {
   std::remove(path.c_str());
 }
 
+// Result::targets(), Result::target(name) and Model::target_names() (design
+// P6.48, decision (19a)): the model's target MiningFields in document order,
+// the first the model's target, whose prediction the Result's existing calls
+// keep meaning. Output.html: "targetField is a required attribute in case the
+// model has multiple target fields"; an OutputField reads the prediction of
+// the target its targetField names.
+static const char* const TWO_TARGETS_PMML = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4">
+  <Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="continuous" dataType="double"/>
+    <DataField name="z" optype="continuous" dataType="double"/>
+  </DataDictionary>
+  <RegressionModel functionName="regression">
+    <MiningSchema>
+      <MiningField name="x"/>
+      <MiningField name="z" usageType="target"/>
+      <MiningField name="y" usageType="predicted"/>
+    </MiningSchema>
+    <Output>
+      <OutputField name="py" optype="continuous" dataType="double" targetField="y" feature="predictedValue"/>
+      <OutputField name="pz" optype="continuous" dataType="double" targetField="z" feature="predictedValue"/>
+    </Output>
+    <RegressionTable intercept="1">
+      <NumericPredictor name="x" coefficient="2"/>
+    </RegressionTable>
+  </RegressionModel>
+</PMML>
+)";
+
+static const char* const CLASSIFIER_PMML = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4">
+  <Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/></DataField>
+  </DataDictionary>
+  <TreeModel functionName="classification">
+    <MiningSchema>
+      <MiningField name="x"/>
+      <MiningField name="y" usageType="target"/>
+    </MiningSchema>
+    <Output>
+      <OutputField name="pa" optype="continuous" dataType="double" targetField="y" feature="probability" value="a"/>
+    </Output>
+    <Node>
+      <True/>
+      <ScoreDistribution value="a" recordCount="3"/>
+      <ScoreDistribution value="b" recordCount="1"/>
+      <Node score="a"><True/><ScoreDistribution value="a" recordCount="3"/><ScoreDistribution value="b" recordCount="1"/></Node>
+    </Node>
+  </TreeModel>
+</PMML>
+)";
+
+static const char* const CLUSTERING_PMML = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML version="4.4" xmlns="http://www.dmg.org/PMML-4_4">
+  <Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double"/>
+  </DataDictionary>
+  <ClusteringModel functionName="clustering" modelClass="centerBased" numberOfClusters="2">
+    <MiningSchema>
+      <MiningField name="x"/>
+    </MiningSchema>
+    <ComparisonMeasure kind="distance"><euclidean/></ComparisonMeasure>
+    <ClusteringField field="x" compareFunction="absDiff"/>
+    <Cluster id="C1"><Array n="1" type="real">0.0</Array></Cluster>
+    <Cluster id="C2"><Array n="1" type="real">10.0</Array></Cluster>
+  </ClusteringModel>
+</PMML>
+)";
+
+// The message of the std::out_of_range `call` throws, or a marker.
+template <class Call>
+static std::string out_of_range_message(Call call) {
+  try {
+    call();
+  } catch (const std::out_of_range& e) {
+    return e.what();
+  } catch (...) {
+    return "<not std::out_of_range>";
+  }
+  return "<returned>";
+}
+
+static void results_of_several_targets() {
+  const std::vector<std::string> just_y{"y"};
+
+  // A default-constructed Result names no target and knows none.
+  const cpmml::Result none;
+  CHECK(none.targets().empty());
+  CHECK(out_of_range_message([&] { return none.target("y"); }) ==
+        "cpmml::Result::target: \"y\" is not a target of the model (its targets: none)");
+
+  // One target: targets() is it, target(it) is the Result itself.
+  const cpmml::Model regression = cpmml::Model::from_buffer(std::string_view(MEMORY_PMML));
+  CHECK(regression.target_names() == just_y);
+  const cpmml::Result r = regression.evaluate(cpmml::Input{{"x", "2"}});
+  CHECK(r.targets() == just_y);
+  const cpmml::Result ry = r.target("y");
+  CHECK(!ry.empty() && ry.as_string() == r.as_string() && ry.as_string() == "5.0" && ry.as_double() == 5.0);
+  CHECK(ry.targets() == just_y);
+  CHECK(out_of_range_message([&] { return r.target("x"); }) ==
+        "cpmml::Result::target: \"x\" is not a target of the model (its targets: \"y\")");
+  CHECK(out_of_range_message([&] { return r.target(""); }) != "<returned>");
+  // A record without a prediction: the target's Result is as empty.
+  const cpmml::Result missing = regression.evaluate(cpmml::Input{});
+  CHECK(missing.empty() && missing.targets() == just_y && missing.target("y").empty());
+
+  // A classification: the distribution and the outputs are the Result's.
+  const cpmml::Model tree = cpmml::Model::from_buffer(std::string_view(CLASSIFIER_PMML));
+  CHECK(tree.target_names() == just_y);
+  const cpmml::Result c = tree.evaluate(cpmml::Input{{"x", "1"}});
+  const cpmml::Result cy = c.target("y");
+  CHECK(cy.as_string() == "a" && cy.as_string() == c.as_string());
+  CHECK(cy.distribution() == c.distribution() && c.distribution().size() == 2);
+  CHECK(cy.num_outputs() == c.num_outputs() && c.num_outputs().count("pa") == 1);
+
+  // No target MiningField (a clustering model): no target, the prediction
+  // (the cluster) is still the Result's.
+  const cpmml::Model clustering = cpmml::Model::from_buffer(std::string_view(CLUSTERING_PMML));
+  CHECK(clustering.target_names().empty());
+  const cpmml::Result k = clustering.evaluate(cpmml::Input{{"x", "9"}});
+  CHECK(!k.empty() && k.as_string() == "C2" && k.targets().empty());
+  CHECK(out_of_range_message([&] { return k.target("x"); }) ==
+        "cpmml::Result::target: \"x\" is not a target of the model (its targets: none)");
+
+  // Two target MiningFields, z (usageType target) then y (predicted, its
+  // PMML 4.0 name): document order, z the model's target. A RegressionModel
+  // predicts one target, so y has no prediction, and its OutputField py has
+  // no value (it reported z's before P6.48); output_name() is z's field.
+  const cpmml::Model two = cpmml::Model::from_buffer(std::string_view(TWO_TARGETS_PMML));
+  CHECK((two.target_names() == std::vector<std::string>{"z", "y"}));
+  CHECK(two.output_name() == "pz");
+  const cpmml::Result t = two.evaluate(cpmml::Input{{"x", "2"}});
+  CHECK((t.targets() == std::vector<std::string>{"z", "y"}));
+  CHECK(t.as_string() == "5.0" && t.target("z").as_string() == "5.0");
+  const cpmml::Result ty = t.target("y");
+  CHECK(ty.empty() && ty.as_string().empty() && ty.distribution().empty() && ty.targets().empty());
+  CHECK(t.num_outputs().count("pz") == 1 && t.num_outputs().at("pz") == 5.0);
+  CHECK(t.num_outputs().count("py") == 0);
+
+  // A Result keeps its target names when the Model is gone.
+  cpmml::Result kept;
+  {
+    const cpmml::Model scoped = cpmml::Model::from_buffer(std::string_view(TWO_TARGETS_PMML));
+    kept = scoped.evaluate(cpmml::Input{{"x", "0"}});
+  }
+  CHECK((kept.targets() == std::vector<std::string>{"z", "y"}) && kept.target("z").as_string() == "1.0");
+
+  // The Result of another target, as a model that predicts it fills it
+  // (InternalScore::Targets::others): its prediction and distribution alone.
+  auto score = std::make_shared<cpmml::InternalScore>(std::string("a"), std::unordered_map<std::string, double>{
+                                                                            {"a", 0.75}, {"b", 0.25}});
+  score->num_outputs["o"] = 1.0;
+  score->targets = std::make_shared<cpmml::InternalScore::Targets>();
+  score->targets->others.push_back(std::make_shared<cpmml::InternalScore>(
+      std::string("q"), std::unordered_map<std::string, double>{{"q", 0.5}, {"r", 0.5}}));
+  const std::vector<std::string> y123{"y1", "y2", "y3"};
+  score->target_names = &y123;
+  const cpmml::Result filled(score);
+  const cpmml::Result y2 = filled.target("y2");
+  CHECK(!y2.empty() && y2.as_string() == "q" && y2.distribution().at("q") == 0.5 && y2.num_outputs().empty());
+  CHECK(y2.targets().empty());
+  CHECK(filled.target("y1").as_string() == "a" && filled.target("y1").num_outputs().count("o") == 1);
+  CHECK(filled.target("y3").empty());  // named, not predicted
+  CHECK(out_of_range_message([&] { return filled.target("y4"); }) ==
+        "cpmml::Result::target: \"y4\" is not a target of the model (its targets: \"y1\", \"y2\", \"y3\")");
+}
+
 int main() {
   default_result_is_answerable();
   default_model_throws();
@@ -862,6 +1037,13 @@ int main() {
     loading_from_memory_and_streams();
   } catch (const std::exception& e) {  // a load that should have scored
     std::cerr << "FAIL loading_from_memory_and_streams: " << e.what() << "\n";
+    ++failures;
+  }
+
+  try {
+    results_of_several_targets();
+  } catch (const std::exception& e) {
+    std::cerr << "FAIL results_of_several_targets: " << e.what() << "\n";
     ++failures;
   }
 

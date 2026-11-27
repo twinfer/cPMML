@@ -101,16 +101,18 @@ class OutputDictionary {
   // `shown`, when given, is the prediction named by its displayValue: what
   // the predictedDisplayValue fields of a segment report (InternalModel::
   // add_outputs), and what a field reading them sees.
+  // It is the model target's: a field of another target (P6.48) reads that
+  // target's prediction from `score` (OutputField::add_output).
   inline void add_output(const Sample& sample, InternalScore& score, const InternalScore* shown = nullptr) const {
     if (!reads_outputs) {
       for (const auto& outputfield : dag)
-        outputfield.add_output(sample, shown && outputfield.is_display_value() ? *shown : score, score);
+        outputfield.add_output(sample, shown && outputfield.is_display_value() && outputfield.target_position == 0 ? *shown : score, score);
       return;
     }
     Sample local = sample;
     for (const auto& outputfield : dag) {
       const Value value =
-          outputfield.add_output(local, shown && outputfield.is_display_value() ? *shown : score, score);
+          outputfield.add_output(local, shown && outputfield.is_display_value() && outputfield.target_position == 0 ? *shown : score, score);
       local.change_value(outputfield.index, value);
     }
   }
