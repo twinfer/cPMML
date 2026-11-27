@@ -7,9 +7,12 @@
 #ifndef CPMML_CPMML_H
 #define CPMML_CPMML_H
 
+#include <cstddef>
 #include <exception>
+#include <iosfwd>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <variant>
 #include <vector>
@@ -289,6 +292,66 @@ class CPMML_API Model {
   Model(const std::string& model_filepath, const bool zipped);
 
   /**
+   * @brief Loads the PMML model held by the *size* bytes at *data*.
+   *
+   * The bytes are either a zip archive, recognised by its local file header
+   * signature "PK\x03\x04" at offset 0 (or "PK\x05\x06", an archive without
+   * an entry, refused), whose first entry is the PMML document (the archive
+   * Model(path, true) reads), or the PMML document's
+   * XML text itself. Once the bytes are read the load is the one of the path
+   * constructors: a document loads, warns and fails exactly as it does from a
+   * file, with the same messages.
+   *
+   * The bytes are copied (or inflated) before the call returns: the caller
+   * may free or overwrite the buffer as soon as it returns, and the Model
+   * never refers to it.
+   *
+   * Public API addition, in this release.
+   *
+   * @code{.cpp}
+   * std::vector<char> bytes = fetch_model();  // zip or XML
+   * cpmml::Model model = cpmml::Model::from_buffer(bytes.data(), bytes.size());
+   * @endcode
+   *
+   * @throws cpmml::ParsingException for an empty buffer, a null *data*, an
+   * archive that does not read (truncated: "unzip - err: reading archive"),
+   * holds no entry or a directory first, text that is not well-formed XML,
+   * XML whose root element is not PMML, and every error the path
+   * constructors report for the document.
+   */
+  static Model from_buffer(const char* data, std::size_t size);
+
+  /**
+   * @brief Loads the PMML model held by *bytes*; from_buffer(bytes.data(),
+   * bytes.size()). A std::string holding the document converts to it.
+   *
+   * Public API addition, in this release.
+   *
+   * @throws cpmml::ParsingException as from_buffer(const char*, std::size_t).
+   */
+  static Model from_buffer(std::string_view bytes);
+
+  /**
+   * @brief Loads the PMML model *in* holds, read from its current position
+   * to its end, then loaded as from_buffer loads bytes (a zip archive or the
+   * XML text). Open a file stream in binary mode (std::ios::binary) for an
+   * archive.
+   *
+   * The stream is read before the call returns and not used after. It is
+   * read through its buffer (in.rdbuf()), so its exceptions mask never
+   * fires and its state bits are left as they were: the buffer is at its
+   * end, and the caller's next read sets eofbit.
+   *
+   * Public API addition, in this release.
+   *
+   * @throws cpmml::ParsingException for a stream in a failed state (failbit
+   * or badbit) when the call starts, a stream whose buffer throws while it
+   * is read, an empty stream, and every error of from_buffer; never
+   * std::ios_base::failure, whatever the stream's exceptions mask.
+   */
+  static Model from_stream(std::istream& in);
+
+  /**
    * @brief Evaluate the model against the given input arguments.
    *
    * This is the single entry point for all PMML model types.
@@ -383,6 +446,9 @@ class CPMML_API Model {
   std::string mining_function() const;
 
  private:
+  struct Loaded {};  // the factories' constructor, not a conversion
+  Model(Loaded, std::shared_ptr<InternalEvaluator> loaded);
+
   std::shared_ptr<InternalEvaluator> evaluator;
 };
 }  // namespace cpmml

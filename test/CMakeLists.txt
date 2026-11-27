@@ -21,6 +21,18 @@ target_link_libraries(api_guards.exe ${PROJECT_NAME} pugixml::pugixml miniz Eige
 add_dependencies(unit_tests api_guards.exe)
 add_test(api_guards api_guards.exe)
 
+# Loading from memory and from a stream (design P6.47): every fixture loaded
+# by path, Model::from_buffer and Model::from_stream, zip and XML, dumps as
+# pmml_tester.exe --dump dumps it by path (the tester's dump code, included).
+add_executable(load_sources.exe load_sources.cc)
+target_include_directories(load_sources.exe PUBLIC ${PROJECT_SOURCE_DIR}/include)
+target_include_directories(load_sources.exe PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(load_sources.exe PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
+target_link_libraries(load_sources.exe ${PROJECT_NAME} pugixml::pugixml miniz Eigen3::Eigen ${ADDITIONAL_LINK_LIBRARIES})
+add_dependencies(unit_tests load_sources.exe)
+add_test(load_sources load_sources.exe data .)
+add_test(load_sources_pending load_sources.exe data/pending .)
+
 # The strict lexical reader, XmlNode's typed getters, documents that must not
 # load, and invalid input values that end the record (returnInvalid, asIs) --
 # the cases a fixture CSV cannot express.

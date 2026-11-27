@@ -131,6 +131,36 @@ std::unordered_map<std::string, std::vector<double>> regressors = {
 std::vector<double> forecast_reg = model.forecast(3, regressors);
 ```
 
+### Loading from memory or a stream
+
+A model can be loaded from bytes already in memory, or from any
+`std::istream`, as well as from a file path. The bytes are either a zip
+archive (recognised by its `PK\x03\x04` signature; its first entry is the
+PMML document, as for `Model(path, true)`) or the PMML document's XML text.
+Once read, the document loads exactly as it does from a file: same results,
+same warnings, same `cpmml::ParsingException` messages.
+
+```cpp
+#include <fstream>
+#include "cPMML.h"
+
+// bytes from a database, a network response, an embedded resource...
+std::vector<char> bytes = fetch_model_bytes();
+cpmml::Model model = cpmml::Model::from_buffer(bytes.data(), bytes.size());
+bytes.clear();  // the model does not refer to the buffer after the call
+
+std::string xml = R"(<PMML version="4.4" ...>...</PMML>)";
+cpmml::Model from_text = cpmml::Model::from_buffer(xml);  // std::string_view
+
+std::ifstream in("IrisTree.zip", std::ios::binary);  // binary for an archive
+cpmml::Model from_stream = cpmml::Model::from_stream(in);
+```
+
+An empty buffer or stream, a stream already in a failed state, a truncated
+archive, text that is not XML and XML whose root element is not an unprefixed
+`PMML` throw `cpmml::ParsingException`. A stream is read through its buffer,
+so its exceptions mask never fires and its state bits are left as they were.
+
 ## Set-up
 
 #### Linux / Mac
@@ -153,6 +183,18 @@ git clone https://github.com/AmadeusITGroup/cPMML.git && cd cPMML && install.bat
 - MinGW-W64 with C++20 support
 
 ## Changelog
+
+### Added: loading a model from memory or a stream
+
+Public API addition: `Model::from_buffer(const char* data, std::size_t size)`,
+`Model::from_buffer(std::string_view bytes)` and
+`Model::from_stream(std::istream& in)` load a model from a zip archive or the
+XML text held in memory or read from a stream (see "Loading from memory or a
+stream" above). The path constructors are unchanged. A document whose root
+element is not `PMML` is now refused, from a file as from memory, with
+"not a PMML document: the root element is <name>, not <PMML>" (or, for a
+prefixed `<p:PMML>`, "... is <p:PMML>; only an unprefixed <PMML> root is
+supported") instead of "unsupported model type".
 
 ### Breaking: values are written as Java writes them
 

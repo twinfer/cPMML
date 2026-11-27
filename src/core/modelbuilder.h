@@ -42,11 +42,48 @@
  */
 class ModelBuilder {
  public:
+  // Model(path, zipped): the file's bytes (read_file), then the one load.
   inline static std::unique_ptr<InternalEvaluator> build(const std::string& filename, const bool zipped) {
-    std::vector<char> file_data = read_file(filename, zipped);
+    return build(read_file(filename, zipped));
+  }
+
+  // Model::from_buffer: the buffer's document (read_buffer: a zip archive
+  // inflated, else the XML text, copied), then the one load. The caller's
+  // bytes are not used after read_buffer returns.
+  inline static std::unique_ptr<InternalEvaluator> build(const char* data, const std::size_t size) {
+    return build(read_buffer(data, size));
+  }
+
+  // Model::from_stream: the stream read to its end (read_stream), then the
+  // one load.
+  inline static std::unique_ptr<InternalEvaluator> build(std::istream& in) { return build(read_stream(in)); }
+
+  // The one load (P6.47): every entry point hands it the document's bytes, a
+  // NUL after them, in a vector it owns for the whole load; the parse, the
+  // binder (LoadScope reads the same text view), StringScope, the checks and
+  // every ParsingException are the same whatever the bytes were read from.
+  // Nothing built keeps a view of them: pugixml's load_buffer copies, and
+  // LoadScope's and TextContent's views are read only while the model is
+  // built (LoadScope::Active).
+  inline static std::unique_ptr<InternalEvaluator> build(const std::vector<char>& file_data) {
     pugi::xml_document document;
     pugi::xml_parse_result result = document.load_buffer(file_data.data(), file_data.size());
     if (!result) throw cpmml::ParsingException(std::string("XML parsing error: ") + result.description());
+    // GeneralStructure.html: a PMML document is a PMML element (pmml-4-4.xsd
+    // `<xs:element name="PMML">`, the schema's root). Any other document
+    // element used to fail later as "unsupported model type".
+    // A root element with a namespace prefix (<p:PMML xmlns:p="...">) may
+    // be of type PMML under XML namespaces, but cPMML reads element names
+    // as written (it failed as "unsupported model type" before); the message
+    // says so rather than that the root is not PMML.
+    if (!document.child("PMML")) {
+      const std::string root = document.document_element().name();
+      const std::size_t colon = root.find(':');
+      if (colon != std::string::npos && root.compare(colon + 1, std::string::npos, "PMML") == 0)
+        throw cpmml::ParsingException("not a PMML document: the root element is <" + root +
+                                      ">; only an unprefixed <PMML> root is supported");
+      throw cpmml::ParsingException("not a PMML document: the root element is <" + root + ">, not <PMML>");
+    }
 
     XmlNode xmlNode(document.child("PMML"));
     // The binder decides names and scopes at load (docs/design/typed-core.md

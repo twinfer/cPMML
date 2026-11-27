@@ -45,6 +45,7 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <locale>
 #include <pugixml.hpp>
 #include <stdexcept>
@@ -632,7 +633,7 @@ static java::Kind kind_of_type(const std::string& datatype) {
 // variance), and the dump is a "forecast" column (and "variance") with one
 // row per step, as doubles. Used by tools/fixture-dump-diff.sh; JPMML has no
 // counterpart.
-static int run_dump_forecast(cpmml::Model& model, const std::string& inputs, const std::string& out_path) {
+static int run_dump_forecast(cpmml::Model& model, const std::string& inputs, std::ostream& out) {
   CSVReader reader(inputs);
   int horizon = 0;
   bool with_variance = false;
@@ -644,7 +645,6 @@ static int run_dump_forecast(cpmml::Model& model, const std::string& inputs, con
       else if (k != "forecast") regressors[k].push_back(to_double(v));
     }
   }
-  std::ofstream out(out_path);
   out << "forecast" << (with_variance ? ",variance" : "") << "\n";
   try {
     cpmml::Input args;
@@ -664,9 +664,8 @@ static int run_dump_forecast(cpmml::Model& model, const std::string& inputs, con
   return 0;
 }
 
-static int run_dump(cpmml::Model& model, const std::string& model_zip, const std::string& inputs,
-                    const std::string& out_path) {
-  if (model.mining_function() == "TIMESERIES") return run_dump_forecast(model, inputs, out_path);
+static int run_dump(cpmml::Model& model, const std::string& model_zip, const std::string& inputs, std::ostream& out) {
+  if (model.mining_function() == "TIMESERIES") return run_dump_forecast(model, inputs, out);
   const std::vector<char> document = read_file(model_zip, true);
   pugi::xml_document xml;
   if (!xml.load_string(document.data())) throw std::runtime_error("cannot parse " + model_zip);
@@ -696,7 +695,6 @@ static int run_dump(cpmml::Model& model, const std::string& model_zip, const std
   for (const auto& name : segment_output_names(model_zip))
     if (std::find(columns.begin(), columns.end(), name) == columns.end()) columns.push_back(name);
 
-  std::ofstream out(out_path);
   for (size_t i = 0; i < columns.size(); i++) out << (i ? "," : "") << csv_cell(columns[i]);
   out << "\n";
 
@@ -731,6 +729,10 @@ static int run_dump(cpmml::Model& model, const std::string& model_zip, const std
   return 0;
 }
 
+// test/load_sources.cc includes this file for its dump (run_dump) and has a
+// main of its own. This file uses only the API every revision has, so that
+// tools/fixture-dump-diff.sh can build it over an older revision.
+#ifndef PMML_TESTER_NO_MAIN
 int main(int argc, char** argv) {
   if (argc < 3) {
     std::cerr << "usage: pmml_tester.exe model.zip fixture.csv [--locale <name> | --dump <out.csv>]\n";
@@ -753,7 +755,12 @@ int main(int argc, char** argv) {
 
   try {
     cpmml::Model model(argv[1], true);
-    if (argc >= 5 && std::string(argv[3]) == "--dump") return run_dump(model, argv[1], argv[2], argv[4]);
+    if (argc >= 5 && std::string(argv[3]) == "--dump") {
+      std::ostringstream dump;  // the file is written once the dump is done
+      const int status = run_dump(model, argv[1], argv[2], dump);
+      std::ofstream(argv[4]) << dump.str();
+      return status;
+    }
     CSVReader reader(argv[2]);
 
     auto first = reader.read();
@@ -775,3 +782,4 @@ int main(int argc, char** argv) {
     return -1;
   }
 }
+#endif

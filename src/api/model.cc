@@ -17,6 +17,18 @@ Model::Model(const std::string& model_filepath) : evaluator(ModelBuilder::build(
 Model::Model(const std::string& model_filepath, const bool zipped = false)
     : evaluator(ModelBuilder::build(model_filepath, zipped)) {}
 
+Model::Model(Loaded, std::shared_ptr<InternalEvaluator> loaded) : evaluator(std::move(loaded)) {}
+
+// The factories read the document's bytes from memory or a stream and hand
+// them to the load the path constructors use (ModelBuilder::build, P6.47).
+Model Model::from_buffer(const char* data, const std::size_t size) {
+  return Model(Loaded{}, ModelBuilder::build(data, size));
+}
+
+Model Model::from_buffer(const std::string_view bytes) { return from_buffer(bytes.data(), bytes.size()); }
+
+Model Model::from_stream(std::istream& in) { return Model(Loaded{}, ModelBuilder::build(in)); }
+
 // Model is default-constructible and its default holds no evaluator. Unlike
 // Result there is no sensible empty answer here — a model that was never loaded
 // cannot score, validate, or name anything — so say so rather than dereference

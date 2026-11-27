@@ -25,6 +25,9 @@
  *******************************************************************************/
 
 #include <atomic>
+#include <fstream>
+#include <iterator>
+#include <sstream>
 #include <typeinfo>
 #include <iostream>
 #include <string>
@@ -166,6 +169,45 @@ static void concurrent_loading_is_isolated(const std::string& model_path, const 
   for (auto& worker : workers) worker.join();
 }
 
+/**
+ * Model::from_buffer and from_stream (design P6.47) on many threads at once:
+ * one shared, read-only zip buffer, and each thread's own XML text, which it
+ * overwrites as soon as the model is built. Every model must score as the
+ * one loaded by path.
+ */
+static void concurrent_loading_from_memory(const std::string& model_path, const std::string& csv_path) {
+  const std::vector<cpmml::Input> inputs = read_inputs(csv_path);
+  const std::vector<std::string> expected = score_all(cpmml::Model(model_path, true), inputs);
+
+  std::ifstream file(model_path, std::ios::binary);
+  const std::string zip((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  CHECK(!zip.empty());
+
+  std::vector<std::thread> workers;
+  for (int t = 0; t < THREADS; t++)
+    workers.emplace_back([&, t] {
+      for (int round = 0; round < ROUNDS; round++) {
+        const bool from_stream = (t + round) % 2 == 1;
+        cpmml::Model model;
+        if (from_stream) {
+          std::istringstream in(zip, std::ios::in | std::ios::binary);
+          model = cpmml::Model::from_stream(in);
+        } else {
+          std::string own = zip;
+          model = cpmml::Model::from_buffer(own);
+          own.assign(own.size(), '#');
+        }
+        if (score_all(model, inputs) != expected) {
+          std::cerr << "FAIL a model loaded from memory concurrently scored differently\n";
+          ++failures;
+          return;
+        }
+      }
+    });
+
+  for (auto& worker : workers) worker.join();
+}
+
 int main(int argc, char** argv) {
   if (argc < 3) {
     std::cerr << "usage: concurrency.exe <model.zip> <dataset.csv> [categorical-field]\n";
@@ -180,6 +222,7 @@ int main(int argc, char** argv) {
 
   if (phase == "all" || phase == "score") concurrent_scoring_matches_serial(argv[1], argv[2], categorical_field);
   if (phase == "all" || phase == "load") concurrent_loading_is_isolated(argv[1], argv[2]);
+  if (phase == "all" || phase == "load") concurrent_loading_from_memory(argv[1], argv[2]);
 
   if (failures > 0) {
     std::cerr << failures << " assertion(s) failed\n";

@@ -12,7 +12,14 @@
  *******************************************************************************/
 
 #include <cstdio>
+#include <cstring>
+#include <fstream>
 #include <iostream>
+#include <memory>
+#include <sstream>
+#include <stdexcept>
+#include <streambuf>
+#include <string_view>
 #include <set>
 #include <string>
 #include <vector>
@@ -614,6 +621,231 @@ static void association_basket_applies_the_mining_schema() {
   std::remove(path.c_str());
 }
 
+// Model::from_buffer and Model::from_stream (design P6.47, decision (19a)):
+// the bytes are a zip archive (its first entry the document) or the XML text,
+// and once read they are loaded as the path constructors load a file, so a
+// document scores and fails alike whatever the source, with the same
+// messages. The caller's bytes are not used after the call returns.
+static const char* const MEMORY_PMML = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4">
+  <Header/>
+  <DataDictionary>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>
+  <RegressionModel functionName="regression">
+    <MiningSchema>
+      <MiningField name="x"/>
+      <MiningField name="y" usageType="target"/>
+    </MiningSchema>
+    <RegressionTable intercept="1">
+      <NumericPredictor name="x" coefficient="2"/>
+    </RegressionTable>
+  </RegressionModel>
+</PMML>
+)";
+
+// A zip archive in memory holding `entries` (name, content) in order; a name
+// ending in '/' is a directory entry.
+static std::string zip_of(const std::vector<std::pair<std::string, std::string>>& entries) {
+  mz_zip_archive zip;
+  memset(&zip, 0, sizeof(zip));
+  if (!mz_zip_writer_init_heap(&zip, 0, 0)) return {};
+  for (const auto& [name, content] : entries)
+    if (!mz_zip_writer_add_mem(&zip, name.c_str(), content.data(), content.size(), MZ_DEFAULT_COMPRESSION)) {
+      mz_zip_writer_end(&zip);
+      return {};
+    }
+  void* data = nullptr;
+  size_t size = 0;
+  if (!mz_zip_writer_finalize_heap_archive(&zip, &data, &size)) {
+    mz_zip_writer_end(&zip);
+    return {};
+  }
+  std::string bytes(static_cast<const char*>(data), size);
+  mz_zip_writer_end(&zip);  // frees the heap archive
+  return bytes;
+}
+
+static bool write_file(const std::string& path, const std::string& bytes) {
+  FILE* out = std::fopen(path.c_str(), "wb");
+  if (out == nullptr) return false;
+  const bool ok = std::fwrite(bytes.data(), 1, bytes.size(), out) == bytes.size();
+  return std::fclose(out) == 0 && ok;
+}
+
+// The message of the ParsingException `load` throws, or "" when it loads or
+// throws anything else (which fails the check that compares it).
+template <class Load>
+static std::string parsing_error(Load load) {
+  try {
+    load();
+  } catch (const cpmml::ParsingException& e) {
+    return e.what();
+  } catch (...) {
+    return "<not a ParsingException>";
+  }
+  return "<loaded>";
+}
+
+static double predicted(const cpmml::Model& model, const std::string& x) {
+  return model.evaluate(cpmml::Input{{"x", x}}).as_double();
+}
+
+static void loading_from_memory_and_streams() {
+  const std::string xml = MEMORY_PMML;
+  const std::string zip = zip_of({{"model.pmml", xml}});
+  CHECK(zip.size() > 4 && zip.compare(0, 4, "PK\x03\x04") == 0);
+
+  // The document by every source, its buffer overwritten and freed before it
+  // scores.
+  {
+    auto bytes = std::make_unique<std::vector<char>>(xml.begin(), xml.end());
+    const cpmml::Model model = cpmml::Model::from_buffer(bytes->data(), bytes->size());
+    std::fill(bytes->begin(), bytes->end(), '#');
+    bytes.reset();
+    CHECK(predicted(model, "3") == 7.0);
+    CHECK(model.mining_function() == "REGRESSION");
+    CHECK(model.output_name() == "y");
+  }
+  {
+    auto bytes = std::make_unique<std::vector<char>>(zip.begin(), zip.end());
+    const cpmml::Model model = cpmml::Model::from_buffer(bytes->data(), bytes->size());
+    std::fill(bytes->begin(), bytes->end(), '#');
+    bytes.reset();
+    CHECK(predicted(model, "3") == 7.0);
+  }
+  {
+    auto text = std::make_unique<std::string>(xml);
+    const cpmml::Model model = cpmml::Model::from_buffer(*text);  // std::string_view
+    text->assign(text->size(), '#');
+    text.reset();
+    CHECK(predicted(model, "-1") == -1.0);
+  }
+  CHECK(predicted(cpmml::Model::from_buffer(std::string_view(zip)), "0") == 1.0);
+  {
+    // Read through the stream's buffer: its state bits are left as they
+    // were, the buffer at its end, so the next read sets eofbit.
+    std::istringstream in(xml);
+    CHECK(predicted(cpmml::Model::from_stream(in), "1") == 3.0);
+    CHECK(in.good());
+    CHECK(in.get() == std::char_traits<char>::eof());
+    CHECK(in.eof());
+  }
+  {
+    // A stream whose exceptions mask names failbit, badbit and eofbit loads
+    // (std::istream::read at the end would throw std::ios_base::failure),
+    // and its errors are ParsingExceptions.
+    std::istringstream in(xml);
+    in.exceptions(std::ios::failbit | std::ios::badbit | std::ios::eofbit);
+    CHECK(predicted(cpmml::Model::from_stream(in), "1") == 3.0);
+    std::istringstream zip_in(zip, std::ios::in | std::ios::binary);
+    zip_in.exceptions(std::ios::failbit | std::ios::badbit);
+    CHECK(predicted(cpmml::Model::from_stream(zip_in), "1") == 3.0);
+    std::istringstream empty("");
+    empty.exceptions(std::ios::failbit | std::ios::badbit | std::ios::eofbit);
+    CHECK(parsing_error([&] { cpmml::Model::from_stream(empty); }) == "cannot load a model from an empty stream");
+    std::ifstream missing;
+    missing.exceptions(std::ios::failbit | std::ios::badbit);
+    try {
+      missing.open("no_such_model.pmml", std::ios::binary);
+    } catch (const std::ios_base::failure&) {
+    }
+    CHECK(parsing_error([&] { cpmml::Model::from_stream(missing); }) ==
+          "cannot load a model from a stream in a failed state");
+  }
+  {
+    // A stream buffer that throws while it is read.
+    struct ThrowingBuffer : std::streambuf {
+      int_type underflow() override { throw std::runtime_error("device lost"); }
+    } buffer;
+    std::istream in(&buffer);
+    CHECK(parsing_error([&] { cpmml::Model::from_stream(in); }) == "the stream failed while the model was read");
+    in.exceptions(std::ios::badbit);
+    CHECK(parsing_error([&] { cpmml::Model::from_stream(in); }) == "the stream failed while the model was read");
+  }
+  {
+    std::istringstream in(zip, std::ios::in | std::ios::binary);
+    CHECK(predicted(cpmml::Model::from_stream(in), "1") == 3.0);
+  }
+  {
+    // A stream read from its current position: what comes before is not read.
+    std::istringstream in("garbage" + xml);
+    in.seekg(7);
+    CHECK(predicted(cpmml::Model::from_stream(in), "2") == 5.0);
+  }
+  {
+    // A stream larger than the reader's first block (64 KiB).
+    std::string large = xml;
+    large.insert(large.find("<Header/>"), "<!--" + std::string(200000, 'c') + "-->");
+    std::istringstream in(large);
+    CHECK(predicted(cpmml::Model::from_stream(in), "2") == 5.0);
+  }
+
+  // Errors of the bytes themselves.
+  CHECK(parsing_error([] { cpmml::Model::from_buffer(nullptr, 0); }) == "cannot load a model from an empty buffer");
+  CHECK(parsing_error([] { cpmml::Model::from_buffer(std::string_view()); }) ==
+        "cannot load a model from an empty buffer");
+  CHECK(parsing_error([] { cpmml::Model::from_buffer(nullptr, 3); }) == "cannot load a model from a null buffer");
+  {
+    std::istringstream in("");
+    CHECK(parsing_error([&] { cpmml::Model::from_stream(in); }) == "cannot load a model from an empty stream");
+  }
+  {
+    std::istringstream in(xml);
+    in.setstate(std::ios::failbit);
+    CHECK(parsing_error([&] { cpmml::Model::from_stream(in); }) ==
+          "cannot load a model from a stream in a failed state");
+  }
+  {
+    std::ifstream in("no_such_model.pmml", std::ios::binary);
+    CHECK(parsing_error([&] { cpmml::Model::from_stream(in); }) ==
+          "cannot load a model from a stream in a failed state");
+  }
+
+  // The same bytes give the same error by path and from memory.
+  const std::string path = "memory_source.bin";
+  const auto same_error = [&](const std::string& bytes, const std::string& expected) {
+    if (!write_file(path, bytes)) {
+      std::cerr << "FAIL could not write " << path << "\n";
+      ++failures;
+      return;
+    }
+    const bool zipped = bytes.compare(0, 2, "PK") == 0;
+    const std::string by_path = parsing_error([&] { cpmml::Model(path, zipped); });
+    const std::string by_buffer = parsing_error([&] { cpmml::Model::from_buffer(bytes.data(), bytes.size()); });
+    std::istringstream in(bytes, std::ios::in | std::ios::binary);
+    const std::string by_stream = parsing_error([&] { cpmml::Model::from_stream(in); });
+    if (by_path != expected || by_buffer != expected || by_stream != expected) {
+      std::cerr << "FAIL expected \"" << expected << "\"\n  path: " << by_path << "\n  buffer: " << by_buffer
+                << "\n  stream: " << by_stream << "\n";
+      ++failures;
+    }
+  };
+  same_error(zip.substr(0, zip.size() / 2), "unzip - err: reading archive");  // truncated
+  same_error(zip.substr(0, 4), "unzip - err: reading archive");
+  same_error(zip_of({}), "unzip - err: no file in archive");
+  same_error(zip_of({{"models/", ""}, {"models/model.pmml", xml}}), "unzip - err: directory in archive");
+  same_error(zip_of({{"model.pmml", "not xml"}}), "XML parsing error: No document element found");
+  same_error("not xml", "XML parsing error: No document element found");
+  same_error("<model/>", "not a PMML document: the root element is <model>, not <PMML>");
+  same_error(zip_of({{"model.pmml", "<pmml/>"}}), "not a PMML document: the root element is <pmml>, not <PMML>");
+  same_error("<p:PMML xmlns:p=\"http://www.dmg.org/PMML-4_4\" version=\"4.4\"/>",
+             "not a PMML document: the root element is <p:PMML>; only an unprefixed <PMML> root is supported");
+  same_error(xml.substr(0, xml.size() / 2), "XML parsing error: Error parsing start element tag");
+  same_error("<PMML version=\"4.4\"/>", "unsupported model type");
+  // An archive's second entry is not read: the first is the document.
+  CHECK(predicted(cpmml::Model::from_buffer(zip_of({{"a.pmml", xml}, {"b.pmml", "not xml"}})), "1") == 3.0);
+
+  // The path constructors are unchanged: Model(path, false) does not detect
+  // an archive, it reads the file as XML.
+  if (write_file(path, zip)) {
+    CHECK(parsing_error([&] { cpmml::Model(path, false); }).rfind("XML parsing error: ", 0) == 0);
+    CHECK(predicted(cpmml::Model(path, true), "1") == 3.0);
+  }
+  std::remove(path.c_str());
+}
+
 int main() {
   default_result_is_answerable();
   default_model_throws();
@@ -626,6 +858,12 @@ int main() {
   scoring_failures_are_evaluation_errors();
   anomaly_outer_mining_field_defaults_to_return_invalid();
   association_basket_applies_the_mining_schema();
+  try {
+    loading_from_memory_and_streams();
+  } catch (const std::exception& e) {  // a load that should have scored
+    std::cerr << "FAIL loading_from_memory_and_streams: " << e.what() << "\n";
+    ++failures;
+  }
 
   if (failures > 0) {
     std::cerr << failures << " assertion(s) failed\n";

@@ -316,10 +316,30 @@ static inline void mz_reader_error(mz_zip_archive* zip_archive, const std::strin
   throw cpmml::ParsingException("unzip - err: " + message);
 }
 
-static inline std::vector<char> read_zip(const std::string& filepath) {
-  mz_zip_archive zip_archive;
+// The document of an opened archive: its first entry, inflated, with a NUL
+// after it. One archive, one document: an archive without an entry, or whose
+// first entry is a directory, is not a model. Shared by the file and the
+// memory readers (read_zip, read_zip_memory), so an archive gives the same
+// bytes and the same errors whatever it was read from (P6.47).
+static inline std::vector<char> read_zip_entry(mz_zip_archive* zip_archive) {
   size_t inflated_size;
   void* p;
+
+  if (mz_zip_reader_get_num_files(zip_archive) < 1) mz_reader_error(zip_archive, "no file in archive");
+  if (mz_zip_reader_is_file_a_directory(zip_archive, 0)) mz_reader_error(zip_archive, "directory in archive");
+  if ((p = mz_zip_reader_extract_to_heap(zip_archive, 0, &inflated_size, 0)) == NULL)
+    mz_reader_error(zip_archive, "decompressing");
+  std::vector<char> data((char*)p, (char*)p + inflated_size);
+  data.push_back('\0');
+
+  mz_free(p);
+  mz_zip_reader_end(zip_archive);
+
+  return data;
+}
+
+static inline std::vector<char> read_zip(const std::string& filepath) {
+  mz_zip_archive zip_archive;
 
   memset(&zip_archive, 0, sizeof(zip_archive));
   // mz_zip_reader_init_file returns mz_bool, not a stream status. It compared
@@ -328,17 +348,82 @@ static inline std::vector<char> read_zip(const std::string& filepath) {
   // its status enum.
   if (!mz_zip_reader_init_file(&zip_archive, filepath.c_str(), 0))
     throw cpmml::ParsingException("unzip - err: reading archive");
-  if (mz_zip_reader_get_num_files(&zip_archive) < 1) mz_reader_error(&zip_archive, "no file in archive");
-  if (mz_zip_reader_is_file_a_directory(&zip_archive, 0)) mz_reader_error(&zip_archive, "directory in archive");
-  if ((p = mz_zip_reader_extract_to_heap(&zip_archive, 0, &inflated_size, 0)) == NULL)
-    mz_reader_error(&zip_archive, "decompressing");
-  std::vector<char> data((char*)p, (char*)p + inflated_size);
-  data.push_back('\0');
 
-  mz_free(p);
-  mz_zip_reader_end(&zip_archive);
+  return read_zip_entry(&zip_archive);
+}
 
-  return data;
+// An archive held in memory (Model::from_buffer, from_stream). miniz reads
+// the caller's bytes in place while the entry is inflated; the document
+// returned is a copy, so the caller's buffer is not used after this returns.
+static inline std::vector<char> read_zip_memory(const char* data, const std::size_t size) {
+  mz_zip_archive zip_archive;
+
+  memset(&zip_archive, 0, sizeof(zip_archive));
+  if (!mz_zip_reader_init_mem(&zip_archive, data, size, 0))
+    throw cpmml::ParsingException("unzip - err: reading archive");
+
+  return read_zip_entry(&zip_archive);
+}
+
+// Whether `data` starts as a zip archive does: the local file header
+// signature, "PK\3\4" (APPNOTE.TXT 4.3.7, "local file header signature
+// 4 bytes (0x04034b50)"), which every archive holding an entry starts with,
+// or the end of central directory signature, "PK\5\6" (APPNOTE.TXT 4.3.16,
+// "end of central dir signature 4 bytes (0x06054b50)"), which an archive
+// without an entry starts with, so that it is refused as Model(path, true)
+// refuses it ("no file in archive"), not as text that is not XML. An XML
+// document cannot start with "PK": its first character is '<', a byte order
+// mark or a blank (XML 1.0 §2.1, document ::= prolog element Misc*).
+static inline bool is_zip_archive(const char* data, const std::size_t size) {
+  return size >= 4 && data[0] == 'P' && data[1] == 'K' &&
+         ((data[2] == '\x03' && data[3] == '\x04') || (data[2] == '\x05' && data[3] == '\x06'));
+}
+
+// The document held by `size` bytes at `data` (Model::from_buffer): the
+// inflated first entry of a zip archive (is_zip_archive), otherwise the bytes
+// themselves, the XML text. Either way a copy with a NUL after it, the shape
+// read_file gives, so ModelBuilder::build reads the same bytes whatever the
+// source; the caller's buffer may be freed as soon as this returns.
+static inline std::vector<char> read_buffer(const char* data, const std::size_t size) {
+  if (size == 0) throw cpmml::ParsingException("cannot load a model from an empty buffer");
+  if (data == nullptr) throw cpmml::ParsingException("cannot load a model from a null buffer");
+  if (is_zip_archive(data, size)) return read_zip_memory(data, size);
+  std::vector<char> document(data, data + size);
+  document.push_back('\0');
+
+  return document;
+}
+
+// The document a stream holds, read to its end (Model::from_stream), then
+// read as read_buffer reads bytes. A stream that cannot be read from the
+// start (failbit or badbit set) is not a document. The bytes are read through
+// the stream's buffer (rdbuf()->sgetn, from its current position until it
+// gives no more), not through std::istream::read: read sets eofbit and
+// failbit at the end, which throws std::ios_base::failure from a stream
+// whose exceptions mask names them, so a valid document would not load from
+// such a stream. Reading through the buffer, the mask never fires: the
+// stream's state bits are left as they were (good) and its buffer is at its
+// end, so the caller's next read sets eofbit. A buffer that throws while it
+// is read is a stream that fails while the model is read.
+static inline std::vector<char> read_stream(std::istream& in) {
+  if (!in) throw cpmml::ParsingException("cannot load a model from a stream in a failed state");
+  std::streambuf* const buffer = in.rdbuf();
+  if (buffer == nullptr) throw cpmml::ParsingException("cannot load a model from a stream in a failed state");
+  std::vector<char> data(std::size_t{1} << 16);
+  std::size_t used = 0;
+  try {
+    for (;;) {
+      const std::streamsize got = buffer->sgetn(data.data() + used, static_cast<std::streamsize>(data.size() - used));
+      if (got <= 0) break;
+      used += static_cast<std::size_t>(got);
+      if (used == data.size()) data.resize(data.size() * 2);
+    }
+  } catch (...) {
+    throw cpmml::ParsingException("the stream failed while the model was read");
+  }
+  if (used == 0) throw cpmml::ParsingException("cannot load a model from an empty stream");
+
+  return read_buffer(data.data(), used);
 }
 
 static inline bool file_exists(const std::string& name) {
