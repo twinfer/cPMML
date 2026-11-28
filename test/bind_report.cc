@@ -2189,6 +2189,119 @@ void rule_cases() {
                        "E-KEY-NAN");
       }
     }
+    // ---- Design item P6.64 (decision (29a)): one property per value of a
+    // DataField. A Value listed twice under two properties is the engine's
+    // E-KEY-DUPLICATE (DataField::read_values), reported by its rule and
+    // message (bind::OnePropertyPerValue) at the later Value; one value by
+    // the field's type (§3.4 K1), a string's as written (the engine's side:
+    // test/strict_parse.cc datafield_value_properties).
+    {
+      const std::string rule =
+          "DataDictionary.html: \"Mining models distinguish three properties of values\", \"Valid value: A value "
+          "which is neither missing nor invalid\"; one property per value (P6.64, decision (29a))";
+      const std::string basis =
+          " (DataDictionary.html: \"Mining models distinguish three properties of values\", \"Valid value: A value "
+          "which is neither missing nor invalid\"; one property per value: P6.64, decision (29a))";
+      const auto value = [](const std::string& text, const std::string& property) {
+        return "\n<Value value=\"" + text + "\"" + (property.empty() ? "" : " property=\"" + property + "\"") + "/>";
+      };
+      // The DataField x of type `type` with `values`, beside kNum's others.
+      const auto doc = [](const std::string& type, const std::string& optype, const std::string& values) {
+        return pmml(field("x", type, optype, values + "\n") + field("i", "integer") +
+                        field("s", "string", "categorical") + field("b", "boolean", "categorical") +
+                        field("y", "double") + field("c", "string", "categorical"),
+                    regression(kMining));
+      };
+      // The DataField's own line is 5: its Values are on lines 6, 7, ...
+      {
+        const std::string d = doc("string", "categorical", value("a", "") + value("b", "") + value("a", "invalid"));
+        expect("p6.64-string-valid-invalid", rule, d, {"E-KEY-DUPLICATE"});
+        engine_message("p6.64-string-valid-invalid", d, 8,
+                       "DataField \"x\": Values 1 and 3 name value \"a\" twice, as valid and as invalid" + basis);
+      }
+      {
+        const std::string d = doc("string", "categorical", value("a ", "") + value("a ", "missing"));
+        expect("p6.64-string-blank-valid-missing", rule, d,
+               {"W-CATEGORY-TRAILING-BLANKS", "W-CATEGORY-TRAILING-BLANKS", "E-KEY-DUPLICATE"});
+        engine_message("p6.64-string-blank-valid-missing", d, 7,
+                       "DataField \"x\": Values 1 and 2 name value \"a \" twice, as valid and as missing" + basis);
+      }
+      {
+        const std::string d = doc("double", "continuous", value("-999", "missing") + value("-999.0", "valid"));
+        expect("p6.64-double-missing-valid", rule, d, {"E-KEY-DUPLICATE"});
+        engine_message("p6.64-double-missing-valid", d, 7,
+                       "DataField \"x\": Values 1 and 2 name value \"-999\" twice, as missing and as valid (written "
+                       "\"-999\" and \"-999.0\")" +
+                           basis);
+      }
+      {
+        const std::string d = doc("double", "continuous", value("0", "") + value("-0", "invalid"));
+        expect("p6.64-double-zero", rule, d, {"E-KEY-DUPLICATE"});
+        engine_message("p6.64-double-zero", d, 7,
+                       "DataField \"x\": Values 1 and 2 name value \"0\" twice, as valid and as invalid (written \"0\" "
+                       "and \"-0\")" +
+                           basis);
+      }
+      {
+        const std::string d = doc("double", "continuous", value("NaN", "invalid") + value(" NaN ", "missing"));
+        expect("p6.64-double-nan", rule, d, {"E-KEY-DUPLICATE"});
+        engine_message("p6.64-double-nan", d, 7,
+                       "DataField \"x\": Values 1 and 2 name value \"NaN\" twice, as invalid and as missing (written "
+                       "\"NaN\" and \" NaN \")" +
+                           basis);
+      }
+      {
+        // "?" is no double: the invalid one is W-VALUE-NOT-OF-TYPE (P6.15),
+        // and one text under two properties.
+        const std::string d = doc("double", "continuous", value("?", "invalid") + value("?", "missing"));
+        expect("p6.64-double-text", rule, d, {"W-VALUE-NOT-OF-TYPE", "E-KEY-DUPLICATE"});
+        engine_message("p6.64-double-text", d, 7,
+                       "DataField \"x\": Values 1 and 2 name value \"?\" twice, as invalid and as missing" + basis);
+      }
+      {
+        const std::string d = doc("float", "continuous", value("0.1", "") + value("0.100000001", "invalid"));
+        expect("p6.64-float", rule, d, {"E-KEY-DUPLICATE"});
+        engine_message("p6.64-float", d, 7,
+                       "DataField \"x\": Values 1 and 2 name value \"0.1\" twice, as valid and as invalid (written "
+                       "\"0.1\" and \"0.100000001\")" +
+                           basis);
+      }
+      {
+        const std::string d =
+            doc("boolean", "categorical", value("true", "") + value("false", "") + value("1", "invalid"));
+        expect("p6.64-boolean", rule, d, {"E-KEY-DUPLICATE"});
+        engine_message("p6.64-boolean", d, 8,
+                       "DataField \"x\": Values 1 and 3 name value \"true\" twice, as valid and as invalid (written "
+                       "\"true\" and \"1\")" +
+                           basis);
+      }
+      {
+        const std::string d = doc("integer", "continuous", value("4", "") + value("4.0", "invalid"));
+        expect("p6.64-integer", rule, d, {"W-TEXT-WIDENED", "E-KEY-DUPLICATE"});
+        engine_message("p6.64-integer", d, 7,
+                       "DataField \"x\": Values 1 and 2 name value \"4\" twice, as valid and as invalid (written "
+                       "\"4\" and \"4.0\")" +
+                           basis);
+      }
+      {
+        // Two conflicts: the first pair only, as the engine stops there.
+        const std::string d = doc("string", "categorical",
+                                  value("b", "") + value("b", "invalid") + value("a", "") + value("a", "missing"));
+        expect("p6.64-first-pair-only", rule, d, {"E-KEY-DUPLICATE"});
+        engine_message("p6.64-first-pair-only", d, 7,
+                       "DataField \"x\": Values 1 and 2 name value \"b\" twice, as valid and as invalid" + basis);
+      }
+      // Two values; one property twice.
+      expect("p6.64-string-two-texts", rule,
+             doc("string", "categorical", value("a", "") + value("a ", "invalid") + value("1", "") +
+                                              value("1.0", "missing")),
+             {"W-CATEGORY-TRAILING-BLANKS"});
+      expect("p6.64-float-two", rule, doc("float", "continuous", value("0.1", "") + value("0.1000001", "invalid")), {});
+      expect("p6.64-same-property", rule,
+             doc("double", "continuous", value("1", "") + value("1.0", "") + value("-999", "missing") +
+                                             value("-999.0", "missing")),
+             {});
+    }
     {
       const std::string doc = pmml(R"P(<DataField name="x" optype="categorical" dataType="string"></DataField>
 <DataField name="z" optype="continuous" dataType="double"></DataField>

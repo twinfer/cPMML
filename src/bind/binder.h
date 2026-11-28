@@ -47,6 +47,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -1078,6 +1079,94 @@ inline std::string simple_set_nan_member_message(std::string_view field, std::si
   return "SimpleSetPredicate field=" + detail::quoted_escaped(field) + ": Array member " + std::to_string(index) + " " +
          detail::quoted_escaped(member) + " is NaN, which matches no input (§2.7, D26: a NaN key is a load error)";
 }
+
+// Design item P6.64 (decision (29a), decided 2026-11-28 after P6.63; with
+// (14w)): one property per value of a DataField. DataDictionary.html, Valid
+// Values: "Mining models distinguish three properties of values: Missing
+// value ... Invalid value: The input value is not missing but it does not
+// belong to a certain value range ... Valid value: A value which is neither
+// missing nor invalid", and Value@property (valid, invalid, missing) gives
+// a Value its one property. A DataField listing one value twice under two
+// properties lost one of them silently: the engine made such an input
+// invalid (valid beside invalid) or missing (a missing marker beside
+// either), JPMML 1.7.7 takes the first Value's property. It is a load
+// error, E-KEY-DUPLICATE with the message below, raised by the engine
+// (DataField::read_values) and reported by the binder (Binder::bind_values,
+// report mode) through this one class, P6.62 style.
+//
+// A value's identity is the field's type, as the engine reads the Value
+// (Value::document, §3.4 K1; DataField::is_value_of_type): an integer or
+// double field's text an xs:double ("1" and "1.0" one value; "-0" and "0"
+// one, decision (12u); every NaN one, decision (7a)), a float field's an
+// xs:float, a boolean's an xs:boolean ("true" and "1"); a text that is no
+// value of the type (a missing marker "?", an invalid Value the engine
+// drops, P6.15) and a string field's Value are their text as written. A
+// categorical string field's Values are read without trailing blanks only
+// so that no two become one (P6.6b; one text twice reads as one, P6.63), so
+// two texts are one value of it exactly when they are written alike. The
+// same value listed twice under one property loses nothing and is not this
+// error. add() takes each Value in document order with its position among
+// the DataField's Values (from 1) and gives the message at the first Value
+// whose value an earlier Value lists under another property. `property` is
+// "valid", "invalid" or "missing". A DataField whose Values all have one
+// property needs no check (Binder and engine skip it: `one_property`).
+class OnePropertyPerValue {
+ public:
+  OnePropertyPerValue(std::string_view field, std::optional<TypeId> type) : field_(field), type_(type) {}
+  static std::string identity(std::string_view text, std::optional<TypeId> type) {
+    const auto bits = [](char tag, auto v) {
+      std::string key(1, tag);
+      const auto raw = std::bit_cast<std::array<char, sizeof(decltype(v))>>(v);
+      key.append(raw.data(), raw.size());
+      return key;
+    };
+    if (type == TypeId::Boolean) {
+      bool b = false;
+      if (lexical::parse_boolean(text, b)) return b ? "b1" : "b0";
+    } else if (type == TypeId::Float) {
+      float f = 0;
+      if (types::detail::read_float(text, f)) {
+        if (f != f) return "n";
+        return bits('f', f == 0 ? 0.0f : f);
+      }
+    } else if (type == TypeId::Integer || type == TypeId::Double) {
+      double d = 0;
+      if (lexical::parse_double(text, d)) {
+        if (d != d) return "n";
+        return bits('d', d == 0 ? 0.0 : d);
+      }
+    }
+    return "s" + std::string(text);
+  }
+  std::optional<std::string> add(std::string_view text, std::string_view property, std::size_t position) {
+    const auto [it, inserted] = first_.try_emplace(identity(text, type_), First{position, std::string(text), property});
+    if (inserted || it->second.property == property) return std::nullopt;
+    const First& first = it->second;
+    return "DataField " + detail::quoted_escaped(field_) + ": Values " + std::to_string(first.position) + " and " +
+           std::to_string(position) + " name value " + detail::quoted_escaped(first.text) + " twice, as " +
+           std::string(first.property) + " and as " + std::string(property) +
+           (first.text == text ? std::string()
+                               : " (written " + detail::quoted_escaped(first.text) + " and " +
+                                     detail::quoted_escaped(text) + ")") +
+           " (DataDictionary.html: \"Mining models distinguish three properties of values\", \"Valid value: A value "
+           "which is neither missing nor invalid\"; one property per value: P6.64, decision (29a))";
+  }
+  // Whether the properties `properties` (one per Value) are all one.
+  template <typename Properties>
+  static bool one_property(const Properties& properties) {
+    return std::adjacent_find(properties.begin(), properties.end(), std::not_equal_to<>()) == properties.end();
+  }
+
+ private:
+  struct First {
+    std::size_t position;
+    std::string text;
+    std::string_view property;
+  };
+  std::string field_;
+  std::optional<TypeId> type_;
+  std::unordered_map<std::string, First> first_;
+};
 
 // Design items P6.31 (B85, D70) and P6.34 (B96, B97, D80, D81): one entry
 // per class in a NaiveBayesModel's TargetValueCounts and TargetValueStats,
@@ -2558,6 +2647,42 @@ class Binder {
       document_value(ctx, v, b.type.type, *value, "Value@value", &b);
     }
     b.type.has_values = any_valid;
+    if (allow_property) report_value_properties(ctx, field, b);
+  }
+
+  // Design item P6.64 (decision (29a)): a DataField that lists one value
+  // under two properties is the engine's load error (DataField::read_values),
+  // reported by its rule and message (OnePropertyPerValue) at the later
+  // Value, the first such pair only, as the engine stops there. A Value
+  // without value or with a property outside the enumeration (each its own
+  // error above) takes no part, but keeps its position.
+  void report_value_properties(const Ctx& ctx, pugi::xml_node field, const Binding& b) {
+    struct Entry {
+      pugi::xml_node node;
+      std::string_view text, property;
+      std::size_t position;
+    };
+    std::vector<Entry> entries;
+    std::size_t position = 0;
+    for (pugi::xml_node v : field.children("Value")) {
+      position++;
+      const pugi::xml_attribute value = v.attribute("value");
+      if (!value) continue;
+      const pugi::xml_attribute p = v.attribute("property");
+      const std::string_view property = p ? std::string_view(p.value()) : std::string_view("valid");
+      if (!detail::one_of(property, {"valid", "invalid", "missing"})) continue;
+      entries.push_back({v, value.value(), property, position});
+    }
+    std::vector<std::string_view> properties;
+    properties.reserve(entries.size());
+    for (const Entry& e : entries) properties.push_back(e.property);
+    if (OnePropertyPerValue::one_property(properties)) return;
+    OnePropertyPerValue values(b.name, b.type.type);
+    for (const Entry& e : entries)
+      if (const auto twice = values.add(e.text, e.property, e.position)) {
+        error(code::kKeyDuplicate, ctx, e.node, *twice);
+        return;
+      }
   }
 
   void bind_interval(const Ctx& ctx, pugi::xml_node interval) {

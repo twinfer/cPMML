@@ -257,6 +257,22 @@ git clone https://github.com/AmadeusITGroup/cPMML.git && cd cPMML && install.bat
 
 ## Changelog
 
+### Changed: these documents no longer load (a DataField value listed under two properties)
+
+A DataField whose Values list one value twice with different properties
+(`valid` and `invalid`, `valid` and `missing`, or `invalid` and `missing`)
+no longer loads (E-KEY-DUPLICATE, `DataField "x": Values 1 and 3 name value
+"a" twice, as valid and as invalid ...`). DataDictionary.html gives a value
+one of three properties ("Valid value: A value which is neither missing nor
+invalid"); such a document loaded and the later Value silently changed what
+the earlier one declared (the input was then invalid, or missing). One value
+is one value of the field's type: `1` and `1.0` of a double or integer
+field, `0` and `-0`, any two `NaN`, `true` and `1` of a boolean, two texts
+of a float field that read as one float; a string field's Values are one
+value when written alike (`a ` twice, but not `a` beside `a `). A value
+listed twice under the same property loads as before. The binder's report
+gives the same message at the later Value.
+
 ### Changed: these documents no longer load (one category text with trailing blanks written twice)
 
 A category text written with trailing blanks (which DataDictionary.html
@@ -276,7 +292,8 @@ same way, so the table meets the text twice as it would without the blanks:
 - a DataField whose Values list `a ` twice with different properties
   (`valid` and `invalid`, or `valid` and `missing`) treats the input `a` as
   the same document written without the blanks does (invalid, or missing);
-  the second Value used to match no input.
+  the second Value used to match no input (since the entry above, such a
+  DataField no longer loads).
 
 Two texts that differ (`a` beside `a `, `a ` beside `a<tab>`) are read as
 before. The E-KEY-NAN load error (a NaN MapValues key or SimpleSetPredicate

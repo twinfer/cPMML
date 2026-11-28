@@ -54,6 +54,8 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace lexical {
@@ -94,25 +96,40 @@ constexpr bool has_trailing_blank(std::string_view text) { return !text.empty() 
 // "a" twice: E-KEY-DUPLICATE where the table has one entry per key). Before
 // P6.63 the guard kept the second "a " as written, an entry no input can
 // reach, silently.
+//
+// Only a text with a trailing blank can change (design item P6.64, decision
+// (29b)), so only those are looked up, each in O(1): a text without one is
+// its own reading (an earlier entry that writes it identically kept it, and
+// so does this one), the table of earlier blank texts is consulted for the
+// blank ones only, and the shortened text, which has no trailing blank, can
+// only equal another entry's text written without one (a set of those) or
+// an earlier blank entry's shortened reading (a set of those). Same result
+// as the P6.63 loop (pairwise over earlier entries, O(n^2) once any text had
+// a trailing blank), checked against it in test/strict_parse.cc.
 inline std::vector<std::string> without_trailing_blanks_distinct(std::vector<std::string> texts) {
   if (std::none_of(texts.begin(), texts.end(), [](const std::string& t) { return has_trailing_blank(t); }))
     return texts;
-  const std::vector<std::string> written = texts;
-  std::vector<std::string> given;
-  given.reserve(texts.size());
+  // The texts written without a trailing blank: never changed below, so
+  // views into `texts` stay valid.
+  std::unordered_set<std::string_view> plain;
+  plain.reserve(texts.size());
+  for (const std::string& t : texts)
+    if (!has_trailing_blank(t)) plain.insert(t);
+  std::unordered_map<std::string, std::size_t> first_blank;  // a blank text as written -> its first entry
+  std::unordered_set<std::string> shortened_given;            // the earlier blank entries' readings without blanks
   for (std::size_t i = 0; i < texts.size(); i++) {
     std::string& text = texts[i];
-    const auto earlier = std::find(written.begin(), written.begin() + static_cast<std::ptrdiff_t>(i), written[i]);
-    if (earlier != written.begin() + static_cast<std::ptrdiff_t>(i)) {
-      text = given[static_cast<std::size_t>(earlier - written.begin())];
-      given.push_back(text);
+    if (!has_trailing_blank(text)) continue;
+    const auto [first, inserted] = first_blank.try_emplace(text, i);
+    if (!inserted) {
+      text = texts[first->second];
       continue;
     }
     const std::string_view shortened = without_trailing_blanks(text);
-    if (shortened.size() != text.size() && std::find(written.begin(), written.end(), shortened) == written.end() &&
-        std::find(given.begin(), given.end(), shortened) == given.end())
+    if (plain.count(shortened) == 0 && shortened_given.count(std::string(shortened)) == 0) {
       text.resize(shortened.size());
-    given.push_back(text);
+      shortened_given.insert(text);
+    }
   }
   return texts;
 }

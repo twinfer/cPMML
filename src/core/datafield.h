@@ -24,6 +24,7 @@
 #include "value.h"
 #include "xmlnode.h"
 #include "bind/diagnostics.h"
+#include "bind/load_scope.h"
 
 /**
  * @class DataField
@@ -178,9 +179,12 @@ class DataField {
              "\" is not a value of that type (DataDictionary.html: \"The dataType reuses names and semantics of "
              "atomic types in XML Schema\")";
     };
+    std::vector<std::string_view> properties;
+    properties.reserve(values.size());
     for (std::size_t i = 0; i < values.size(); i++) {
       const std::string& text = texts[i];
       auto property = Property(values[i]);
+      properties.push_back(property_name(property.value));
       switch (property.value) {
         case Property::PropertyValue::VALID: {
           if (!is_value_of_type(text)) throw cpmml::ParsingException(not_of_type(text));
@@ -213,6 +217,18 @@ class DataField {
           break;
         }
       }
+    }
+    // One property per value (design item P6.64, decision (29a); with (14w)):
+    // a value listed under two properties is E-KEY-DUPLICATE, by the rule and
+    // message the binder's report shares (bind::OnePropertyPerValue, which
+    // quotes the spec). Checked on the Values as written (`categories` reads
+    // them again for a MiningField, and makes no two texts one that were not
+    // written alike, P6.6b and P6.63), and only when two properties occur.
+    if (!categories && !cpmml::bind::OnePropertyPerValue::one_property(properties)) {
+      cpmml::bind::OnePropertyPerValue seen(name, cpmml::bind::type_id(datatype));
+      for (std::size_t i = 0; i < values.size(); i++)
+        if (const auto twice = seen.add(texts[i], properties[i], i + 1))
+          throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyDuplicate) + ": " + *twice);
     }
     using Op = PredicateOpType::PredicateOpTypeValue;
     auto intervals = node.get_childs("Interval");
@@ -315,6 +331,18 @@ class DataField {
     if (const auto* d = std::get_if<cpmml::types::Double>(&value.typed())) return d->v != d->v;
     if (const auto* f = std::get_if<cpmml::types::Float>(&value.typed())) return f->v != f->v;
     return false;
+  }
+
+  static std::string_view property_name(const Property::PropertyValue p) {
+    switch (p) {
+      case Property::PropertyValue::VALID:
+        return "valid";
+      case Property::PropertyValue::INVALID:
+        return "invalid";
+      case Property::PropertyValue::MISSING:
+        return "missing";
+    }
+    throw std::logic_error("DataField::property_name: unknown property");
   }
 
   static std::unordered_map<std::string, DataField> to_datafields(const std::vector<XmlNode>& nodes,

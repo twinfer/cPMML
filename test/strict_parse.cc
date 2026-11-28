@@ -6690,9 +6690,10 @@ static void blank_text_twice() {
   CHECK(loads(nb("p", "p ", true)));
   // A DataField's Values: "a " valid and "a " invalid (or missing) are read
   // as "a" and "a", as the same document written without the blanks reads
-  // them (an input "a" is invalid, or missing; before P6.63 the second Value
-  // kept "a ", which no input equals, so "a" was valid). The same Value twice
-  // is one Value, as before.
+  // them: one value under two properties, which P6.64 (decision (29a))
+  // makes a load error (before P6.64 an input "a" was invalid, or missing;
+  // before P6.63 the second Value kept "a ", which no input equals, so "a"
+  // was valid). The same Value twice is one Value, as before.
   const auto values = [](const std::string& values_xml) {
     return R"(<?xml version="1.0" encoding="UTF-8"?>
 <PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
@@ -6713,16 +6714,21 @@ static void blank_text_twice() {
       return std::string("INVALID");
     }
   };
+  const std::string property_basis =
+      " (DataDictionary.html: \"Mining models distinguish three properties of values\", \"Valid value: A value "
+      "which is neither missing nor invalid\"; one property per value: P6.64, decision (29a))";
   for (const std::string blank : {"", " "}) {
     const cpmml::Model twice = load(values(R"(<Value value="a)" + blank + R"("/><Value value="b"/><Value value="a)" +
                                            blank + R"("/>)"));
     CHECK(score(twice, "a") == "11.0" && score(twice, "a ") == "11.0" && score(twice, "b") == "1.0");
-    const cpmml::Model invalid = load(values(R"(<Value value="a)" + blank + R"("/><Value value="b"/><Value value="a)" +
-                                             blank + R"(" property="invalid"/>)"));
-    CHECK(score(invalid, "a") == "INVALID" && score(invalid, "a ") == "INVALID" && score(invalid, "b") == "1.0");
-    const cpmml::Model missing = load(values(R"(<Value value="a)" + blank + R"("/><Value value="b"/><Value value="a)" +
-                                             blank + R"(" property="missing"/>)"));
-    CHECK(score(missing, "a") == "1.0" && score(missing, "a ") == "1.0" && score(missing, "b") == "1.0");
+    CHECK(load_error(values(R"(<Value value="a)" + blank + R"("/><Value value="b"/><Value value="a)" + blank +
+                            R"(" property="invalid"/>)")) ==
+          "E-KEY-DUPLICATE: DataField \"s\": Values 1 and 3 name value \"a" + blank +
+              "\" twice, as valid and as invalid" + property_basis);
+    CHECK(load_error(values(R"(<Value value="a)" + blank + R"("/><Value value="b"/><Value value="a)" + blank +
+                            R"(" property="missing"/>)")) ==
+          "E-KEY-DUPLICATE: DataField \"s\": Values 1 and 3 name value \"a" + blank +
+              "\" twice, as valid and as missing" + property_basis);
   }
   {
     // Distinct texts: "a" valid and "a " invalid keep the guard ("a " kept).
@@ -7040,6 +7046,145 @@ static void approved_load_errors() {
   }
 }
 
+// Design item P6.64 (decision (29a)): one property per value of a DataField.
+// A Value listed twice under two properties (valid, invalid, missing) is
+// E-KEY-DUPLICATE, the binder's report's message too (bind::OnePropertyPerValue;
+// test/bind_report.cc p6.64-*). One value by the field's type (§3.4 K1): "1"
+// and "1.0" of a double or integer field, "0" and "-0" (12u), every NaN (7a),
+// a float's one xs:float, "true" and "1" of a boolean, a text that is no
+// value of the type ("?") by its text, a string's Value as written. Before
+// P6.64 each loaded and the later Value changed what the earlier declared
+// (JPMML 1.7.7 takes the first Value's property). The same property twice
+// loads, as before; texts the P6.6b guard keeps apart stay two values.
+static void datafield_value_properties() {
+  const auto doc = [](const std::string& type, const std::string& optype, const std::string& values_xml) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary><DataField name="x" optype=")" +
+           optype + R"(" dataType=")" + type + R"(">)" + values_xml +
+           R"(</DataField><DataField name="y" optype="continuous" dataType="double"/></DataDictionary>
+  <RegressionModel functionName="regression">
+    <MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+    <RegressionTable intercept="1"/>
+  </RegressionModel>
+</PMML>)";
+  };
+  const auto v = [](const std::string& text, const std::string& property) {
+    return R"(<Value value=")" + text + "\"" + (property.empty() ? "" : " property=\"" + property + "\"") + "/>";
+  };
+  const std::string basis =
+      " (DataDictionary.html: \"Mining models distinguish three properties of values\", \"Valid value: A value "
+      "which is neither missing nor invalid\"; one property per value: P6.64, decision (29a))";
+  const auto twice = [&](std::size_t i, std::size_t j, const std::string& first, const std::string& second,
+                         const std::string& p, const std::string& q) {
+    return "E-KEY-DUPLICATE: DataField \"x\": Values " + std::to_string(i) + " and " + std::to_string(j) +
+           " name value \"" + first + "\" twice, as " + p + " and as " + q +
+           (first == second ? std::string() : " (written \"" + first + "\" and \"" + second + "\")") + basis;
+  };
+  // Strings: as written.
+  CHECK(load_error(doc("string", "categorical", v("a", "") + v("b", "") + v("a", "invalid"))) ==
+        twice(1, 3, "a", "a", "valid", "invalid"));
+  CHECK(load_error(doc("string", "categorical", v("a", "invalid") + v("b", "") + v("a", ""))) ==
+        twice(1, 3, "a", "a", "invalid", "valid"));
+  CHECK(load_error(doc("string", "categorical", v("a", "missing") + v("a", "valid"))) ==
+        twice(1, 2, "a", "a", "missing", "valid"));
+  CHECK(load_error(doc("string", "categorical", v("a", "invalid") + v("a", "missing"))) ==
+        twice(1, 2, "a", "a", "invalid", "missing"));
+  CHECK(load_error(doc("string", "ordinal", v("a", "") + v("b", "") + v("a ", "") + v("a ", "missing"))) ==
+        twice(3, 4, "a ", "a ", "valid", "missing"));
+  // The first pair only: Values 1, 2 conflict before 3, 4.
+  CHECK(load_error(doc("string", "categorical", v("b", "") + v("b", "invalid") + v("a", "") + v("a", "invalid"))) ==
+        twice(1, 2, "b", "b", "valid", "invalid"));
+  CHECK(loads(doc("string", "categorical", v("a", "") + v("b", "") + v("a ", "invalid"))));   // two texts (P6.6b)
+  CHECK(loads(doc("string", "categorical", v("a ", "") + v("b", "") + v("a&#9;", "invalid"))));  // two texts
+  CHECK(loads(doc("string", "categorical", v("1", "") + v("b", "") + v("1.0", "invalid"))));  // strings
+  // Numbers: the field's type.
+  CHECK(load_error(doc("double", "continuous", v("1", "") + v("5", "") + v("1.0", "invalid"))) ==
+        twice(1, 3, "1", "1.0", "valid", "invalid"));
+  CHECK(load_error(doc("double", "continuous", v("0", "") + v("-0", "invalid"))) ==
+        twice(1, 2, "0", "-0", "valid", "invalid"));
+  CHECK(load_error(doc("double", "continuous", v("NaN", "") + v("5", "") + v(" NaN ", "missing"))) ==
+        twice(1, 3, "NaN", " NaN ", "valid", "missing"));
+  CHECK(load_error(doc("double", "continuous", v("-999", "missing") + v("-9.99e2", "invalid"))) ==
+        twice(1, 2, "-999", "-9.99e2", "missing", "invalid"));
+  CHECK(load_error(doc("double", "continuous", v("INF", "") + v("+INF", "invalid"))) ==
+        twice(1, 2, "INF", "+INF", "valid", "invalid"));
+  CHECK(load_error(doc("double", "continuous", v("?", "invalid") + v("?", "missing"))) ==
+        twice(1, 2, "?", "?", "invalid", "missing"));
+  CHECK(load_error(doc("integer", "continuous", v("4", "") + v("5", "") + v("4.0", "invalid"))) ==
+        twice(1, 3, "4", "4.0", "valid", "invalid"));
+  CHECK(load_error(doc("float", "continuous", v("0.1", "") + v("0.100000001", "missing"))) ==
+        twice(1, 2, "0.1", "0.100000001", "valid", "missing"));
+  CHECK(load_error(doc("boolean", "categorical", v("true", "") + v("false", "") + v("1", "invalid"))) ==
+        twice(1, 3, "true", "1", "valid", "invalid"));
+  CHECK(load_error(doc("date", "continuous", v("1", "missing") + v("1.0", "invalid"))) ==
+        twice(1, 2, "1", "1.0", "missing", "invalid"));
+  CHECK(loads(doc("float", "continuous", v("0.1", "") + v("0.1000001", "invalid"))));  // two floats
+  CHECK(loads(doc("double", "continuous", v("0", "") + v("1e-320", "invalid"))));      // a subnormal, not 0
+  CHECK(loads(doc("double", "continuous", v("?", "missing") + v("? ", "invalid"))));   // two texts
+  // One property twice: one value, as before P6.64.
+  CHECK(loads(doc("string", "categorical", v("a", "") + v("b", "") + v("a", ""))));
+  CHECK(loads(doc("string", "categorical", v("a", "invalid") + v("a", "invalid"))));
+  CHECK(loads(doc("double", "continuous", v("-999", "missing") + v("-999.0", "missing"))));
+  CHECK(loads(doc("double", "continuous", v("1", "") + v("5", "") + v("1.0", ""))));
+
+  // Decision (29b): lexical::without_trailing_blanks_distinct looks up only
+  // the texts with a trailing blank; its result is the P6.63 loop's, below
+  // (copied from P6.63 as the reference), on the P6.63 cases and on random
+  // tables over a small alphabet that makes blanks, duplicates and
+  // collisions frequent.
+  const auto p6_63 = [](std::vector<std::string> texts) {
+    if (std::none_of(texts.begin(), texts.end(), [](const std::string& t) { return lexical::has_trailing_blank(t); }))
+      return texts;
+    const std::vector<std::string> written = texts;
+    std::vector<std::string> given;
+    for (std::size_t i = 0; i < texts.size(); i++) {
+      std::string& text = texts[i];
+      const auto earlier = std::find(written.begin(), written.begin() + static_cast<std::ptrdiff_t>(i), written[i]);
+      if (earlier != written.begin() + static_cast<std::ptrdiff_t>(i)) {
+        text = given[static_cast<std::size_t>(earlier - written.begin())];
+        given.push_back(text);
+        continue;
+      }
+      const std::string_view shortened = lexical::without_trailing_blanks(text);
+      if (shortened.size() != text.size() && std::find(written.begin(), written.end(), shortened) == written.end() &&
+          std::find(given.begin(), given.end(), shortened) == given.end())
+        text.resize(shortened.size());
+      given.push_back(text);
+    }
+    return texts;
+  };
+  using Texts = std::vector<std::string>;
+  const std::vector<std::pair<Texts, Texts>> cases = {
+      {{"a ", "a "}, {"a", "a"}},
+      {{"a ", "b", "a "}, {"a", "b", "a"}},
+      {{"a ", "a\t", "a "}, {"a", "a\t", "a"}},
+      {{"a ", "a", "a "}, {"a ", "a", "a "}},
+      {{"a", "a "}, {"a", "a "}},
+      {{"a ", "a\t"}, {"a", "a\t"}},
+      {{"a ", "b "}, {"a", "b"}},
+      {{"p ", "p "}, {"p", "p"}},
+      {{"p", "p "}, {"p", "p "}},
+      {{"a", "b"}, {"a", "b"}},
+      {{"a  ", "a ", "a"}, {"a  ", "a ", "a"}},
+      {{"a  ", "a "}, {"a", "a "}},
+      {{" ", "", " "}, {" ", "", " "}},
+      {{" ", " "}, {"", ""}},
+  };
+  for (const auto& [in, out] : cases) CHECK(lexical::without_trailing_blanks_distinct(in) == out && p6_63(in) == out);
+  std::uint32_t seed = 64;
+  const auto next = [&seed]() { return seed = seed * 1664525u + 1013904223u; };
+  const std::vector<std::string> pieces = {"", "a", "b", "ab", " a"};
+  const std::vector<std::string> blanks = {"", "", " ", "\t", "  ", " \t", "\n"};
+  std::size_t differ = 0;
+  for (int round = 0; round < 20000; round++) {
+    Texts texts(1 + next() % 8);
+    for (auto& t : texts) t = pieces[(next() >> 8) % pieces.size()] + blanks[(next() >> 8) % blanks.size()];
+    if (lexical::without_trailing_blanks_distinct(texts) != p6_63(texts)) differ++;
+  }
+  CHECK(differ == 0);
+}
+
 int main() {
   segment_scope_fields();
   bound_predicates();
@@ -7095,6 +7240,7 @@ int main() {
   approved_load_errors();
   blank_text_twice();
   nan_key_messages();
+  datafield_value_properties();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;
