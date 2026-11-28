@@ -3313,6 +3313,70 @@ static void segment_active_parent_local() {
   }
 }
 
+// P6.53 (B132): PredictorTerm@name names the term, no field (Regression.html:
+// "The name attribute allows this term to be referenced by elements of
+// Statistics"): a TD or LocalTransformations DerivedField d over the string s
+// that only a PredictorTerm's name names is not instantiated, so s = "abc"
+// scores y = 1 + x * x. JPMML 1.7.7 alike: 2.0, 1.0625, 10.0 (probes
+// p6s/p6_53_predictorterm_name/probe/td.pmml, local.pmml).
+static void predictorterm_name_not_reference() {
+  const std::string d =
+      R"(<DerivedField name="d" optype="continuous" dataType="double"><FieldRef field="s"/></DerivedField>)";
+  const auto document = [](const std::string& td, const std::string& local) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="s" optype="categorical" dataType="string"/>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>)" +
+           td + R"(
+  <RegressionModel functionName="regression">
+    <MiningSchema><MiningField name="s"/><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>)" +
+           local + R"(
+    <RegressionTable intercept="1"><PredictorTerm name="d" coefficient="1"><FieldRef field="x"/><FieldRef field="x"/></PredictorTerm></RegressionTable>
+  </RegressionModel>
+</PMML>)";
+  };
+  for (const std::string& doc : {document("<TransformationDictionary>" + d + "</TransformationDictionary>", ""),
+                                 document("", "<LocalTransformations>" + d + "</LocalTransformations>")}) {
+    pugi::xml_document xml;
+    CHECK(xml.load_string(doc.c_str()));
+    CHECK(cpmml::bind::instantiated_derived_fields(xml.child("PMML").child("RegressionModel")).empty());
+    const cpmml::Model model = load(doc);
+    cpmml::Input in;
+    in["s"] = std::string("abc");
+    in["x"] = std::string("1");
+    CHECK(model.evaluate(in).as_double() == 2.0);
+    in["s"] = std::string("2");
+    in["x"] = std::string("0.25");
+    CHECK(model.evaluate(in).as_double() == 1.0625);
+  }
+  // The term's FieldRefs stay references: a TD d2 = 2 * x read by one is
+  // instantiated, y = 1 + d2 * x. JPMML 1.7.7 alike: 3.0, 1.125 (probe
+  // p6s/p6_53_predictorterm_name/probe/fieldref_d2.pmml).
+  {
+    std::string doc = document("<TransformationDictionary>" + d +
+                                   R"(<DerivedField name="d2" optype="continuous" dataType="double"><Apply function="*"><FieldRef field="x"/><Constant dataType="double">2</Constant></Apply></DerivedField>)"
+                                   "</TransformationDictionary>",
+                               "");
+    const std::string term = R"(<FieldRef field="x"/><FieldRef field="x"/>)";
+    doc.replace(doc.find(term), term.size(), R"(<FieldRef field="d2"/><FieldRef field="x"/>)");
+    pugi::xml_document xml;
+    CHECK(xml.load_string(doc.c_str()));
+    CHECK(cpmml::bind::instantiated_derived_fields(xml.child("PMML").child("RegressionModel")) ==
+          std::vector<std::string>{"d2"});
+    const cpmml::Model model = load(doc);
+    cpmml::Input in;
+    in["s"] = std::string("abc");
+    in["x"] = std::string("1");
+    CHECK(model.evaluate(in).as_double() == 3.0);
+    in["s"] = std::string("2");
+    in["x"] = std::string("0.25");
+    CHECK(model.evaluate(in).as_double() == 1.125);
+  }
+}
+
 // Design item P6.38 (redo): what a model element references is read by a walk
 // over the parsed elements (bind::referenced_names), never from the
 // document's text. The names below are the cases a text search gets wrong: a
@@ -6560,6 +6624,7 @@ int main() {
   derived_referenced_forest();
   segment_active_parent_local();
   derived_referenced_names();
+  predictorterm_name_not_reference();
   document_empty_cells();
   prepare_results();
   nan_value_lists();

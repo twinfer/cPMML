@@ -343,7 +343,12 @@ struct ElementRule {
 // DerivedField@name, OutputField@name, ParameterField@name, ResultField@name);
 // the elements the walk does not enter (Skip); the model elements
 // (pmml-4-4.xsd MODEL-ELEMENT, a Segment's model or an AnomalyDetectionModel's
-// inner one), whose attributes are those of the model element itself. A
+// inner one), whose attributes are those of the model element itself.
+// PredictorTerm@name, though typed FIELD-NAME, names the term, no field
+// (Regression.html: "The name attribute allows this term to be referenced by
+// elements of Statistics and should be unique from any other field names with
+// the scope of this RegressionModel"; design item P6.53, B132): its row lists
+// no attribute, and the walk enters the term for its FieldRefs. A
 // constant table, sorted by element name for element_rule's letter index:
 // nothing is built at the first load of a process.
 inline constexpr ElementRule kElementRules[] = {
@@ -403,7 +408,10 @@ inline constexpr ElementRule kElementRules[] = {
     {"PartitionFieldStats", Visit::Reference, {"field"}},
     {"PredictiveModelQuality", Visit::Reference, {"targetField"}},
     {"Predictor", Visit::Reference, {"name"}},
-    {"PredictorTerm", Visit::Reference, {"name"}},
+    // No attribute (P6.53, B132): PredictorTerm@name names the term. The row
+    // is kept, with the table's size, for the library's layout (§6.4: the
+    // table one row shorter moved the GOT that follows it by 88 bytes).
+    {"PredictorTerm", Visit::Reference, {}},
     {"RegressionModel", Visit::Model, {"targetFieldName"}},
     {"RuleSetModel", Visit::Model, {}},
     {"Scorecard", Visit::Model, {}},

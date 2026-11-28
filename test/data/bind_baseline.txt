@@ -1,6 +1,6 @@
 # Binder report-mode baseline (test/bind_report.cc, docs/design/typed-core.md §3.7).
 # Regenerate with: bind_report.exe <source-dir> --update
-# documents: 735
+# documents: 737
 # E-REQUIRED: 1
 # E-SCOPE-UNRESOLVED: 1
 # E-TYPE-PARAM: 5
@@ -8,7 +8,7 @@
 # U-ELEMENT: 26
 # W-BAYES-DERIVED: 3
 # W-CAST-LOSSY: 115
-# W-CAST-NARROWING: 79
+# W-CAST-NARROWING: 81
 # W-CATEGORY-TRAILING-BLANKS: 229
 # W-ELEMENT-FOREIGN: 6
 # W-FORWARD-REF: 10
@@ -20,6 +20,7 @@
 # W-OUTLIERS-NOT-NUMERIC: 3
 # W-OUTPUT-NO-DATATYPE: 4
 # W-OUTPUT-TARGET-IMPLICIT: 1
+# W-PREDICTOR-TERM-NAMES-FIELD: 2
 # W-SCOPE-FLAT: 1
 # W-SCOPE-IMPLICIT: 10
 # W-SLOT-WIDENED: 7
@@ -468,6 +469,10 @@ test/data/model/fix_output_predicted_class_cast_double.zip:15	W-CAST-NARROWING	1
 test/data/model/fix_output_predicted_rescale.zip:16	W-CAST-LOSSY	1	RegressionModel	OutputField "pvf": declares float over the predicted value of type double: the value is rounded to float (§2.6)
 test/data/model/fix_output_predicted_rescale.zip:18	W-CAST-NARROWING	1	RegressionModel	OutputField "pdvd": declares double over a display value of type string: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_output_target_other_regression.zip:20	W-OUTPUT-TARGET-IMPLICIT	1	RegressionModel	OutputField "pimplicit": no targetField in a model with several target MiningFields; it reads the model's target "y" (Output.html: "targetField is a required attribute in case the model has multiple target fields")
+test/data/model/fix_predictorterm_name_local.zip:25	W-CAST-NARROWING	1	RegressionModel	DerivedField "d": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)
+test/data/model/fix_predictorterm_name_local.zip:28	W-PREDICTOR-TERM-NAMES-FIELD	1	RegressionModel	PredictorTerm: name "d" is the name of a field of the model's scope; it names the term, and that field is not read for it (Regression.html: the name "should be unique from any other field names with the scope of this RegressionModel")
+test/data/model/fix_predictorterm_name_td.zip:19	W-CAST-NARROWING	1		DerivedField "d": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)
+test/data/model/fix_predictorterm_name_td.zip:28	W-PREDICTOR-TERM-NAMES-FIELD	1	RegressionModel	PredictorTerm: name "d" is the name of a field of the model's scope; it names the term, and that field is not read for it (Regression.html: the name "should be unique from any other field names with the scope of this RegressionModel")
 test/data/model/fix_probability_regression_integer.zip:21	W-TEXT-WIDENED	1	RegressionModel	OutputField "p1_0": value="1.0" of integer field "y" is an xs:double literal, read as double (§3.4 rule 2, D22)
 test/data/model/fix_probability_regression_integer.zip:23	W-TEXT-WIDENED	1	RegressionModel	OutputField "p4_0": value="4.0" of integer field "y" is an xs:double literal, read as double (§3.4 rule 2, D22)
 test/data/model/fix_probability_tree_integer.zip:9	W-TEXT-WIDENED	1		Value in DataField "y": Value@value="4.0" of integer field "y" is an xs:double literal, read as double (§3.4 rule 2, D22)

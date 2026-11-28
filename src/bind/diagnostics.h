@@ -267,6 +267,15 @@ inline constexpr std::string_view kNamespaceNotPmml = "W-NAMESPACE-NOT-PMML";
 // (JPMML 1.7.7 alike): no entry replaces another. A warning: such documents
 // load.
 inline constexpr std::string_view kNumericPredictorTwice = "W-NUMERIC-PREDICTOR-TWICE";
+// A PredictorTerm whose name is the name of a field in its RegressionModel's
+// scope (design item P6.53, B132): a field the model element would resolve
+// the name to, or one of its OutputFields. Regression.html: "The name
+// attribute allows this term to be referenced by elements of Statistics and
+// should be unique from any other field names with the scope of this
+// RegressionModel". The name is the term's, no reference: the field is not
+// read for it (JPMML 1.7.7 alike). A warning: the spec says "should", and
+// such documents load.
+inline constexpr std::string_view kPredictorTermNamesField = "W-PREDICTOR-TERM-NAMES-FIELD";
 // Two AssociationRules of one id (P6.51, B125, D99): an explicit id, or the
 // position the engine reports for a rule without one ("1" for the first
 // rule). AssociationRules.html: id "An identification to uniquely identify an

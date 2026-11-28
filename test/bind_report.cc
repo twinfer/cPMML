@@ -1610,6 +1610,46 @@ void rule_cases() {
             "numeric-predictor-twice-message", np_rule + "\n" + dump(b));
     }
 
+    // P6.53 (B132): PredictorTerm@name names the term, no field; a name
+    // equal to a field of the model's scope is a warning.
+    {
+      const std::string pt_rule =
+          "Regression.html: PredictorTerm name \"should be unique from any other field names with the scope of "
+          "this RegressionModel\"";
+      const auto term = [](const std::string& name_attr, const std::string& before = "",
+                           const std::string& dictionary = "", const std::string& output = "") {
+        return pmml(field("s", "string", "categorical") + field("x", "double") + field("y", "double"),
+                    dictionary + "<RegressionModel functionName=\"regression\">\n<MiningSchema>" + mf("s") +
+                        mf("x") + mf("y", "usageType=\"target\"") + "</MiningSchema>\n" + output + before +
+                        "<RegressionTable intercept=\"1\"><PredictorTerm " + name_attr +
+                        " coefficient=\"1\">" + ref("x") + ref("x") +
+                        "</PredictorTerm></RegressionTable>\n</RegressionModel>\n");
+      };
+      const std::string d = derived("d", "double", ref("x"));
+      expect("predictor-term-names-td", pt_rule, term("name=\"d\"", "", td(d)), {"W-PREDICTOR-TERM-NAMES-FIELD"});
+      expect("predictor-term-names-local", pt_rule, term("name=\"d\"", lt(d)), {"W-PREDICTOR-TERM-NAMES-FIELD"});
+      expect("predictor-term-names-miningfield", pt_rule, term("name=\"x\""), {"W-PREDICTOR-TERM-NAMES-FIELD"});
+      expect("predictor-term-names-output", pt_rule,
+             term("name=\"o\"", "", "",
+                  "<Output><OutputField name=\"o\" feature=\"predictedValue\" dataType=\"double\" "
+                  "optype=\"continuous\"/></Output>\n"),
+             {"W-PREDICTOR-TERM-NAMES-FIELD"});
+      // A DataField the MiningSchema does not list: lookup() resolves it
+      // (Q3, the implicit pass-through from the Document scope), so it is a
+      // field name of the document the term's name would shadow: warned.
+      expect("predictor-term-names-unlisted-datafield", pt_rule,
+             pmml(field("s", "string", "categorical") + field("x", "double") + field("y", "double") +
+                      field("z", "double"),
+                  "<RegressionModel functionName=\"regression\">\n<MiningSchema>" + mf("s") + mf("x") +
+                      mf("y", "usageType=\"target\"") +
+                      "</MiningSchema>\n<RegressionTable intercept=\"1\"><PredictorTerm name=\"z\" "
+                      "coefficient=\"1\">" +
+                      ref("x") + ref("x") + "</PredictorTerm></RegressionTable>\n</RegressionModel>\n"),
+             {"W-PREDICTOR-TERM-NAMES-FIELD"});
+      expect("predictor-term-own-name", pt_rule, term("name=\"x_squared\"", "", td(d)), {});
+      expect("predictor-term-no-name", pt_rule, term(""), {});
+    }
+
     const auto association = [](const std::string& body) {
       return pmml(field("a", "integer") + field("b", "integer") + field("c", "integer"),
                   "<AssociationModel functionName=\"associationRules\" numberOfTransactions=\"10\" "

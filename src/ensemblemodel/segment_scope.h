@@ -13,6 +13,7 @@
 
 #include "core/datadictionary.h"
 #include "core/internal_model.h"
+#include "core/load_section.h"
 #include "core/miningschema.h"
 #include "expression/expression.h"
 #include "output/outputfield.h"
@@ -72,15 +73,7 @@
 // that the scoring code keeps its layout but for a few hundred bytes. The
 // constructor of EnsembleModel calls bind_scope_steps only for a segment that
 // lists a name of other_fields.
-#if defined(__APPLE__) && defined(__MACH__)
-#define CPMML_LOAD_SECTION [[gnu::noinline, gnu::cold, gnu::section("__TEXT,__text_load,regular,pure_instructions")]]
-#elif defined(__GNUC__)
-// Elsewhere cold functions go to the compilers' own section for cold code
-// (.text.unlikely on ELF); only the Apple build is measured by the gate.
-#define CPMML_LOAD_SECTION [[gnu::noinline, gnu::cold]]
-#else
-#define CPMML_LOAD_SECTION
-#endif
+// CPMML_LOAD_SECTION is defined in core/load_section.h.
 
 // The expression of a step: the value of `field`'s slot through `field`'s
 // treatments.

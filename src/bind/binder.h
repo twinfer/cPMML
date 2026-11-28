@@ -69,6 +69,7 @@
 #include "fn/table.h"
 #include "bind/scope.h"
 #include "bind/typing.h"
+#include "core/load_section.h"
 #include "core/types/cast.h"
 #include "core/types/compare.h"
 #include "core/types/keys.h"
@@ -4329,6 +4330,37 @@ class Binder {
     return resolve(ctx, node, *v);
   }
 
+  // A PredictorTerm: its coefficient, its FieldRefs (references, numbers)
+  // and its name. P6.53 (B132): PredictorTerm@name names the term, no field
+  // (no reference: bind/evaluation_order.h kElementRules); Regression.html:
+  // it "should be unique from any other field names with the scope of this
+  // RegressionModel". A field of the scope: a name lookup() resolves from the
+  // term, or an OutputField of the model. Load code in a section of its own
+  // (core/load_section.h), so that the scoring code in __text keeps its
+  // instructions; the section's growth still moves __stubs and __TEXT,__const
+  // after it (design As built (P6.53), Gates).
+  CPMML_LOAD_SECTION void bind_predictor_term(Ctx& ctx, pugi::xml_node node) {
+    number_attr(ctx, node, "coefficient", true);
+    if (const auto name = attr(node, "name"))
+      if (lookup(node, *name, nullptr) || (ctx.model && ctx.model->outputs.find(*name) != ctx.model->outputs.end()))
+        add(Severity::Warning, code::kPredictorTermNamesField, ctx.model, node,
+            located(ctx, node,
+                    "name " + detail::quoted_escaped(*name) +
+                        " is the name of a field of the model's scope; it names the term, and that field is not "
+                        "read for it (Regression.html: the name \"should be unique from any other field names with "
+                        "the scope of this RegressionModel\")"));
+    for (pugi::xml_node c : node.children()) {
+      if (c.type() != pugi::node_element) continue;
+      if (std::string_view(c.name()) == "FieldRef")
+        // B38 (P6.8): the engine makes a string an invalid record.
+        require_numeric(ctx, c, bind_fieldref(ctx, c).field,
+                        "PredictorTerm multiplies numbers (Regression.html: \"The type of all fields referenced "
+                        "within PredictorTerm must be continuous\")");
+      else
+        visit_body(ctx, c);
+    }
+  }
+
   void visit_children(Ctx& ctx, pugi::xml_node node) {
     for (pugi::xml_node c : node.children())
       if (c.type() == pugi::node_element) visit_body(ctx, c);
@@ -4398,20 +4430,7 @@ class Binder {
       number_attr(ctx, node, "coefficient", true);
       return visit_children(ctx, node);
     }
-    if (n == "PredictorTerm") {
-      number_attr(ctx, node, "coefficient", true);
-      for (pugi::xml_node c : node.children()) {
-        if (c.type() != pugi::node_element) continue;
-        if (std::string_view(c.name()) == "FieldRef")
-          // B38 (P6.8): the engine makes a string an invalid record.
-          require_numeric(ctx, c, bind_fieldref(ctx, c).field,
-                          "PredictorTerm multiplies numbers (Regression.html: \"The type of all fields referenced "
-                          "within PredictorTerm must be continuous\")");
-        else
-          visit_body(ctx, c);
-      }
-      return;
-    }
+    if (n == "PredictorTerm") return bind_predictor_term(ctx, node);
     if (n == "NeuralInput" || n == "NeuralOutput") {
       for (pugi::xml_node c : node.children()) {
         if (c.type() != pugi::node_element) continue;
