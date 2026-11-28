@@ -6608,6 +6608,149 @@ static std::string at_x(const std::string& document, const std::string& x) {
   }
 }
 
+// Design item P6.63 (decision (28a), B141): one text, one reading. A
+// document category text with trailing blanks that one table writes twice
+// identically is read the same both times (lexical::without_trailing_blanks_distinct,
+// the MapValues guard in expression/mapvalues.h), so the table meets it as
+// it meets the same text written without blanks: a MapValues, a field's
+// CategoricalPredictors and a BayesInput's PairCounts refuse it
+// (E-KEY-DUPLICATE, the binder's report's message: test/bind_report.cc
+// p6.63-*); a DataField's Values read it as one Value written twice. Before
+// P6.63 the guard kept the second text as written, which no input equals
+// (the input has no trailing blank): the document loaded with one entry
+// silently unreachable. Distinct texts ("a" beside "a ", "a " beside "a\t")
+// keep the P6.6b guard (rule (4)): the later one keeps its text.
+static void blank_text_twice() {
+  const std::string mv_basis =
+      " (Transformations.html: \"it is an error if the table entries used for matching are not unique\"; one row "
+      "per key once typed: B42)";
+  CHECK(load_error(typed_doc(map_values("double", "s", {{"a ", "1"}, {"a ", "2"}}))) ==
+        "E-KEY-DUPLICATE: MapValues: InlineTable rows 1 and 2 name key <k>a </k> twice" + mv_basis);
+  CHECK(load_error(typed_doc(map_values("double", "s", {{"a ", "1"}, {"b", "5"}, {"a ", "2"}}))) ==
+        "E-KEY-DUPLICATE: MapValues: InlineTable rows 1 and 3 name key <k>a </k> twice" + mv_basis);
+  // "a\t" between the two keeps its text (distinct, the guard's), the third
+  // row is the first one's text again.
+  CHECK(load_error(typed_doc(map_values("double", "s", {{"a ", "1"}, {"a\t", "5"}, {"a ", "2"}}))) ==
+        "E-KEY-DUPLICATE: MapValues: InlineTable rows 1 and 3 name key <k>a </k> twice" + mv_basis);
+  // "a" written as such: the "a " rows keep their text (P6.6b), and they are
+  // one text twice, as before P6.63.
+  CHECK(load_error(typed_doc(map_values("double", "s", {{"a ", "1"}, {"a", "5"}, {"a ", "2"}}))) ==
+        "E-KEY-DUPLICATE: MapValues: InlineTable rows 1 and 3 name key <k>a </k> twice" + mv_basis);
+  CHECK(loads(typed_doc(map_values("double", "s", {{"a", "1"}, {"a ", "2"}}))));
+  CHECK(loads(typed_doc(map_values("double", "s", {{"a ", "1"}, {"a\t", "2"}}))));
+  CHECK(loads(typed_doc(map_values("double", "s", {{"a ", "1"}, {"b ", "2"}}))));
+  {
+    // Two columns: the integer cells 3 and 3.0 are one value (§3.4 K1), so
+    // the rows are one key twice, as the report reads them.
+    const std::string two = R"(<DerivedField name="x" optype="continuous" dataType="double"><MapValues outputColumn="v"><FieldColumnPair field="s" column="k"/><FieldColumnPair field="i" column="n"/><InlineTable><row><k>a </k><n>3</n><v>1</v></row><row><k>a </k><n>3.0</n><v>2</v></row></InlineTable></MapValues></DerivedField>)";
+    CHECK(load_error(typed_doc(two)) ==
+          "E-KEY-DUPLICATE: MapValues: InlineTable rows 1 and 2 name key <k>a </k> <n>3</n> twice (written <k>a "
+          "</k> <n>3</n> and <k>a </k> <n>3.0</n>)" + mv_basis);
+  }
+  // A CategoricalPredictor value of s written "a " twice.
+  const auto cps = [](const std::string& first, const std::string& second) {
+    return typed_doc("", R"(<CategoricalPredictor name="s" value=")" + first +
+                             R"(" coefficient="1"/><CategoricalPredictor name="s" value=")" + second +
+                             R"(" coefficient="2"/>)");
+  };
+  CHECK(load_error(cps("a ", "a ")) ==
+        "E-KEY-DUPLICATE: RegressionModel: RegressionTable 1 CategoricalPredictors 1 and 2 of field \"s\" name value "
+        "\"a \" twice (Regression.html: \"it must not have multiple CategoricalPredictors with the same pair of name "
+        "and value\"; one entry per value: P6.40, D88)");
+  CHECK(loads(cps("a", "a ")));
+  CHECK(loads(cps("a ", "b ")));
+  // A PairCounts value of s written "p " twice, also after an inline
+  // categorical string DerivedField (decided 2026-11-21, (h)).
+  const auto nb = [](const std::string& first, const std::string& second, bool derived) {
+    const std::string tv =
+        R"(<TargetValueCounts><TargetValueCount value="y1" count="2"/><TargetValueCount value="y2" count="3"/></TargetValueCounts>)";
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary><DataField name="s" optype="categorical" dataType="string"/>
+    <DataField name="y" optype="categorical" dataType="string"><Value value="y1"/><Value value="y2"/></DataField></DataDictionary>
+  <NaiveBayesModel functionName="classification" threshold="0.001">
+    <MiningSchema><MiningField name="s"/><MiningField name="y" usageType="target"/></MiningSchema>
+    <BayesInputs><BayesInput fieldName="s">)" +
+           std::string(derived ? R"(<DerivedField name="sd" optype="categorical" dataType="string"><FieldRef field="s"/></DerivedField>)"
+                               : "") +
+           R"(<PairCounts value=")" + first + R"(">)" + tv + R"(</PairCounts><PairCounts value=")" + second + R"(">)" + tv +
+           R"(</PairCounts></BayesInput></BayesInputs>
+    <BayesOutput fieldName="y"><TargetValueCounts><TargetValueCount value="y1" count="4"/><TargetValueCount value="y2" count="6"/></TargetValueCounts></BayesOutput>
+  </NaiveBayesModel>
+</PMML>)";
+  };
+  const std::string pc_twice =
+      "E-KEY-DUPLICATE: NaiveBayesModel: BayesInput \"s\" has two PairCounts for value \"p\" (NaiveBayes.html: \"for "
+      "each value Iij of that field, an element PairCounts lists, for each value Tk of the target field, the number "
+      "of occurrences of that predictor value jointly with that target value\", one PairCounts per value; P6.34, "
+      "D82)";
+  CHECK(load_error(nb("p ", "p ", false)) == pc_twice);
+  CHECK(load_error(nb("p ", "p ", true)) == pc_twice);
+  CHECK(loads(nb("p", "p ", false)));
+  CHECK(loads(nb("p", "p ", true)));
+  // A DataField's Values: "a " valid and "a " invalid (or missing) are read
+  // as "a" and "a", as the same document written without the blanks reads
+  // them (an input "a" is invalid, or missing; before P6.63 the second Value
+  // kept "a ", which no input equals, so "a" was valid). The same Value twice
+  // is one Value, as before.
+  const auto values = [](const std::string& values_xml) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary><DataField name="s" optype="categorical" dataType="string">)" +
+           values_xml + R"(</DataField><DataField name="y" optype="continuous" dataType="double"/></DataDictionary>
+  <RegressionModel functionName="regression">
+    <MiningSchema><MiningField name="s" invalidValueTreatment="returnInvalid"/><MiningField name="y" usageType="target"/></MiningSchema>
+    <RegressionTable intercept="1"><CategoricalPredictor name="s" value="a" coefficient="10"/></RegressionTable>
+  </RegressionModel>
+</PMML>)";
+  };
+  const auto score = [](const cpmml::Model& model, const std::string& s) {
+    cpmml::Input input;
+    input["s"] = s;
+    try {
+      return model.evaluate(input).as_string();
+    } catch (const cpmml::InvalidValueException&) {
+      return std::string("INVALID");
+    }
+  };
+  for (const std::string blank : {"", " "}) {
+    const cpmml::Model twice = load(values(R"(<Value value="a)" + blank + R"("/><Value value="b"/><Value value="a)" +
+                                           blank + R"("/>)"));
+    CHECK(score(twice, "a") == "11.0" && score(twice, "a ") == "11.0" && score(twice, "b") == "1.0");
+    const cpmml::Model invalid = load(values(R"(<Value value="a)" + blank + R"("/><Value value="b"/><Value value="a)" +
+                                             blank + R"(" property="invalid"/>)"));
+    CHECK(score(invalid, "a") == "INVALID" && score(invalid, "a ") == "INVALID" && score(invalid, "b") == "1.0");
+    const cpmml::Model missing = load(values(R"(<Value value="a)" + blank + R"("/><Value value="b"/><Value value="a)" +
+                                             blank + R"(" property="missing"/>)"));
+    CHECK(score(missing, "a") == "1.0" && score(missing, "a ") == "1.0" && score(missing, "b") == "1.0");
+  }
+  {
+    // Distinct texts: "a" valid and "a " invalid keep the guard ("a " kept).
+    const cpmml::Model distinct =
+        load(values(R"(<Value value="a"/><Value value="b"/><Value value="a " property="invalid"/>)"));
+    CHECK(score(distinct, "a") == "11.0" && score(distinct, "a ") == "11.0");
+  }
+}
+
+// Design item P6.63 (decision (28b)): E-KEY-NAN has one rule and one message
+// per site, the binder's report's too (bind::is_nan_key_text,
+// mapvalues_nan_key_message, simple_set_nan_member_message; test/bind_report.cc
+// p6.63-nan-*): the row's position and its cell as written; the member's
+// position and text.
+static void nan_key_messages() {
+  const std::string basis = ", which matches no input (§2.7, D26: a NaN key is a load error)";
+  CHECK(load_error(typed_doc(map_values("double", "d", {{"1", "1"}, {"NaN", "2"}}))) ==
+        "E-KEY-NAN: MapValues: InlineTable row 2 has the key cell <k>NaN</k>, a NaN" + basis);
+  CHECK(load_error(typed_doc(map_values("double", "i", {{"NaN", "1"}}))) ==
+        "E-KEY-NAN: MapValues: InlineTable row 1 has the key cell <k>NaN</k>, a NaN" + basis);
+  CHECK(load_error(typed_doc(map_values("double", "f", {{"1", "1"}, {"3", "2"}, {" NaN ", "2"}}))) ==
+        "E-KEY-NAN: MapValues: InlineTable row 3 has the key cell <k> NaN </k>, a NaN" + basis);
+  CHECK(load_error(set_tree("d", "1 NaN 3")) ==
+        "E-KEY-NAN: SimpleSetPredicate field=\"d\": Array member 2 \"NaN\" is NaN" + basis);
+  CHECK(load_error(set_tree("d", "NaN 2 NaN")) ==
+        "E-KEY-NAN: SimpleSetPredicate field=\"d\": Array member 1 \"NaN\" is NaN" + basis);
+}
+
 static void approved_load_errors() {
   // (1) MultipleModels.html: "For the first seven combination methods the
   // models in all segments must have the same target variable"; sum and
@@ -6950,6 +7093,8 @@ int main() {
   neural_network_targets();
   duplicate_entries();
   approved_load_errors();
+  blank_text_twice();
+  nan_key_messages();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;

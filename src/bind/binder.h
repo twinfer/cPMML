@@ -1046,6 +1046,39 @@ class OneRowPerKey {
   Map first_;
 };
 
+// Design item P6.63 (decision (28b), decided 2026-11-28 after P6.62):
+// E-KEY-NAN, one rule and one message per site, called by the engine
+// (expression/mapvalues.h, core/predicatebuilder.h) and the binder's report
+// (Binder::bind_mapvalues, bind_set_predicate), P6.62 style: the engine
+// throws "E-KEY-NAN: <message>", the report gives E-KEY-NAN with the same
+// message. §2.7 / D26: "A NaN key is a load error (it can match nothing)"
+// (the spec is silent; JPMML 1.7.7 loads such a key, which never matches).
+// The rule: a key text of a field of a numeric type (integer, float,
+// double) that is an xs:double NaN literal (XML Schema Part 2 §3.2.5.1:
+// "not-a-number [has the] lexical representation NaN"; whiteSpace collapse;
+// an integer field's text is read by §3.4 K1 rule 2, an xs:double literal).
+// A string or boolean field has no NaN.
+inline bool is_nan_key_text(std::string_view text, std::optional<TypeId> type) {
+  if (type != TypeId::Integer && type != TypeId::Float && type != TypeId::Double) return false;
+  double d = 0;
+  return lexical::parse_double(text, d) && std::isnan(d);
+}
+// MapValues: the row at `position` among the InlineTable's rows (from 1),
+// whose cell of the FieldColumnPair column `column` is a NaN key (the first
+// such column of the row). The cell is named as written.
+inline std::string mapvalues_nan_key_message(std::size_t position, pugi::xml_node row, std::string_view column) {
+  const std::string quoted = detail::quoted_escaped(xml::text(row.child(std::string(column).c_str())));
+  return "MapValues: InlineTable row " + std::to_string(position) + " has the key cell <" + std::string(column) + ">" +
+         quoted.substr(1, quoted.size() - 2) + "</" + std::string(column) +
+         ">, a NaN, which matches no input (§2.7, D26: a NaN key is a load error)";
+}
+// SimpleSetPredicate: the Array member at `index` (from 1, as the Array's
+// tokenizer splits it), `member` as written, of the predicate on `field`.
+inline std::string simple_set_nan_member_message(std::string_view field, std::size_t index, std::string_view member) {
+  return "SimpleSetPredicate field=" + detail::quoted_escaped(field) + ": Array member " + std::to_string(index) + " " +
+         detail::quoted_escaped(member) + " is NaN, which matches no input (§2.7, D26: a NaN key is a load error)";
+}
+
 // Design items P6.31 (B85, D70) and P6.34 (B96, B97, D80, D81): one entry
 // per class in a NaiveBayesModel's TargetValueCounts and TargetValueStats,
 // a class being a value of the target (its identity: class_label_text for a
@@ -3199,14 +3232,13 @@ class Binder {
     for (const Column& c : keys) columns.push_back(c.column);
     OneRowPerKey<std::unordered_map<std::vector<types::Value>, FirstRow, KeyVecHash, KeyVecEqual>> seen(columns);
     for (const Row& r : rows) {
-      bool nan = false;
-      for (const auto& v : r.key) {
-        const auto* d = std::get_if<types::Double>(&v);
-        const auto* f = std::get_if<types::Float>(&v);
-        if ((d && std::isnan(d->v)) || (f && std::isnan(f->v))) nan = true;
-      }
-      if (nan) {
-        error(code::kKeyNaN, ctx, r.node, "a NaN key matches no input (§2.7, D26: a NaN key is a load error)");
+      // P6.63 (decision (28b)): the engine's rule and message
+      // (is_nan_key_text, mapvalues_nan_key_message), at the row's line.
+      const auto nan = std::find_if(keys.begin(), keys.end(), [&](const Column& c) {
+        return is_nan_key_text(xml::text(r.node.child(c.column.c_str())), c.field ? c.field->type.type : std::nullopt);
+      });
+      if (nan != keys.end()) {
+        error(code::kKeyNaN, ctx, r.node, mapvalues_nan_key_message(r.position, r.node, nan->column));
         continue;
       }
       if (const auto twice = seen.add(r.key, r.node, r.position)) error(code::kKeyDuplicate, ctx, r.node, *twice);
@@ -3628,11 +3660,10 @@ class Binder {
           document_value(ctx, array, b->type.type, member, "Array member " + std::to_string(index), b, &v);
       category_blanks(ctx, array, b, member, "SimpleSetPredicate Array member " + std::to_string(index));
       if (!vt) continue;
-      const auto* d = std::get_if<types::Double>(&v);
-      const auto* fl = std::get_if<types::Float>(&v);
-      if ((d && std::isnan(d->v)) || (fl && std::isnan(fl->v)))
-        error(code::kKeyNaN, ctx, array,
-              "Array member " + std::to_string(index) + " is NaN, which matches no input (§2.7, D26)");
+      // P6.63 (decision (28b)): the engine's rule and message
+      // (is_nan_key_text, simple_set_nan_member_message), at the Array's line.
+      if (is_nan_key_text(member, b->type.type))
+        error(code::kKeyNaN, ctx, array, simple_set_nan_member_message(*f, index, member));
     }
   }
 

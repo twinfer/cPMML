@@ -146,13 +146,15 @@ void check(bool cond, const std::string& what, const std::string& rule) {
 
 // The engine's E-KEY-DUPLICATE load error in the report (P6.61): a
 // diagnostic of that code at `line` whose message ends with the engine's
-// message `text` (after the binder's location prefix).
-void engine_message(const std::string& name, const std::string& doc, std::uint32_t line, const std::string& text) {
+// message `text` (after the binder's location prefix). P6.63: `code` names
+// another load error the two share (E-KEY-NAN).
+void engine_message(const std::string& name, const std::string& doc, std::uint32_t line, const std::string& text,
+                    std::string_view code = "E-KEY-DUPLICATE") {
   const Binder b(doc);
   bool found = false;
   for (const Diagnostic& d : b.diagnostics().all()) {
     const std::string message(d.message);
-    if (d.code == "E-KEY-DUPLICATE" && d.line == line && message.size() >= text.size() + 2 &&
+    if (d.code == code && d.line == line && message.size() >= text.size() + 2 &&
         message.compare(message.size() - text.size() - 2, std::string::npos, ": " + text) == 0)
       found = true;
   }
@@ -2106,6 +2108,85 @@ void rule_cases() {
         // Ids are xs:string: "R1" and "R1 " are two; two rules without id two.
         const std::string doc = rules_doc(as_rule("id=\"R1\"") + as_rule("id=\"R1 \"") + as_rule("") + as_rule(""));
         expect("p6.62-rule-ok", id_rule, doc, {});
+      }
+    }
+    // ---- Design item P6.63 (decision (28a), B141): one text, one reading.
+    // A key or value text with trailing blanks of a categorical string input
+    // written twice identically is one text twice, in the engine as in the
+    // report (lexical::without_trailing_blanks_distinct; the MapValues guard;
+    // the engine's side: test/strict_parse.cc blank_text_twice). Distinct
+    // texts keep the P6.6b guard. (28b): E-KEY-NAN, one rule and one message
+    // per site (bind::is_nan_key_text).
+    {
+      const auto line_at = [](const std::string& doc, const std::string& marker) {
+        return static_cast<std::uint32_t>(1 + std::count(doc.begin(), doc.begin() + doc.find(marker), '\n'));
+      };
+      const std::string map_rule =
+          "Transformations.html (MapValues): \"it is an error if the table entries used for matching are not "
+          "unique\" (B42); one text, one reading (P6.63, B141)";
+      const auto map_doc = [](const std::string& field, const std::string& rows) {
+        return pmml(kNum, td(derived("u", "string",
+                                     "<MapValues outputColumn=\"out\"><FieldColumnPair field=\"" + field +
+                                         "\" column=\"in\"/><InlineTable>\n" + rows + "</InlineTable></MapValues>",
+                                     "categorical")) +
+                              regression(kMining));
+      };
+      const auto map_row = [](const std::string& in, const std::string& out) {
+        return "<row><in>" + in + "</in><out>" + out + "</out></row>\n";
+      };
+      const std::string mv_basis =
+          " (Transformations.html: \"it is an error if the table entries used for matching are not unique\"; one "
+          "row per key once typed: B42)";
+      {
+        const std::string doc = map_doc("s", map_row("a ", "r1") + map_row("b", "r2") + map_row("a ", "r3"));
+        expect("p6.63-mapvalues-blank-twice", map_rule, doc,
+               {"W-CATEGORY-TRAILING-BLANKS", "W-CATEGORY-TRAILING-BLANKS", "E-KEY-DUPLICATE"});
+        engine_message("p6.63-mapvalues-blank-twice", doc, line_at(doc, "r3"),
+                       "MapValues: InlineTable rows 1 and 3 name key <in>a </in> twice" + mv_basis);
+      }
+      {
+        const std::string doc = map_doc("s", map_row("a", "r1") + map_row("a ", "r2") + map_row("a\t", "r3"));
+        expect("p6.63-mapvalues-blank-distinct", map_rule, doc,
+               {"W-CATEGORY-TRAILING-BLANKS", "W-CATEGORY-TRAILING-BLANKS"});
+      }
+      const std::string cp_rule =
+          "Regression.html: \"it must not have multiple CategoricalPredictors with the same pair of name and value\" "
+          "(P6.40); one text, one reading (P6.63, B141)";
+      const auto cp_doc = [](const std::string& first, const std::string& second) {
+        return pmml(kNum, "<RegressionModel modelName=\"m\" functionName=\"regression\">\n<MiningSchema>" + kMining +
+                              "</MiningSchema>\n<RegressionTable intercept=\"0\">\n<CategoricalPredictor name=\"s\" "
+                              "value=\"" +
+                              first + "\" coefficient=\"1\"/>\n<CategoricalPredictor name=\"s\" value=\"" + second +
+                              "\" coefficient=\"2\"/>\n</RegressionTable>\n</RegressionModel>\n");
+      };
+      {
+        const std::string doc = cp_doc("a ", "a ");
+        expect("p6.63-cp-blank-twice", cp_rule, doc,
+               {"W-CATEGORY-TRAILING-BLANKS", "W-CATEGORY-TRAILING-BLANKS", "E-KEY-DUPLICATE"});
+        engine_message("p6.63-cp-blank-twice", doc, line_at(doc, "coefficient=\"2\""),
+                       "RegressionModel: RegressionTable 1 CategoricalPredictors 1 and 2 of field \"s\" name value "
+                       "\"a \" twice (Regression.html: \"it must not have multiple CategoricalPredictors with the "
+                       "same pair of name and value\"; one entry per value: P6.40, D88)");
+      }
+      expect("p6.63-cp-blank-distinct", cp_rule, cp_doc("a", "a "), {"W-CATEGORY-TRAILING-BLANKS"});
+      const std::string nan_rule = "§2.7, D26: a NaN key is a load error; one rule, one message (P6.63, (28b))";
+      {
+        const std::string doc = map_doc("x", map_row("1", "r1") + map_row("NaN", "r2"));
+        expect("p6.63-nan-mapvalues", nan_rule, doc, {"E-KEY-NAN"});
+        engine_message("p6.63-nan-mapvalues", doc, line_at(doc, "r2"),
+                       "MapValues: InlineTable row 2 has the key cell <in>NaN</in>, a NaN, which matches no input "
+                       "(§2.7, D26: a NaN key is a load error)",
+                       "E-KEY-NAN");
+      }
+      {
+        const std::string doc = pmml(kNum, tree(kTree,
+                                                "<SimpleSetPredicate field=\"x\" booleanOperator=\"isIn\">\n<Array "
+                                                "type=\"real\">1 NaN</Array></SimpleSetPredicate>"));
+        expect("p6.63-nan-set", nan_rule, doc, {"E-KEY-NAN"});
+        engine_message("p6.63-nan-set", doc, line_at(doc, "<Array"),
+                       "SimpleSetPredicate field=\"x\": Array member 2 \"NaN\" is NaN, which matches no input (§2.7, "
+                       "D26: a NaN key is a load error)",
+                       "E-KEY-NAN");
       }
     }
     {

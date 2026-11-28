@@ -1094,11 +1094,10 @@ inline ::Value number_constant(const XmlNode& node, const std::string& name, con
 
 // §2.7 / D26: "A NaN key is a load error (it can match nothing)". A key of a
 // numeric field whose text is an xs:double NaN (rule 1 for float and double,
-// rule 2 for integer).
+// rule 2 for integer). P6.63 (decision (28b)): the rule is binder.h
+// is_nan_key_text, the binder's report's too.
 inline bool is_nan_key(const std::string& text, const DataType& field_type) {
-  if (field_type == DataType::DataTypeValue::STRING || field_type == DataType::DataTypeValue::BOOLEAN) return false;
-  double d = 0;
-  return lexical::parse_double(text, d) && std::isnan(d);
+  return is_nan_key_text(text, type_id(field_type));
 }
 
 // ---------------------------------------------------------------- node types (P2.4)

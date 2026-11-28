@@ -125,11 +125,14 @@ class PredicateBuilder {
         // §2.7 / D26: a NaN member "can match nothing", so it is a load error,
         // for any number of members (the linear path must give the hashed
         // path's answers). JPMML 1.7.7 loads it.
-        for (const auto& v : values)
-          if (cpmml::bind::is_nan_key(v, datatype))
-            throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyNaN) + ": SimpleSetPredicate field=\"" +
-                                          node.required_attribute("field") +
-                                          "\": a NaN member matches no input (§2.7, D26: a NaN key is a load error)");
+        // P6.63 (decision (28b)): the rule and its message are
+        // bind::is_nan_key_text and bind::simple_set_nan_member_message, the
+        // binder's report's too (Binder::bind_set_predicate).
+        for (std::size_t i = 0; i < values.size(); i++)
+          if (cpmml::bind::is_nan_key(values[i], datatype))
+            throw cpmml::ParsingException(
+                std::string(cpmml::bind::code::kKeyNaN) + ": " +
+                cpmml::bind::simple_set_nan_member_message(node.required_attribute("field"), i + 1, values[i]));
         std::vector<Value> members;
         members.reserve(values.size());
         // P6.6b: as the SimplePredicate's value.

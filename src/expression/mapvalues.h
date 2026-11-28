@@ -119,7 +119,12 @@ class MapValues : public Expression {
     // (as written, or as an earlier row read it) keeps its key as written,
     // which no input can equal (the input has no trailing blank), and the
     // document keeps loading. The binder warns of every such cell
-    // (W-CATEGORY-TRAILING-BLANKS).
+    // (W-CATEGORY-TRAILING-BLANKS). One text, one reading (design item
+    // P6.63, decision (28a), B141, as lexical::without_trailing_blanks_distinct):
+    // a row whose key an earlier row writes identically (once typed) is read
+    // as that row was, so two rows <in>a </in> are one key twice,
+    // E-KEY-DUPLICATE (OneRowPerKey, the report's rule and message); before
+    // P6.63 the second kept "a " as written, a row no input reaches.
     // trims[c]: column c is a categorical string input's with a key cell
     // that ends in a blank (the scope is asked only then).
     std::vector<bool> trims(columns.size(), false);
@@ -147,17 +152,22 @@ class MapValues : public Expression {
       return typed;
     };
     std::set<std::vector<double>> written;  // every row's key as written (P6.6b)
+    // P6.63: the reading (typed key, tree_table keys) of the first row that
+    // wrote each key, by its key as written.
+    std::map<std::vector<double>, std::pair<std::vector<double>, std::vector<double>>> read_as;
     if (any_trim)
       for (const auto& n : raw_node.get_child("InlineTable").get_childs("row"))
         written.insert(key_of(n, false, nullptr));
     std::size_t position = 0;  // the row's, among the InlineTable's rows, from 1
     for (const auto& n : raw_node.get_child("InlineTable").get_childs("row")) {
       ++position;
+      // P6.63 (decision (28b)): the rule and its message are
+      // bind::is_nan_key_text and bind::mapvalues_nan_key_message, the
+      // binder's report's too (Binder::bind_mapvalues).
       for (const auto& column : columns)
         if (cpmml::bind::is_nan_key(n.get_child(column).value(), column_types.at(column)))
-          throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyNaN) + ": MapValues row <" + column +
-                                        ">NaN</" + column +
-                                        ">: a NaN key matches no input (§2.7, D26: a NaN key is a load error)");
+          throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyNaN) + ": " +
+                                        cpmml::bind::mapvalues_nan_key_message(position, n.xml(), column));
       // Keys must carry the same datatype as the field they are compared
       // against at lookup time: with an inferred type, a numeric-looking
       // category like "1" becomes the number 1 while the sample carries the
@@ -166,9 +176,15 @@ class MapValues : public Expression {
       std::vector<double> typed = key_of(n, any_trim, &keys);
       if (any_trim) {
         std::vector<double> as_written = key_of(n, false, nullptr);
-        if (typed != as_written && (written.count(typed) > 0 || seen.contains(typed))) {
-          keys.clear();
-          typed = key_of(n, false, &keys);
+        if (const auto first = read_as.find(as_written); first != read_as.end()) {
+          typed = first->second.first;
+          keys = first->second.second;
+        } else {
+          if (typed != as_written && (written.count(typed) > 0 || seen.contains(typed))) {
+            keys.clear();
+            typed = key_of(n, false, &keys);
+          }
+          read_as.emplace(std::move(as_written), std::make_pair(typed, keys));
         }
       }
       if (const auto twice = seen.add(std::move(typed), n.xml(), position))

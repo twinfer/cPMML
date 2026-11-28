@@ -257,6 +257,32 @@ git clone https://github.com/AmadeusITGroup/cPMML.git && cd cPMML && install.bat
 
 ## Changelog
 
+### Changed: these documents no longer load (one category text with trailing blanks written twice)
+
+A category text written with trailing blanks (which DataDictionary.html
+forbids: "categorical values in PMML must not have trailing blanks") is read
+without them where the input it is compared with is a categorical string.
+When one table writes such a text twice identically, both are now read the
+same way, so the table meets the text twice as it would without the blanks:
+
+- a MapValues whose InlineTable has two rows with one key cell written
+  `<in>a </in>` (and the other cells one value) no longer loads
+  (E-KEY-DUPLICATE, "MapValues: InlineTable rows 1 and 2 name key <in>a
+  </in> twice ..."): it loaded and the second row could match no input;
+- a RegressionTable with two CategoricalPredictors of one field whose value
+  is written `a ` twice, and a BayesInput with two PairCounts whose value is
+  written `p ` twice, no longer load (E-KEY-DUPLICATE): they loaded and the
+  second entry was never used;
+- a DataField whose Values list `a ` twice with different properties
+  (`valid` and `invalid`, or `valid` and `missing`) treats the input `a` as
+  the same document written without the blanks does (invalid, or missing);
+  the second Value used to match no input.
+
+Two texts that differ (`a` beside `a `, `a ` beside `a<tab>`) are read as
+before. The E-KEY-NAN load error (a NaN MapValues key or SimpleSetPredicate
+Array member) names the row and its cell as written, or the member's
+position and text, in the same words as the binder's report.
+
 ### Changed: a segment's ordinal target; a second target's Target that cannot be built
 
 - A classification RegressionModel inside a Segment reads whether its

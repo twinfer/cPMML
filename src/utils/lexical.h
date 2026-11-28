@@ -87,13 +87,27 @@ constexpr bool has_trailing_blank(std::string_view text) { return !text.empty() 
 // keeps its text, which no input can equal (a categorical string input has
 // no trailing blank). So a document that writes both "a" and "a " keeps one
 // entry per text, and "a" is the entry both inputs "a" and "a " match.
+//
+// One text, one reading (design item P6.63, decision (28a), B141): a text an
+// earlier entry writes identically is read as that entry is, so the table
+// meets one text twice as it meets it written without blanks ("a " twice is
+// "a" twice: E-KEY-DUPLICATE where the table has one entry per key). Before
+// P6.63 the guard kept the second "a " as written, an entry no input can
+// reach, silently.
 inline std::vector<std::string> without_trailing_blanks_distinct(std::vector<std::string> texts) {
   if (std::none_of(texts.begin(), texts.end(), [](const std::string& t) { return has_trailing_blank(t); }))
     return texts;
   const std::vector<std::string> written = texts;
   std::vector<std::string> given;
   given.reserve(texts.size());
-  for (std::string& text : texts) {
+  for (std::size_t i = 0; i < texts.size(); i++) {
+    std::string& text = texts[i];
+    const auto earlier = std::find(written.begin(), written.begin() + static_cast<std::ptrdiff_t>(i), written[i]);
+    if (earlier != written.begin() + static_cast<std::ptrdiff_t>(i)) {
+      text = given[static_cast<std::size_t>(earlier - written.begin())];
+      given.push_back(text);
+      continue;
+    }
     const std::string_view shortened = without_trailing_blanks(text);
     if (shortened.size() != text.size() && std::find(written.begin(), written.end(), shortened) == written.end() &&
         std::find(given.begin(), given.end(), shortened) == given.end())
