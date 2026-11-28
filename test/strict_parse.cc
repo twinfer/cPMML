@@ -887,6 +887,15 @@ static void document_text() {
     CHECK(contains(error, "E-KEY-DUPLICATE"));
   }
   CHECK(load_error(typed_doc(map_values("double", "s", {{"1", "1"}, {"1.0", "2"}}))).empty());  // two strings
+  // Design item P6.62 (decision (27a)): the message is the binder's report's
+  // (bind::OneRowPerKey, test/bind_report.cc p6.62-mapvalues-*): both rows
+  // by position, both keys as written, the spec text.
+  CHECK(contains(load_error(typed_doc(map_values("double", "i", {{"1", "1"}, {"3", "1"}, {"3.0", "2"}}))),
+                 "E-KEY-DUPLICATE: MapValues: InlineTable rows 2 and 3 name key <k>3</k> twice (written <k>3</k> "
+                 "and <k>3.0</k>) (Transformations.html: \"it is an error if the table entries used for matching are "
+                 "not unique\"; one row per key once typed: B42)"));
+  CHECK(contains(load_error(typed_doc(map_values("double", "s", {{"a", "1"}, {"a", "2"}}))),
+                 "E-KEY-DUPLICATE: MapValues: InlineTable rows 1 and 2 name key <k>a</k> twice (Transformations.html"));
   CHECK(load_error(typed_doc(map_values("double", "d", {{"0.1", "1"}, {"0.10000000149011612", "2"}}))).empty());
 
   // MapValues and Discretize values are of their own dataType, else of the
@@ -6750,17 +6759,24 @@ static void approved_load_errors() {
     // One rule written twice: one id twice.
     CHECK(rule_id_twice(load_error(association(items, itemsets, r1 + r1, basket)),
                         "AssociationRules 1 and 2 name id \"R1\" twice"));
+    // Design item P6.62 (decision (27a)): the message is the binder's
+    // report's (bind::OneRulePerId, test/bind_report.cc
+    // p6.62-rule-*): both rules, the id, which one has no id, the spec text.
+    CHECK(contains(load_error(association(items, itemsets, r1 + r1, basket)),
+                   "E-KEY-DUPLICATE: AssociationModel: AssociationRules 1 and 2 name id \"R1\" twice "
+                   "(AssociationRules.html: id \"An identification to uniquely identify an association rule\"; one "
+                   "element per id: P6.56, decision (23a))"));
     // A rule without id has its position as its id (entityId).
     CHECK(rule_id_twice(
         load_error(association(
             items, itemsets, rule(R"(antecedent="A" consequent="C")") + rule(R"(id="1" antecedent="B" consequent="C")"),
             basket)),
-        "AssociationRules 1 and 2 name id \"1\" twice"));
+        "AssociationRules 1 and 2 name id \"1\" twice (rule 1 has no id: its position) (AssociationRules.html"));
     CHECK(rule_id_twice(
         load_error(association(
             items, itemsets,
             r1 + rule(R"(id="3" antecedent="A" consequent="C")") + rule(R"(antecedent="B" consequent="C")"), basket)),
-        "AssociationRules 2 and 3 name id \"3\" twice"));
+        "AssociationRules 2 and 3 name id \"3\" twice (rule 3 has no id: its position) (AssociationRules.html"));
     // Ids are xs:string: "R1" and "R1 " are two ids; two rules without id
     // are rules 1 and 2; one antecedent and consequent under two ids is two
     // rules (the spec does not constrain it).

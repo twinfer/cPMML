@@ -730,19 +730,6 @@ inline bool same_target_class(std::string_view a, std::string_view b, const Data
 // the PCells of one parameter (GeneralRegression.html, its own check);
 // NaiveBayes keeps its own messages (P6.34, D80-D82) for the same rule. One
 // comparison per pair, no allocation unless it throws.
-// The message of every "one entry per value" load error (P6.39, P6.40):
-// `entries` names the two entries ("RegressionModel: RegressionTables 1 and
-// 2"), `noun` what they name ("class", "value"), `of` the field when the
-// message names it (` of target "y"`), `first` and `second` the two texts
-// as written; `rule` is the design rule the error enforces.
-[[noreturn]] [[gnu::cold]] inline void throw_entry_twice(const std::string& entries, std::string_view noun,
-                                                         std::string_view first, std::string_view second,
-                                                         std::string_view of, std::string_view basis,
-                                                         std::string_view rule) {
-  throw cpmml::ParsingException(std::string(code::kKeyDuplicate) + ": " +
-                                entry_twice_message(entries, noun, first, second, of, basis, rule));
-}
-
 // P6.61: the rule is binder.h classes_twice, the binder's report's too
 // (Binder::report_engine_entries).
 template <typename Entries, typename TextOf, typename TableName>

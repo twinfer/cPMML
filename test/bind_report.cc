@@ -2014,6 +2014,100 @@ void rule_cases() {
 )P");
       expect("engine-entry-as-ok", rule, doc, {});
     }
+    // ---- Design item P6.62 (decision (27a)): MapValues rows of one key
+    // (B42) and AssociationRules of one id (P6.56), which the engine and the
+    // report both raised in their own words, have one rule and one message
+    // (bind::OneRowPerKey, bind::OneRulePerId; the engine's side:
+    // test/strict_parse.cc, the same texts), at the later entry's line.
+    {
+      // The line of the first occurrence of `marker` in `doc`, from 1.
+      const auto line_at = [](const std::string& doc, const std::string& marker) {
+        return static_cast<std::uint32_t>(1 + std::count(doc.begin(), doc.begin() + doc.find(marker), '\n'));
+      };
+      const std::string map_rule =
+          "Transformations.html (MapValues): \"it is an error if the table entries used for matching are not "
+          "unique\" (B42; P6.62)";
+      const auto map_doc = [](const std::string& field, const std::string& rows) {
+        return pmml(kNum, td(derived("u", "string",
+                                     "<MapValues outputColumn=\"out\"><FieldColumnPair field=\"" + field +
+                                         "\" column=\"in\"/><FieldColumnPair field=\"s\" column=\"t\"/>"
+                                         "<InlineTable>\n" +
+                                         rows + "</InlineTable></MapValues>",
+                                     "categorical")) +
+                              regression(kMining));
+      };
+      const auto map_row = [](const std::string& in, const std::string& t, const std::string& out) {
+        return "<row><in>" + in + "</in><t>" + t + "</t><out>" + out + "</out></row>\n";
+      };
+      {
+        const std::string doc = map_doc("i", map_row("1", "a", "r1") + map_row("3", "a", "r2") +
+                                                 map_row("3.0", "a", "r3"));
+        expect("p6.62-mapvalues-typed", map_rule, doc, {"W-TEXT-WIDENED", "E-KEY-DUPLICATE"});
+        engine_message("p6.62-mapvalues-typed", doc, line_at(doc, "r3"),
+                       "MapValues: InlineTable rows 2 and 3 name key <in>3</in> <t>a</t> twice (written <in>3</in> "
+                       "<t>a</t> and <in>3.0</in> <t>a</t>) (Transformations.html: \"it is an error if the table "
+                       "entries used for matching are not unique\"; one row per key once typed: B42)");
+      }
+      {
+        const std::string doc = map_doc("s", map_row("x", "a", "r1") + map_row("x", "b", "r2") +
+                                                 map_row("y", "a", "r3") + map_row("x", "b", "r4"));
+        expect("p6.62-mapvalues-same", map_rule, doc, {"E-KEY-DUPLICATE"});
+        engine_message("p6.62-mapvalues-same", doc, line_at(doc, "r4"),
+                       "MapValues: InlineTable rows 2 and 4 name key <in>x</in> <t>b</t> twice (Transformations.html: "
+                       "\"it is an error if the table entries used for matching are not unique\"; one row per key "
+                       "once typed: B42)");
+      }
+      {
+        // One column differs: two keys.
+        const std::string doc = map_doc("s", map_row("x", "a", "r1") + map_row("x", "b", "r2"));
+        expect("p6.62-mapvalues-ok", map_rule, doc, {});
+      }
+      const std::string id_rule =
+          "AssociationRules.html: AssociationRule@id \"An identification to uniquely identify an association rule\" "
+          "(P6.56, decision (23a); P6.62)";
+      const auto rules_doc = [](const std::string& rules) {
+        return pmml(R"P(<DataField name="item" optype="categorical" dataType="string"></DataField>
+)P", R"P(<AssociationModel functionName="associationRules" numberOfTransactions="2" minimumSupport="0.1" minimumConfidence="0.1" numberOfItems="2" numberOfItemsets="2" numberOfRules="2"><MiningSchema><MiningField name="item"/></MiningSchema>
+<Item id="1" value="a"/>
+<Item id="2" value="b"/>
+<Itemset id="s1"><ItemRef itemRef="1"/></Itemset>
+<Itemset id="s2"><ItemRef itemRef="2"/></Itemset>
+)P" + rules + "</AssociationModel>\n");
+      };
+      const auto as_rule = [](const std::string& attributes) {
+        return "<AssociationRule " + attributes + " antecedent=\"s1\" consequent=\"s2\" support=\"0.5\" "
+               "confidence=\"0.5\"/>\n";
+      };
+      const std::string basis =
+          " (AssociationRules.html: id \"An identification to uniquely identify an association rule\"; one element "
+          "per id: P6.56, decision (23a))";
+      {
+        const std::string doc = rules_doc(as_rule("id=\"R1\"") + as_rule("id=\"R2\"") + as_rule("id=\"R1\""));
+        expect("p6.62-rule-twice", id_rule, doc, {"E-KEY-DUPLICATE"});
+        engine_message("p6.62-rule-twice", doc, line_at(doc, "<AssociationRule id=\"R1\"") + 2,
+                       "AssociationModel: AssociationRules 1 and 3 name id \"R1\" twice" + basis);
+      }
+      {
+        // A rule without id is known by its position (entityId).
+        const std::string doc = rules_doc(as_rule("") + as_rule("id=\"1\""));
+        expect("p6.62-rule-positional-first", id_rule, doc, {"E-KEY-DUPLICATE"});
+        engine_message("p6.62-rule-positional-first", doc, line_at(doc, "id=\"1\" antecedent"),
+                       "AssociationModel: AssociationRules 1 and 2 name id \"1\" twice (rule 1 has no id: its "
+                       "position)" + basis);
+      }
+      {
+        const std::string doc = rules_doc(as_rule("id=\"2\"") + as_rule(""));
+        expect("p6.62-rule-positional-later", id_rule, doc, {"E-KEY-DUPLICATE"});
+        engine_message("p6.62-rule-positional-later", doc, line_at(doc, "id=\"2\" antecedent") + 1,
+                       "AssociationModel: AssociationRules 1 and 2 name id \"2\" twice (rule 2 has no id: its "
+                       "position)" + basis);
+      }
+      {
+        // Ids are xs:string: "R1" and "R1 " are two; two rules without id two.
+        const std::string doc = rules_doc(as_rule("id=\"R1\"") + as_rule("id=\"R1 \"") + as_rule("") + as_rule(""));
+        expect("p6.62-rule-ok", id_rule, doc, {});
+      }
+    }
     {
       const std::string doc = pmml(R"P(<DataField name="x" optype="categorical" dataType="string"></DataField>
 <DataField name="z" optype="continuous" dataType="double"></DataField>

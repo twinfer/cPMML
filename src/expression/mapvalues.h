@@ -7,6 +7,7 @@
 #ifndef CPMML_MAPVALUES_H
 #define CPMML_MAPVALUES_H
 
+#include <map>
 #include <set>
 
 #include "core/compare.h"
@@ -104,8 +105,10 @@ class MapValues : public Expression {
 
     // The typed keys seen so far, for E-KEY-DUPLICATE: a key's engine value
     // (a number, or a string's code), a float column's narrowed to float, as
-    // its typed value is (two texts of one float are one key).
-    std::set<std::vector<double>> seen;
+    // its typed value is (two texts of one float are one key). P6.62: the
+    // rule and its message are bind::OneRowPerKey, the binder's report's too
+    // (Binder::bind_mapvalues).
+    cpmml::bind::OneRowPerKey<std::map<std::vector<double>, cpmml::bind::FirstRow>> seen(columns);
     const bool reads_slot = cpmml::bind::slot_reads_values(node, type, output_type);
     // Design item P6.6b: a key cell of a categorical string input's column is
     // read without trailing blanks, as the input is (bind/load_scope.h
@@ -147,7 +150,9 @@ class MapValues : public Expression {
     if (any_trim)
       for (const auto& n : raw_node.get_child("InlineTable").get_childs("row"))
         written.insert(key_of(n, false, nullptr));
+    std::size_t position = 0;  // the row's, among the InlineTable's rows, from 1
     for (const auto& n : raw_node.get_child("InlineTable").get_childs("row")) {
+      ++position;
       for (const auto& column : columns)
         if (cpmml::bind::is_nan_key(n.get_child(column).value(), column_types.at(column)))
           throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyNaN) + ": MapValues row <" + column +
@@ -161,19 +166,13 @@ class MapValues : public Expression {
       std::vector<double> typed = key_of(n, any_trim, &keys);
       if (any_trim) {
         std::vector<double> as_written = key_of(n, false, nullptr);
-        if (typed != as_written && (written.count(typed) > 0 || seen.count(typed) > 0)) {
+        if (typed != as_written && (written.count(typed) > 0 || seen.contains(typed))) {
           keys.clear();
           typed = key_of(n, false, &keys);
         }
       }
-      if (!seen.insert(typed).second) {
-        std::string key;
-        for (const auto& column : columns)
-          key += " <" + column + ">" + n.get_child(column).value() + "</" + column + ">";
-        throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyDuplicate) + ": MapValues row" + key +
-                                      ": its key equals an earlier row's once typed (Transformations.html: \"it is "
-                                      "an error if the table entries used for matching are not unique\", B42)");
-      }
+      if (const auto twice = seen.add(std::move(typed), n.xml(), position))
+        throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyDuplicate) + ": " + *twice);
       tree_table.add(keys, cpmml::bind::element_constant(node, node, "output cell <" + out + ">",
                                                          n.get_child(out).value(), type, output_type, reads_slot));
     }

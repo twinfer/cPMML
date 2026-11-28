@@ -261,20 +261,20 @@ class AssociationModel : public InternalModel {
   // reported by one id (P6.51's W-RULE-ID-TWICE, D99): E-KEY-DUPLICATE
   // naming both rules, as JPMML 1.7.7 refuses the document ("Attribute with
   // value AssociationRule@id=R1 is not valid").
+  // P6.62 (decision (27a)): the rule and its message are
+  // bind::OneRulePerId, the binder's report's too
+  // (Binder::check_association_entries).
   void parse_rules(const XmlNode& node) {
-    std::unordered_map<std::string, std::size_t> position;
-    int rule_index = 0;
+    cpmml::bind::OneRulePerId ids;
+    std::size_t rule_index = 0;
     for (const auto& n : node.get_childs("AssociationRule")) {
       ++rule_index;
       AssociationRule rule;
-      rule.id         = n.get_attribute("id", std::to_string(rule_index));
-      if (const auto [it, inserted] = position.emplace(rule.id, position.size()); !inserted)
-        cpmml::bind::throw_entry_twice(
-            "AssociationModel: AssociationRules " + std::to_string(it->second + 1) + " and " +
-                std::to_string(rule_index),
-            "id", rule.id, rule.id, "",
-            "AssociationRules.html: id \"An identification to uniquely identify an association rule\"",
-            "one element per id: P6.56, decision (23a)");
+      const pugi::xml_attribute id = n.xml().attribute("id");
+      const auto written = id ? std::optional<std::string_view>(id.value()) : std::nullopt;
+      rule.id         = cpmml::bind::OneRulePerId::id_of(written, rule_index);
+      if (const auto twice = ids.add(written))
+        throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyDuplicate) + ": " + *twice);
       rule.antecedent = n.required_attribute("antecedent");
       rule.consequent = n.required_attribute("consequent");
       rule.support    = n.required_double_attribute("support");

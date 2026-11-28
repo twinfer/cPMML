@@ -646,7 +646,8 @@ inline bool same_class_value(std::string_view a, std::string_view b, const std::
 }
 
 // The messages of two E-KEY-DUPLICATE load errors, one definition for the
-// engine (load_scope.h throw_merged_target_classes, throw_entry_twice) and
+// engine (load_scope.h throw_merged_target_classes; entry_twice_message through
+// the P6.61 rules) and
 // the binder's report (Binder::report_target_classes_twice, P6.60).
 //
 // Two class texts `written` and `other`, the first of the element `element`,
@@ -942,6 +943,108 @@ class OneElementPerId {
 inline constexpr std::string_view kItemIdBasis = "AssociationRules.html: \"Obviously the id of an Item must be unique\"";
 inline constexpr std::string_view kItemsetIdBasis =
     "AssociationRules.html: Itemset@id \"An identification to uniquely identify an Itemset\"";
+
+// ---------------------------------------------------------------- one rule, one message (P6.62)
+//
+// Design item P6.62 (decision (27a), decided 2026-11-28 after P6.61): the two
+// duplicate-entry load errors that the engine and the binder both raised
+// before P6.62, each in its own words (As built (P6.61) decision (1)), have
+// one rule and one message here, called by both: the engine throws
+// "E-KEY-DUPLICATE: <message>", the binder's report gives E-KEY-DUPLICATE
+// with the same message at the later entry's line. Which documents each
+// refuses is unchanged.
+
+// Design item P6.56, decision (23a) (with (14w)): one AssociationRule per
+// id. AssociationRules.html: AssociationRule@id "An identification to
+// uniquely identify an association rule"; ELEMENT-ID "a value must be
+// unique in a set of elements (contained in the same XML document) of the
+// same type". A rule without id is reported (entityId) by its position
+// among the rules, from 1, so that position is its id ("1" beside a rule
+// id="1"). add() takes each rule's id attribute in document order (nullopt:
+// absent) and gives the load error's message at the first rule whose id an
+// earlier rule has; id_of gives the id the model knows the rule by. The
+// message is the binder's text before P6.62 (it names both rules by
+// position, the id, and which of the two has no id) with the engine's
+// "AssociationModel: " prefix (the P6.51 Item and Itemset messages').
+class OneRulePerId {
+ public:
+  static std::string id_of(std::optional<std::string_view> id, std::size_t position) {
+    return id ? std::string(*id) : std::to_string(position);
+  }
+  std::optional<std::string> add(std::optional<std::string_view> id) {
+    const std::size_t position = ++count_;
+    const auto [it, inserted] = first_.emplace(id_of(id, position), std::make_pair(position, id.has_value()));
+    if (inserted) return std::nullopt;
+    const auto [first, written] = it->second;
+    // At most one of the two has no id: two positions differ.
+    const std::size_t positional = !written ? first : !id ? position : 0;
+    return "AssociationModel: AssociationRules " + std::to_string(first) + " and " + std::to_string(position) +
+           " name id " + detail::quoted_escaped(it->first) + " twice" +
+           (positional ? " (rule " + std::to_string(positional) + " has no id: its position)" : "") +
+           " (AssociationRules.html: id \"An identification to uniquely identify an association rule\"; one "
+           "element per id: P6.56, decision (23a))";
+  }
+
+ private:
+  std::size_t count_ = 0;
+  std::unordered_map<std::string, std::pair<std::size_t, bool>> first_;  // id -> position, written
+};
+
+// B42 (design commit P2.2): one InlineTable row per key of a MapValues.
+// Transformations.html (MapValues): "it is an error if the table entries
+// used for matching are not unique"; a key is the row's cells of the
+// FieldColumnPair columns, each a value of its field (§3.4 K1), so two rows
+// whose keys are equal once typed (an integer 3 and 3.0, 0 and -0, boolean
+// true and 1) are one entry. Each side keeps its typed key (the engine its
+// ContainerKey doubles under P6.6b's trailing-blank guard, the binder its
+// types::Value under §2.7 KeyEqual; `Map` maps such a key to the FirstRow);
+// this class is the rule over them and its message. add() takes each row
+// with its position among the InlineTable's rows (from 1), in document
+// order, and gives the message at the first row whose key an earlier row
+// has. The message names both rows by position and both keys as written
+// (the engine's text before P6.62 named the later row's key, the binder's
+// the earlier row's line; this names both rows, the key, the spec text).
+struct FirstRow {
+  std::size_t position = 0;
+  pugi::xml_node row;
+};
+// A row's key cells as written: ` <c>text</c>` per column (the text escaped
+// as detail::quoted_escaped escapes it, without the quotes).
+inline std::string mapvalues_key_cells(pugi::xml_node row, const std::vector<std::string>& columns) {
+  std::string cells;
+  for (const std::string& column : columns) {
+    const std::string quoted = detail::quoted_escaped(xml::text(row.child(column.c_str())));
+    if (!cells.empty()) cells += " ";
+    cells += "<" + column + ">" + quoted.substr(1, quoted.size() - 2) + "</" + column + ">";
+  }
+  return cells;
+}
+inline std::string mapvalues_rows_twice_message(const FirstRow& first, const FirstRow& later,
+                                                const std::vector<std::string>& columns) {
+  const std::string a = mapvalues_key_cells(first.row, columns);
+  const std::string b = mapvalues_key_cells(later.row, columns);
+  return "MapValues: InlineTable rows " + std::to_string(first.position) + " and " +
+         std::to_string(later.position) + " name key " + a + " twice" +
+         (a == b ? std::string() : " (written " + a + " and " + b + ")") +
+         " (Transformations.html: \"it is an error if the table entries used for matching are not unique\"; one "
+         "row per key once typed: B42)";
+}
+template <typename Map>
+class OneRowPerKey {
+ public:
+  explicit OneRowPerKey(const std::vector<std::string>& columns) : columns_(columns) {}
+  bool contains(const typename Map::key_type& key) const { return first_.find(key) != first_.end(); }
+  std::optional<std::string> add(typename Map::key_type key, pugi::xml_node row, std::size_t position) {
+    const FirstRow later{position, row};
+    const auto [it, inserted] = first_.emplace(std::move(key), later);
+    if (inserted) return std::nullopt;
+    return mapvalues_rows_twice_message(it->second, later, columns_);
+  }
+
+ private:
+  const std::vector<std::string>& columns_;
+  Map first_;
+};
 
 // Design items P6.31 (B85, D70) and P6.34 (B96, B97, D80, D81): one entry
 // per class in a NaiveBayesModel's TargetValueCounts and TargetValueStats,
@@ -3030,14 +3133,16 @@ class Binder {
     struct Row {
       std::vector<types::Value> key;
       pugi::xml_node node;
+      std::size_t position = 0;  // among the InlineTable's rows, from 1
     };
     std::vector<Row> rows;
     std::vector<StaticType> key_types(keys.size());
     for (std::size_t k = 0; k < keys.size(); k++)
       key_types[k] = keys[k].field ? keys[k].field->type.type : std::nullopt;
     bool complete = true;
+    std::size_t position = 0;
     for (pugi::xml_node row : table.children("row")) {
-      Row r{{}, row};
+      Row r{{}, row, ++position};
       bool usable = true;
       for (std::size_t k = 0; k < keys.size(); k++) {
         const pugi::xml_node cell = row.child(keys[k].column.c_str());
@@ -3088,7 +3193,11 @@ class Binder {
         return true;
       }
     };
-    std::unordered_map<std::vector<types::Value>, pugi::xml_node, KeyVecHash, KeyVecEqual> seen;
+    // P6.62 (decision (27a)): the rule and its message are the engine's
+    // (OneRowPerKey; expression/mapvalues.h), over the binder's typed keys.
+    std::vector<std::string> columns;
+    for (const Column& c : keys) columns.push_back(c.column);
+    OneRowPerKey<std::unordered_map<std::vector<types::Value>, FirstRow, KeyVecHash, KeyVecEqual>> seen(columns);
     for (const Row& r : rows) {
       bool nan = false;
       for (const auto& v : r.key) {
@@ -3100,12 +3209,7 @@ class Binder {
         error(code::kKeyNaN, ctx, r.node, "a NaN key matches no input (§2.7, D26: a NaN key is a load error)");
         continue;
       }
-      const auto [it, inserted] = seen.emplace(r.key, r.node);
-      if (!inserted)
-        error(code::kKeyDuplicate, ctx, r.node,
-              "the row's key equals the key of the row at line " + std::to_string(line_of(it->second)) +
-                  " once typed (Transformations.html: \"it is an error if the table entries used for matching are "
-                  "not unique\", B42)");
+      if (const auto twice = seen.add(r.key, r.node, r.position)) error(code::kKeyDuplicate, ctx, r.node, *twice);
     }
     return {type};
   }
@@ -3626,7 +3730,9 @@ class Binder {
                     " names no Item of the model (AssociationRules.html: itemRef \"Contains the identification "
                     "of an item\"; P6.56)");
     }
-    std::unordered_map<std::string, std::pair<std::size_t, bool>> rule_ids;  // id -> position, written
+    // P6.62 (decision (27a)): the engine's rule and message
+    // (AssociationModel::parse_rules).
+    OneRulePerId rule_ids;
     position = 0;
     for (pugi::xml_node rule = model.child("AssociationRule"); rule; rule = rule.next_sibling("AssociationRule")) {
       ++position;
@@ -3637,18 +3743,7 @@ class Binder {
                     " names no Itemset of the model (AssociationRules.html: " + a +
                     " \"The id value of the itemset which is the " + a + " of the rule\"; P6.56)");
       if (mode_ != Mode::Report) continue;
-      const auto id = attr(rule, "id");
-      const std::string key = id ? std::string(*id) : std::to_string(position);
-      if (const auto [it, inserted] = rule_ids.emplace(key, std::make_pair(position, id.has_value())); !inserted) {
-        const auto [first, written] = it->second;
-        const std::size_t positional = !written ? first : !id ? position : 0;
-        error(code::kKeyDuplicate, ctx, rule,
-              "AssociationRules " + std::to_string(first) + " and " + std::to_string(position) + " name id " +
-                  detail::quoted_escaped(key) + " twice" +
-                  (positional ? " (rule " + std::to_string(positional) + " has no id: its position)" : "") +
-                  " (AssociationRules.html: id \"An identification to uniquely identify an association "
-                  "rule\"; one element per id: P6.56, decision (23a))");
-      }
+      if (const auto twice = rule_ids.add(attr(rule, "id"))) error(code::kKeyDuplicate, ctx, rule, *twice);
     }
   }
 
