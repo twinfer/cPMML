@@ -205,10 +205,14 @@ class EnsembleModel : public InternalModel {
   // not produce a result", "The attribute defaultValue is the counterpart of
   // prior probabilities for continuous fields". The Target is the first
   // naming the field (bind::neural_target_of, one definition with the
-  // binder); one whose reading would fail a load check is not applied
-  // (Binder::other_target_applies, W-TARGET-IGNORED), so every document that
-  // loaded still loads. P6.50 left it unapplied (W-TARGET-IGNORED, its choice
-  // (c)).
+  // binder; Binder::other_target_applies), built by the constructor that
+  // builds the model target's (core/target.h), so one this constructor
+  // refuses (an attribute not of its XSD type, two TargetValues of one
+  // class or two texts that read as one: E-KEY-DUPLICATE naming both) is
+  // the load error the model target's Target gives in the same case (design
+  // item P6.59, decisions (24c) and (24d); P6.57 left it unapplied with
+  // W-TARGET-IGNORED). P6.50 left every such Target unapplied
+  // (W-TARGET-IGNORED, its choice (c)).
   void bind_other_targets(const XmlNode& node, const std::vector<std::string>& targets,
                           const std::shared_ptr<Indexer>& indexer) {
     target_count = targets.size();

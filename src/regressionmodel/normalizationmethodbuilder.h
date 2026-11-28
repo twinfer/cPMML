@@ -67,8 +67,9 @@ class SingleNormalizationMethodBuilder {
  */
 class MultiNormalizationMethodBuilder {
  public:
-  // is_ordinal comes from the target's optype (the MiningField's, else the
-  // DataField's). It only changes the answer for "none", which the spec
+  // is_ordinal comes from the target's optype (the model's own target
+  // MiningField's, else the DataField's: bind::target_data_optype, P6.59;
+  // in a Segment, not an enclosing model's MiningField's). It only changes the answer for "none", which the spec
   // defines differently for each (P6.54):
   //   * ordinal (any number of tables, 2 included): "none, ordinal p1 = y1,
   //     pj = yj - yj-1, for 2 <= j < N, pN = 1 - yN-1", unclipped. Regression

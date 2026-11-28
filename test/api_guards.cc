@@ -21,6 +21,7 @@
 #include <streambuf>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <set>
 #include <string>
 #include <vector>
@@ -1269,14 +1270,59 @@ static void mining_model_target_results() {
 // rescaleFactor, rescaleConstant and castInteger transform "the predicted
 // value"; priorProbability "is used if the prediction logic itself did not
 // produce a result", "The attribute defaultValue is the counterpart of prior
-// probabilities for continuous fields"); a Target the engine could not build
-// stays unapplied (W-TARGET-IGNORED), so the document still loads. (23d) A
+// probabilities for continuous fields"); a Target the engine cannot build is
+// refused at load as the model target's (P6.59, decisions (24c), (24d)). (23d) A
 // selectAll target whose collection has no entry takes its Target's priors
 // or defaultValue as its value; a collection with entries is no predicted
 // value and is not transformed (B135: it failed every record).
 static std::string with_targets(std::string model, const std::string& targets) {
   const std::size_t at = model.find("</MiningSchema>");
   return model.insert(at + std::string("</MiningSchema>").size(), "<Targets>" + targets + "</Targets>");
+}
+
+// Design item P6.59 (decision (24b), decided 2026-11-28 after P6.58; B136):
+// a segment RegressionModel's target is ordinal by its own target
+// MiningField's optype, else its DataField's, at load as in the binder's
+// report (bind::target_data_optype): the enclosing MiningModel's MiningField
+// optype does not apply. Regression.html, Valid combinations:
+// "classification with an ordinal target logit, probit, cauchit, cloglog,
+// loglog, none >1"; "classification other any ERROR" (P6.56, decision (23a):
+// a load error).
+static std::string segment_logit_document(const std::string& data_optype, const std::string& outer_optype) {
+  std::string tables;
+  for (const char* t : {"a", "b", "c"})
+    tables += std::string("<RegressionTable intercept=\"0\" targetCategory=\"") + t +
+              "\"><NumericPredictor name=\"x\" coefficient=\"1\"/></RegressionTable>";
+  return "<?xml version=\"1.0\" encoding=\"UTF-8\"?><PMML xmlns=\"http://www.dmg.org/PMML-4_4\" version=\"4.4\">"
+         "<Header/><DataDictionary><DataField name=\"x\" optype=\"continuous\" dataType=\"double\"/>"
+         "<DataField name=\"y\" optype=\"" +
+         data_optype +
+         "\" dataType=\"string\"><Value value=\"a\"/><Value value=\"b\"/><Value value=\"c\"/></DataField>"
+         "</DataDictionary><MiningModel functionName=\"classification\"><MiningSchema><MiningField name=\"x\"/>"
+         "<MiningField name=\"y\" usageType=\"target\" optype=\"" +
+         outer_optype +
+         "\"/></MiningSchema><Segmentation multipleModelMethod=\"selectFirst\"><Segment><True/>"
+         "<RegressionModel functionName=\"classification\" normalizationMethod=\"logit\"><MiningSchema>"
+         "<MiningField name=\"x\"/><MiningField name=\"y\" usageType=\"target\"/></MiningSchema>" +
+         tables + "</RegressionModel></Segment></Segmentation></MiningModel></PMML>";
+}
+
+static void segment_target_optype() {
+  // An ordinal DataField under a MiningModel MiningField optype categorical:
+  // the segment's target is ordinal, so the document loads and scores the
+  // cumulative logit (F(x) at x = 0: P(a) 0.5).
+  const cpmml::Model ordinal = cpmml::Model::from_buffer(segment_logit_document("ordinal", "categorical"));
+  const cpmml::Result r = ordinal.evaluate(cpmml::Input{{"x", "0"}});
+  CHECK(r.as_string() == "a");
+  // A categorical DataField under a MiningModel MiningField optype ordinal:
+  // the segment's target is categorical, so the document is refused.
+  std::string refused;
+  try {
+    (void)cpmml::Model::from_buffer(segment_logit_document("categorical", "ordinal"));
+  } catch (const cpmml::ParsingException& e) {
+    refused = e.what();
+  }
+  CHECK(refused.find("E-NORMALIZATION-LINK-CATEGORICAL") != std::string::npos);
 }
 
 static void mining_model_own_targets() {
@@ -1314,18 +1360,94 @@ static void mining_model_own_targets() {
       load(mm_model("selectFirst", yz, mm_segment(all, with_targets(mm_model("selectFirst", yz, y_then_z), z_target))));
   CHECK(at(nested, "2").target("z").as_double() == 75.0 && at(nested, "-1").target("z").as_double() == 21.0);
 
-  // A Target of z the engine could not build (castInteger not one of round,
-  // ceiling, floor; two TargetValues of one class) is not applied: the
-  // document loads and z is the segment's, as before P6.57.
-  const cpmml::Model malformed = load(with_targets(
-      mm_model("selectFirst", yz, y_then_z),
-      "<Target field=\"z\" rescaleFactor=\"3\" castInteger=\"bogus\"><TargetValue defaultValue=\"7\"/></Target>"));
-  CHECK(at(malformed, "2").target("z").as_double() == 25.0 && at(malformed, "-1").target("z").empty());
-  const cpmml::Model twice =
-      load(with_targets(mm_model("selectFirst", yz, y_then_z),
-                        "<Target field=\"z\" rescaleFactor=\"3\"><TargetValue value=\"1\" defaultValue=\"7\"/>"
-                        "<TargetValue value=\"1.0\"/></Target>"));
-  CHECK(at(twice, "2").target("z").as_double() == 25.0 && at(twice, "-1").target("z").empty());
+  // Design item P6.59 (decisions (24c), (24d), decided 2026-11-28 after
+  // P6.58): a Target of z that the engine's Target constructor refuses (an
+  // attribute not of its pmml-4-4.xsd type; two TargetValues of one class,
+  // E-KEY-DUPLICATE naming both) is refused at load exactly as the model
+  // target y's Target is in the same case: the same message, but for the
+  // field it names. (P6.57 left it unapplied, so the document loaded and z
+  // was the segment's.)
+  const auto refusal = [&](const std::string& field, const std::string& attributes, const std::string& values) {
+    try {
+      (void)load(with_targets(mm_model("selectFirst", yz, y_then_z),
+                              "<Target field=\"" + field + "\" " + attributes + ">" + values + "</Target>"));
+    } catch (const cpmml::ParsingException& e) {
+      return std::string(e.what());
+    }
+    return std::string();
+  };
+  for (const auto& [attributes, values] :
+       std::vector<std::pair<std::string, std::string>>{{"castInteger=\"bogus\"", ""},
+                                                        {"min=\"abc\"", ""},
+                                                        {"max=\"abc\"", ""},
+                                                        {"rescaleFactor=\"abc\"", ""},
+                                                        {"rescaleConstant=\"abc\"", ""},
+                                                        {"", "<TargetValue defaultValue=\"abc\"/>"},
+                                                        {"", "<TargetValue value=\"1\" priorProbability=\"abc\"/>"}}) {
+    const std::string first = refusal("y", attributes, values), second = refusal("z", attributes, values);
+    CHECK(!first.empty() && first == second);
+  }
+  {
+    const std::string values = "<TargetValue value=\"1\" defaultValue=\"7\"/><TargetValue value=\"1.0\"/>";
+    const std::string first = refusal("y", "rescaleFactor=\"3\"", values);
+    const std::string second = refusal("z", "rescaleFactor=\"3\"", values);
+    CHECK(first.find("E-KEY-DUPLICATE: Targets: Target \"y\" TargetValues 1 and 2 name class \"1\" twice (written "
+                     "\"1\" and \"1.0\")") != std::string::npos);
+    CHECK(second.find("E-KEY-DUPLICATE: Targets: Target \"z\" TargetValues 1 and 2 name class \"1\" twice (written "
+                      "\"1\" and \"1.0\")") != std::string::npos);
+  }
+  // The same for a classification MiningModel's second target d: one class
+  // twice, and two texts that read as one class ("a" and "a " of a
+  // categorical string target, P6.28).
+  {
+    const auto classification = [](const std::string& field, const std::string& values) {
+      const auto tree = [](const std::string& target) {
+        return "<TreeModel functionName=\"classification\"><MiningSchema><MiningField name=\"x\"/><MiningField "
+               "name=\"" +
+               target +
+               "\" usageType=\"target\"/></MiningSchema><Node score=\"a\"><True/><ScoreDistribution value=\"a\" "
+               "recordCount=\"3\"/><ScoreDistribution value=\"b\" recordCount=\"1\"/></Node></TreeModel>";
+      };
+      const std::string doc =
+          "<?xml version=\"1.0\" encoding=\"UTF-8\"?><PMML xmlns=\"http://www.dmg.org/PMML-4_4\" version=\"4.4\">"
+          "<Header/><DataDictionary><DataField name=\"x\" optype=\"continuous\" dataType=\"double\"/>"
+          "<DataField name=\"c\" optype=\"categorical\" dataType=\"string\"><Value value=\"a\"/><Value "
+          "value=\"b\"/></DataField><DataField name=\"d\" optype=\"categorical\" dataType=\"string\"><Value "
+          "value=\"a\"/><Value value=\"b\"/></DataField></DataDictionary><MiningModel "
+          "functionName=\"classification\"><MiningSchema><MiningField name=\"x\"/><MiningField name=\"c\" "
+          "usageType=\"target\"/><MiningField name=\"d\" usageType=\"target\"/></MiningSchema><Targets><Target "
+          "field=\"" +
+          field + "\">" + values +
+          "</Target></Targets><Segmentation multipleModelMethod=\"selectFirst\"><Segment><SimplePredicate "
+          "field=\"x\" operator=\"lessThan\" value=\"0\"/>" +
+          tree("c") + "</Segment><Segment><True/>" + tree("d") + "</Segment></Segmentation></MiningModel></PMML>";
+      try {
+        (void)cpmml::Model::from_buffer(doc);
+      } catch (const cpmml::ParsingException& e) {
+        return std::string(e.what());
+      }
+      return std::string();
+    };
+    const std::string twice =
+        "<TargetValue value=\"a\" priorProbability=\"0.4\"/><TargetValue value=\"a\" priorProbability=\"0.6\"/>";
+    CHECK(classification("c", twice)
+              .find("E-KEY-DUPLICATE: Targets: Target \"c\" TargetValues 1 and 2 name class "
+                    "\"a\" twice") != std::string::npos);
+    CHECK(classification("d", twice)
+              .find("E-KEY-DUPLICATE: Targets: Target \"d\" TargetValues 1 and 2 name class "
+                    "\"a\" twice") != std::string::npos);
+    const std::string merged =
+        "<TargetValue value=\"a\" priorProbability=\"0.4\"/><TargetValue value=\"a \" priorProbability=\"0.6\"/>";
+    const std::string first = classification("c", merged), second = classification("d", merged);
+    CHECK(first.find("E-KEY-DUPLICATE: TargetValue \"a \" and \"a\" of the TargetValues of a Target") !=
+              std::string::npos &&
+          first == second);
+    // Their well-formed Target loads (the selected segment predicts d at x = 1).
+    CHECK(classification("d",
+                         "<TargetValue value=\"a\" priorProbability=\"0.2\"/><TargetValue value=\"b\" "
+                         "priorProbability=\"0.8\"/>")
+              .empty());
+  }
   // A Target naming a field the MiningModel does not predict (w, an input)
   // is not applied (P6.42 (16a)).
   const cpmml::Model input =
@@ -1598,6 +1720,12 @@ int main() {
     mining_model_target_results();
   } catch (const std::exception& e) {
     std::cerr << "FAIL mining_model_target_results: " << e.what() << "\n";
+    ++failures;
+  }
+  try {
+    segment_target_optype();
+  } catch (const std::exception& e) {
+    std::cerr << "FAIL segment_target_optype: " << e.what() << "\n";
     ++failures;
   }
   try {

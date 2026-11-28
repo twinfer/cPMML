@@ -1799,6 +1799,62 @@ void rule_cases() {
                                     "not ordinal") != std::string::npos,
             "link-categorical-message", link_rule + "\n" + dump(b));
     }
+    // Design item P6.59 (decision (24b), B136): a segment RegressionModel's
+    // target is ordinal by its own target MiningField's optype, else its
+    // DataField's (bind::target_data_optype, the engine's reading and JPMML
+    // 1.7.7's); the enclosing MiningModel's MiningField optype does not apply.
+    // df: the DataField's optype; outer, inner: the MiningModel's and the
+    // segment's target MiningField optype attribute, if any.
+    const auto segment = [](const std::string& method, const std::string& df, const std::string& outer,
+                            const std::string& inner) {
+      const auto opt = [](const std::string& o) { return o.empty() ? std::string() : " optype=\"" + o + "\""; };
+      std::string body;
+      for (const char* t : {"a", "b", "c"})
+        body += std::string("<RegressionTable intercept=\"0\" targetCategory=\"") + t +
+                "\"><NumericPredictor name=\"x\" coefficient=\"1\"/></RegressionTable>";
+      return pmml(field("x", "double") +
+                      field("y", "string", df, "<Value value=\"a\"/><Value value=\"b\"/><Value value=\"c\"/>"),
+                  "<MiningModel functionName=\"classification\">\n<MiningSchema>" + mf("x") +
+                      mf("y", "usageType=\"target\"" + opt(outer)) +
+                      "</MiningSchema>\n<Segmentation multipleModelMethod=\"selectFirst\"><Segment><True/>"
+                      "<RegressionModel functionName=\"classification\" normalizationMethod=\"" +
+                      method + "\">\n<MiningSchema>" + mf("x") + mf("y", "usageType=\"target\"" + opt(inner)) +
+                      "</MiningSchema>\n" + body + "\n</RegressionModel></Segment></Segmentation></MiningModel>\n");
+    };
+    const std::string seg_rule = link_rule +
+                                 "; MiningSchema.html, optype: \"The attribute value overrides the "
+                                 "corresponding value in the DataField\" (P6.59, decision (24b))";
+    expect("link-segment-ordinal-datafield-outer-categorical", seg_rule, segment("logit", "ordinal", "categorical", ""),
+           {});
+    expect("link-segment-categorical-datafield-outer-ordinal", seg_rule, segment("logit", "categorical", "ordinal", ""),
+           {"E-NORMALIZATION-LINK-CATEGORICAL"});
+    expect("link-segment-own-ordinal", seg_rule, segment("probit", "categorical", "categorical", "ordinal"), {});
+    expect("link-segment-own-categorical", seg_rule, segment("probit", "ordinal", "ordinal", "categorical"),
+           {"E-NORMALIZATION-LINK-CATEGORICAL"});
+    expect("link-segment-datafield-ordinal", seg_rule, segment("cloglog", "ordinal", "", ""), {});
+    expect("link-segment-datafield-categorical", seg_rule, segment("cloglog", "categorical", "", ""),
+           {"E-NORMALIZATION-LINK-CATEGORICAL"});
+    // A segment target that names no DataField (a DerivedField of the
+    // MiningModel) keeps the optype of its scope, the DerivedField's (P6.59
+    // choice (a)): the engine has none for it.
+    const auto derived_target = [](const std::string& optype) {
+      std::string body;
+      for (const char* t : {"a", "b", "c"})
+        body += std::string("<RegressionTable intercept=\"0\" targetCategory=\"") + t +
+                "\"><NumericPredictor name=\"x\" coefficient=\"1\"/></RegressionTable>";
+      return pmml(
+          field("x", "double") +
+              field("y", "string", "categorical", "<Value value=\"a\"/><Value value=\"b\"/><Value value=\"c\"/>"),
+          "<MiningModel functionName=\"classification\">\n<MiningSchema>" + mf("x") + mf("y", "usageType=\"target\"") +
+              "</MiningSchema>\n" + lt(derived("d", "string", ref("y"), optype)) +
+              "<Segmentation multipleModelMethod=\"selectFirst\"><Segment><True/>"
+              "<RegressionModel functionName=\"classification\" normalizationMethod=\"logit\">\n<MiningSchema>" +
+              mf("x") + mf("d", "usageType=\"target\"") + "</MiningSchema>\n" + body +
+              "\n</RegressionModel></Segment></Segmentation></MiningModel>\n");
+    };
+    expect("link-segment-derived-ordinal", seg_rule, derived_target("ordinal"), {});
+    expect("link-segment-derived-categorical", seg_rule, derived_target("categorical"),
+           {"E-NORMALIZATION-LINK-CATEGORICAL"});
   }
 
   // ---- types and layout (§3.1, §3.3)
@@ -1899,9 +1955,9 @@ void rule_cases() {
   // Design item P6.57 (decision (23c), B133): a MiningModel's own Target of
   // one of its other targets applies to that target's prediction, so it is
   // no longer W-TARGET-IGNORED (P6.50 choice (c)); a Target naming a field
-  // the MiningModel does not predict still is (P6.42 (16a)), and so is one
-  // the engine could not build (target_element_conflict), which stays
-  // unapplied so that the document loads. (B135, decision (23d)) a selectAll
+  // the MiningModel does not predict still is (P6.42 (16a)); one the engine
+  // cannot build is refused as the model target's is (P6.59, decisions (24c)
+  // and (24d); P6.57 left it unapplied). (B135, decision (23d)) a selectAll
   // MiningModel's applied Target that transforms a predicted value gets
   // W-TARGET-COLLECTION: its collections are not transformed.
   {
@@ -1926,22 +1982,24 @@ void rule_cases() {
     }
     expect("mining-target-of-input-ignored", rule, mm("selectFirst", "<Target field=\"w\" rescaleFactor=\"2\"/>"),
            {"W-TARGET-IGNORED"});
-    expect("mining-second-target-malformed-ignored", rule,
-           mm("selectFirst", "<Target field=\"z\" castInteger=\"bogus\"/>"), {"E-ENUM", "W-TARGET-IGNORED"});
-    expect("mining-second-target-class-twice-ignored", rule,
+    // P6.59 (decisions (24c), (24d)): a Target of z that the engine's Target
+    // constructor refuses is applied as the model target's is, so the
+    // document is refused at load as the model target's Target is (the
+    // constructor's load error, not the binder's): no W-TARGET-IGNORED, and
+    // the report has the diagnostics the model target's Target has.
+    const std::string frule = rule + "; P6.59, decisions (24c), (24d): as the model target's Target";
+    expect("mining-second-target-malformed-applied", frule,
+           mm("selectFirst", "<Target field=\"z\" castInteger=\"bogus\"/>"), {"E-ENUM"});
+    expect("mining-first-target-malformed-applied", frule,
+           mm("selectFirst", "<Target field=\"y\" castInteger=\"bogus\"/>"), {"E-ENUM"});
+    for (const char* f : {"y", "z"})
+      expect(std::string("mining-target-min-malformed-") + f, frule,
+             mm("selectFirst", std::string("<Target field=\"") + f + "\" min=\"abc\"/>"), {"E-ATTRIBUTE-MALFORMED"});
+    expect("mining-second-target-class-twice-applied", frule,
            mm("selectFirst",
               "<Target field=\"z\"><TargetValue value=\"1\" priorProbability=\"0.5\"/>"
               "<TargetValue value=\"1.0\" priorProbability=\"0.5\"/></Target>"),
-           {"W-TARGET-IGNORED"});
-    {
-      const Binder b(mm("selectFirst", "<Target field=\"z\" castInteger=\"bogus\"/>"));
-      std::string message;
-      for (const Diagnostic& d : b.diagnostics().all())
-        if (d.code == std::string_view("W-TARGET-IGNORED")) message = d.message;
-      check(message.find("describes the MiningModel's target \"z\", one after its first, but its Target's "
-                         "castInteger=\"bogus\" is not one of round, ceiling, floor") != std::string::npos,
-            "mining-second-target-ignored-message", rule + "\n    got: " + message);
-    }
+           {});
     const std::string crule = "MultipleModels.html selectAll: a collection is no predicted value (P6.57, B135)";
     expect("target-collection-rescale", crule, mm("selectAll", "<Target field=\"y\" rescaleFactor=\"2\"/>"),
            {"W-TARGET-COLLECTION"});

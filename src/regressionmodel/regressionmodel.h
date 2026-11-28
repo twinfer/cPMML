@@ -53,11 +53,15 @@ class RegressionModel : public InternalModel {
         regression_normalization(mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION
                                      ? std::function<double(const double&)>()
                                      : SingleNormalizationMethodBuilder::build(normalization_methodtype)),
+        // P6.59 (decision (24b)): the target is ordinal by its optype as
+        // bind::target_data_optype reads it, the binder's definition too
+        // (check_regression_normalization): the model's own target
+        // MiningField's optype, else its DataField's (target_field's).
         classification_normalization(mining_function.value == MiningFunction::MiningFunctionType::REGRESSION
                                          ? std::function<std::vector<double>(const std::vector<double>&)>()
                                          : MultiNormalizationMethodBuilder::build(
                                                normalization_methodtype,
-                                               target_field.optype.value == OpType::OpTypeValue::ORDINAL)),
+                                               cpmml::bind::target_data_optype(node.xml()) == "ordinal")),
         regression_tables(RegressionTable::to_regressiontables(node.get_childs("RegressionTable"), indexer)) {
     if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION) {
       for (const auto& regression_table : regression_tables) {

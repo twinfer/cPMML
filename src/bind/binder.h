@@ -552,6 +552,33 @@ inline pugi::xml_node target_mining_field(pugi::xml_node mining_schema) {
   return {};
 }
 
+// Design item P6.59 (decision (24b), B136): the optype of the model element
+// `model`'s target as the engine reads it, ONE definition read by the engine
+// (RegressionModel's normalization: "none, ordinal" or "none, categorical")
+// and by the binder (check_regression_normalization). The engine's target
+// (InternalModel::target_field) is the model's own target MiningField
+// (target_mining_field) built over the DataField it names (core/
+// miningfield.h), so its optype is that MiningField's optype attribute,
+// else the DataField's (MiningSchema.html, optype: "The attribute value
+// overrides the corresponding value in the DataField"). In a Segment the
+// MiningFields of the enclosing models do not apply (decision (24b); JPMML
+// 1.7.7 alike: probes p6v/p6_59_segment_ordinal_and_second_target/probe,
+// scp_logit, sop_logit). std::nullopt when the model has no target
+// MiningField or it names no DataField (in a Segment, a DerivedField of the
+// enclosing model or an OutputField of an earlier segment): the engine's
+// target_field is then empty and has no optype.
+inline std::optional<std::string_view> target_data_optype(pugi::xml_node model) {
+  const pugi::xml_node mf = target_mining_field(model.child("MiningSchema"));
+  if (!mf) return std::nullopt;
+  pugi::xml_node pmml = model;  // the document element, PMML
+  while (pmml.parent() && pmml.parent().type() == pugi::node_element) pmml = pmml.parent();
+  const pugi::xml_node df =
+      pmml.child("DataDictionary").find_child_by_attribute("DataField", "name", mf.attribute("name").value());
+  if (!df) return std::nullopt;
+  if (const pugi::xml_attribute optype = mf.attribute("optype")) return std::string_view(optype.value());
+  return std::string_view(df.attribute("optype").value());
+}
+
 // Design item P6.46 (B118, B117): the target field a NeuralOutput decodes,
 // ONE definition read by the engine (NeuralNetworkModel::parse_neural_outputs)
 // and the binder (check_neural_targets). NeuralNetwork.html: "the computed
@@ -991,17 +1018,19 @@ class Binder {
   // Design item P6.57 (decision (23c)): whether the MiningModel `model`'s
   // own Target of its target MiningField `name`, one after the first,
   // applies to that target's prediction (bind_targets): there is a Target
-  // naming it (neural_target_of: the first) whose reading fails no load
-  // check (target_element_conflict). The engine reads it
-  // (EnsembleModel::bind_other_targets).
+  // naming it (neural_target_of: the first). The engine reads it
+  // (EnsembleModel::bind_other_targets) with the Target constructor that
+  // reads the model target's (core/target.h), so a Target of it the
+  // constructor refuses (an attribute not of its XSD type, two TargetValues
+  // of one class, two texts that read as one class) is the load error the
+  // model target's Target gives in the same case (design item P6.59,
+  // decisions (24c) and (24d); P6.57 left it unapplied, W-TARGET-IGNORED).
   bool other_target_applies(pugi::xml_node model, std::string_view name) const {
     if (std::string_view(model.name()) != "MiningModel" || !neural_target_of(model, name)) return false;
     const std::vector<pugi::xml_node> targets = target_mining_fields(model.child("MiningSchema"));
-    bool listed = false;
-    for (std::size_t k = 1; k < targets.size() && !listed; k++) listed = name == targets[k].attribute("name").value();
-    if (!listed) return false;
-    const auto it = mining_withheld_.find(model.internal_object());
-    return it == mining_withheld_.end() || std::find(it->second.begin(), it->second.end(), name) == it->second.end();
+    for (std::size_t k = 1; k < targets.size(); k++)
+      if (name == targets[k].attribute("name").value()) return true;
+    return false;
   }
 
   // Design item P6.28: the target whose class an OutputField's value names
@@ -1251,10 +1280,6 @@ class Binder {
   // P6.46: each NeuralNetwork's target MiningFields after the first that it
   // does not predict (check_neural_targets), for neural_predicts.
   std::unordered_map<const void*, std::vector<std::string>> neural_withheld_;
-  // P6.57: each MiningModel's target MiningFields after the first whose own
-  // Target is not applied (bind_targets: target_element_conflict), for
-  // other_target_applies.
-  std::unordered_map<const void*, std::vector<std::string>> mining_withheld_;
   // lookup()'s context of an element: its model scope (nullptr: the
   // TransformationDictionary definitions) and whether it is inside an Output.
   struct ContextEntry {
@@ -3062,19 +3087,33 @@ class Binder {
   // "classification with a binary target" ("2", "apply norm.method to y1,
   // p2=1-p1"); a categorical target with more tables has only
   // "softmax,simplemax" and "none", and "classification other any ERROR".
-  // The target is ordinal by its optype in the model's scope (the
-  // MiningField's, else the DataField's), as the engine's is_ordinal; the
-  // categories are the RegressionTables ("Let there be N target categories
-  // with N RegressionTable elements"). Design item P6.56, decision (23a): a
-  // load error, E-NORMALIZATION-LINK-CATEGORICAL, in load mode as in report
-  // mode (LoadScope::is_load_error; it was P6.54's warning
+  // The target is ordinal by its optype as the engine reads it,
+  // target_data_optype (the model's own target MiningField's optype, else
+  // its DataField's; design item P6.59, decision (24b), B136: in a Segment
+  // the enclosing MiningModel's MiningField does not apply, as in the engine
+  // and JPMML 1.7.7; this read m.target's optype, which a segment's
+  // MiningField without optype takes from the enclosing MiningField, so a
+  // segment over an ordinal DataField whose MiningModel's MiningField says
+  // categorical was refused although the engine scores it as ordinal). A
+  // target that names no DataField (a DerivedField of the enclosing model,
+  // an earlier segment's OutputField), for which the engine has no optype,
+  // keeps the reading of its scope, m.target's (the field's declared
+  // optype): such a document loaded at P6.56 and still loads (P6.59 choice
+  // (a)). The categories are the RegressionTables ("Let there be N target
+  // categories with N RegressionTable elements"). Design item P6.56,
+  // decision (23a): a load error, E-NORMALIZATION-LINK-CATEGORICAL, in load
+  // mode as in report mode (LoadScope::is_load_error; it was P6.54's warning
   // W-NORMALIZATION-LINK-CATEGORICAL, under which the engine scored the
   // ordinal row's cumulative form).
   void check_regression_normalization(Ctx& ctx, pugi::xml_node model, const Scope& m) {
     if (std::string_view(model.attribute("functionName").value()) != "classification") return;
     const std::string_view method = model.attribute("normalizationMethod").value();
     if (!detail::one_of(method, {"logit", "probit", "cloglog", "loglog", "cauchit"})) return;
-    if (m.target && m.target->type.optype == OpType::Ordinal) return;
+    if (const auto optype = target_data_optype(model)) {
+      if (*optype == "ordinal") return;
+    } else if (m.target && m.target->type.optype == OpType::Ordinal) {
+      return;
+    }
     std::size_t tables = 0;
     for (pugi::xml_node t = model.child("RegressionTable"); t; t = t.next_sibling("RegressionTable")) ++tables;
     if (tables <= 2) return;
@@ -3829,8 +3868,10 @@ class Binder {
 
   // Why building the Target `t` of the target `target` (its binding), a
   // target the engine did not apply a Target to before (a NeuralNetwork's
-  // target after the first, P6.46; a MiningModel's, P6.57), fails a load
-  // check; empty: it does not. Its Target as the engine's Target constructor
+  // target after the first, P6.46), fails a load check; empty: it does not.
+  // (A MiningModel's target after the first used it too, P6.57, until P6.59,
+  // decisions (24c) and (24d), made its Target's failures the model
+  // target's: other_target_applies.) Its Target as the engine's Target constructor
   // reads it (core/target.h: XmlNode::optional_double_attribute,
   // get_double_attribute, CastInteger's read_enum, TargetValue's
   // priorProbability and defaultValue), which throws on an attribute that is
@@ -3923,33 +3964,16 @@ class Binder {
                                   neural_target_of(m.element, *attr(t, "field")) == t;
       // P6.57 (decision (23c)): the Target of another target a MiningModel
       // predicts applies to that target's prediction (neural_target_of: the
-      // first naming it), unless building it would fail a load check the
-      // document never met (target_element_conflict): it keeps
-      // W-TARGET-IGNORED, so the document still loads.
-      bool mining_applied = false;
-      std::string withheld;
-      if (const auto f = attr(t, "field");
-          f && std::string_view(m.element.name()) == "MiningModel" && neural_target_of(m.element, *f) == t) {
-        const std::vector<pugi::xml_node> targets = target_mining_fields(m.element.child("MiningSchema"));
-        for (std::size_t k = 1; k < targets.size(); k++)
-          if (*f == targets[k].attribute("name").value()) {
-            const auto it = m.mining.find(std::string(*f));
-            withheld = target_element_conflict(t, it == m.mining.end() ? nullptr : it->second);
-            if (withheld.empty())
-              mining_applied = true;
-            else
-              mining_withheld_[m.element.internal_object()].emplace_back(*f);
-            break;
-          }
-      }
+      // first naming it; other_target_applies). P6.59 (decisions (24c),
+      // (24d)): always, as the model target's Target does, so the engine's
+      // Target constructor refuses it in the cases it refuses the model
+      // target's (P6.57 withheld it then, with W-TARGET-IGNORED).
+      const bool mining_applied = attr(t, "field") && other_target_applies(m.element, *attr(t, "field")) &&
+                                  neural_target_of(m.element, *attr(t, "field")) == t;
       if (field && t != applied && !neural_applied && !mining_applied) {
         const auto f = attr(t, "field");
         const std::string why =
-            !withheld.empty()
-                ? "describes the MiningModel's target " + detail::quoted(*f) + ", one after its first, but " +
-                      withheld + "; before P6.57 such a Target was not applied, so the document loads (P6.57, "
-                      "decision (23c))"
-            : m.target ? (!f ? "has no field, and an earlier Target describes the model's target " +
+            m.target ? (!f ? "has no field, and an earlier Target describes the model's target " +
                                  detail::quoted(m.target->name)
                         : *f == m.target->name
                             ? "names the model's target, which an earlier Target without field describes"

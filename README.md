@@ -223,9 +223,10 @@ Under `selectAll` the prior is then the target's value (`b`, `7.0`), not a
 collection of one entry, and without priors or `defaultValue` the
 prediction stays `[]`; a collection with entries is not transformed (the
 binder warns, W-TARGET-COLLECTION). A Target of another target that the
-engine could not build (an attribute that is not of its XSD type, two
-TargetValues of one class) is not applied, with the load warning
-W-TARGET-IGNORED, as is a Target naming a field the model does not predict.
+engine cannot build (an attribute that is not of its XSD type, two
+TargetValues of one class) is a load error, as such a Target of the model's
+target is; a Target naming a field the model does not predict is not
+applied, with the load warning W-TARGET-IGNORED.
 The other methods (`sum`, `average`, `majorityVote`, ...) combine every
 segment's prediction as the MiningModel's target, as before; a document
 whose segments' target MiningFields name different fields there does not
@@ -255,6 +256,26 @@ git clone https://github.com/AmadeusITGroup/cPMML.git && cd cPMML && install.bat
 - MinGW-W64 with C++20 support
 
 ## Changelog
+
+### Changed: a segment's ordinal target; a second target's Target that cannot be built
+
+- A classification RegressionModel inside a Segment reads whether its
+  target is ordinal from its own target MiningField's `optype`, else from
+  the DataField, as it scores it; the enclosing MiningModel's MiningField
+  `optype` no longer applies there. A segment with `normalizationMethod`
+  `logit`, `probit`, `cloglog`, `loglog` or `cauchit` and more than two
+  RegressionTables over an ordinal DataField whose MiningModel's MiningField
+  says `categorical` loads again (it was refused with
+  E-NORMALIZATION-LINK-CATEGORICAL), and one over a categorical DataField
+  whose MiningModel's MiningField says `ordinal` no longer loads
+  (E-NORMALIZATION-LINK-CATEGORICAL; it loaded and scored the ordinal
+  formula).
+- A MiningModel's own Target of a target after the first whose attribute is
+  not of its XSD type (`min="abc"`, `castInteger="bogus"`, a TargetValue
+  `defaultValue="abc"`), or that lists one class twice (or two texts that
+  read as one class), no longer loads, as such a Target of the model's
+  target does not (E-KEY-DUPLICATE for the classes); it loaded with the
+  warning W-TARGET-IGNORED and was not applied.
 
 ### Changed: a MiningModel's own Target applies to each of its targets
 

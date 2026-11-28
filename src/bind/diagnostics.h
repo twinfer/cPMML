@@ -143,7 +143,9 @@ inline constexpr std::string_view kSegmentTargetsDiffer = "E-SEGMENT-TARGETS-DIF
 // E-KEY-DUPLICATE (decision (14w)).
 inline constexpr std::string_view kAssociationRefUnknown = "E-ASSOCIATION-REF-UNKNOWN";
 // A classification RegressionModel with normalizationMethod logit, probit,
-// cloglog, loglog or cauchit, a target that is not ordinal and more than two
+// cloglog, loglog or cauchit, a target that is not ordinal (by the model's
+// own target MiningField's optype, else its DataField's, as the engine reads
+// it: binder.h target_data_optype, P6.59, B136) and more than two
 // RegressionTables (P6.54's W-NORMALIZATION-LINK-CATEGORICAL). Regression
 // .html, Valid combinations: the link methods are listed for "classification
 // with an ordinal target" (">1" tables) and "classification with a binary
