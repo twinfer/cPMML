@@ -1168,6 +1168,115 @@ class OnePropertyPerValue {
   std::unordered_map<std::string, First> first_;
 };
 
+// Design item P6.65 (decision (30a), decided 2026-11-28 after P6.64; with
+// (14w)): one place per value in an ordinal field's order. DataDictionary.html,
+// Valid Values: "For ordinal fields, if a sequence of Value elements is given,
+// the sequence defines the ascending order on the respective field". The
+// order is the sequence of the valid Values (declared_order); a value listed
+// there twice has two places, of which the order keeps the first
+// (compare::OrdinalOrder::rank, the first match; JPMML 1.7.7 alike, D114) and
+// loses the later one silently. It is a load error, E-KEY-DUPLICATE with the
+// message below, raised by the engine and reported by the binder through
+// this one class, P6.62 style:
+//   - a DataField whose own optype is ordinal: at its declaration
+//     (DataField::read_values; Binder::report_ordinal_places), whether or not
+//     a model orders it, since the DataField declares the order;
+//   - any other declaration whose Values a field read as ordinal orders by (a
+//     DataField that a MiningField reads as ordinal, MiningSchema.html,
+//     optype: "The attribute value overrides the corresponding value in the
+//     DataField"; a DerivedField or OutputField of optype ordinal): where an
+//     ordering builds its order (load_scope.h ordinal_declaration; the
+//     report's bind_simple_predicate and check_ordinal_constants), by
+//     ordinal_order_repeat below, the only place such an order exists.
+// A value's identity is OnePropertyPerValue's (the field's type: "2" and
+// "2.0" of an integer or double field one value, "0" and "-0" one, every NaN
+// one, a float's xs:float, a boolean's "true" and "1"; a string as written,
+// so "b " twice is one value and "b" beside "b " two, P6.6b), the order's
+// own (types::same_member over the Values read in the type). Only valid
+// Values take places; an invalid or missing Value listed twice takes none
+// and loses nothing. add() takes each valid Value in document order with its
+// position among the declaration's Values (from 1) and gives the message at
+// the first one an earlier Value names. `field` names the declaration in
+// the message ('DataField "o"', 'DataField "o", which TreeModel reads as
+// ordinal').
+class OnePlacePerValue {
+ public:
+  OnePlacePerValue(std::string field, std::optional<TypeId> type) : field_(std::move(field)), type_(type) {}
+  std::optional<std::string> add(std::string_view text, std::size_t position) {
+    const auto [it, inserted] =
+        first_.try_emplace(OnePropertyPerValue::identity(text, type_), First{position, std::string(text)});
+    if (inserted) return std::nullopt;
+    const First& first = it->second;
+    return field_ + ": Values " + std::to_string(first.position) + " and " + std::to_string(position) +
+           " name value " + detail::quoted_escaped(first.text) + " twice in its ordinal order" +
+           (first.text == text ? std::string()
+                               : " (written " + detail::quoted_escaped(first.text) + " and " +
+                                     detail::quoted_escaped(text) + ")") +
+           ", which keeps the first place and would lose the later one (DataDictionary.html: \"For ordinal fields, "
+           "if a sequence of Value elements is given, the sequence defines the ascending order on the respective "
+           "field\"; one place per value: P6.65, decision (30a))";
+  }
+
+ private:
+  struct First {
+    std::size_t position;
+    std::string text;
+  };
+  std::string field_;
+  std::optional<TypeId> type_;
+  std::unordered_map<std::string, First> first_;
+};
+
+// A repeated value in the order of the field read as ordinal that `b` names
+// (OnePlacePerValue): the message and the later Value, else nullopt. nullopt
+// too when `b` has no declared order (declared_order) and when its
+// declaration is a DataField whose own optype is ordinal, which its
+// declaration's rule refuses first (DataField::read_values,
+// Binder::report_ordinal_places). A declaration of another optype is read as
+// ordinal by a MiningField with optype="ordinal" on b's chain (a segment's
+// MiningField without optype reads its parent's, so the nearest one that
+// writes it): `label(declaration)` names its model (Binder::scope_label),
+// the same in the engine's Load-mode binding and the report's. A Value that
+// is no value of the field's type takes no place (read_declared_order) and
+// is skipped.
+struct OrdinalRepeat {
+  std::string message;
+  pugi::xml_node later;  // the Value element named second
+};
+template <typename Label>
+std::optional<OrdinalRepeat> ordinal_order_repeat(const Binding* b, const Label& label, types::ParseContext& ctx) {
+  if (!b || !b->type.type || b->type.optype != OpType::Ordinal) return std::nullopt;
+  const Binding* root = b;
+  while (root->source) root = root->source;
+  if (!root->declaration) return std::nullopt;
+  if (root->origin == Origin::DataField && root->type.optype == OpType::Ordinal) return std::nullopt;
+  const TypeId type = *b->type.type;
+  std::string field = std::string(root->declaration.name()) + " " + detail::quoted_escaped(root->name);
+  if (root->type.optype != OpType::Ordinal) {
+    std::string reader;
+    for (const Binding* m = b; m; m = m->source)
+      if (m->origin == Origin::MiningField &&
+          std::string_view(m->declaration.attribute("optype").value()) == "ordinal") {
+        reader = label(m->declaration);
+        break;
+      }
+    field += ", which " + (reader.empty() ? std::string("the model") : reader) + " reads as ordinal";
+  }
+  OnePlacePerValue places(std::move(field), type);
+  std::size_t position = 0;
+  for (pugi::xml_node v : root->declaration.children("Value")) {
+    position++;
+    const pugi::xml_attribute property = v.attribute("property");
+    if (property && std::string_view(property.value()) != "valid") continue;
+    const pugi::xml_attribute value = v.attribute("value");
+    if (!value) continue;  // its own error (E-REQUIRED); it names no value
+    const std::string_view text = value.value();
+    if (type != TypeId::String && read_document_text(type, text, ctx).rule == TextRule::Malformed) continue;
+    if (auto twice = places.add(text, position)) return OrdinalRepeat{std::move(*twice), v};
+  }
+  return std::nullopt;
+}
+
 // Design items P6.31 (B85, D70) and P6.34 (B96, B97, D80, D81): one entry
 // per class in a NaiveBayesModel's TargetValueCounts and TargetValueStats,
 // a class being a value of the target (its identity: class_label_text for a
@@ -2049,6 +2158,8 @@ class Binder {
   // (LoadScope::Active); null when there is no PMML element.
   std::unique_ptr<xml::TextContent> texts_;
   mutable std::vector<std::size_t> newlines_;
+  // The later Values of the orders report_ordinal_order_repeat reported (P6.65).
+  std::unordered_set<const void*> reported_order_repeats_;
   mutable bool newlines_ready_ = false;
   // The scope of every model element (lookup()).
   std::unordered_map<const void*, const Scope*> element_scopes_;
@@ -2648,6 +2759,46 @@ class Binder {
     }
     b.type.has_values = any_valid;
     if (allow_property) report_value_properties(ctx, field, b);
+    if (allow_property && b.type.optype == OpType::Ordinal) report_ordinal_places(ctx, field, b);
+  }
+
+  // Design item P6.65 (decision (30a)): a DataField of optype ordinal that
+  // lists one value twice among its valid Values is the engine's load error
+  // (DataField::read_values), reported by its rule and message
+  // (OnePlacePerValue) at the later Value, the first such pair only, as the
+  // engine stops there. A Value without value, with a property outside the
+  // enumeration, or (valid) that is no value of the field's type is its own
+  // error above and takes no place, but keeps its position.
+  void report_ordinal_places(const Ctx& ctx, pugi::xml_node field, const Binding& b) {
+    OnePlacePerValue places("DataField " + detail::quoted_escaped(b.name), b.type.type);
+    std::size_t position = 0;
+    for (pugi::xml_node v : field.children("Value")) {
+      position++;
+      const pugi::xml_attribute value = v.attribute("value");
+      if (!value) continue;
+      const pugi::xml_attribute p = v.attribute("property");
+      if (p && std::string_view(p.value()) != "valid") continue;
+      if (b.type.type && *b.type.type != TypeId::String &&
+          read_document_text(*b.type.type, value.value(), parse_ctx_).rule == TextRule::Malformed)
+        continue;
+      if (const auto twice = places.add(value.value(), position)) {
+        error(code::kKeyDuplicate, ctx, v, *twice);
+        return;
+      }
+    }
+  }
+
+  // Design item P6.65 (decision (30a)): the order an ordering of `b` builds
+  // (another declaration than an ordinal DataField read as ordinal) lists a
+  // value twice: the engine's load error where it builds that order
+  // (load_scope.h ordinal_declaration), reported by its rule and message
+  // (ordinal_order_repeat) at the later Value's line, once per declaration
+  // however many orderings use it.
+  void report_ordinal_order_repeat(const Ctx& ctx, const Binding* b) {
+    const auto repeat =
+        ordinal_order_repeat(b, [this](pugi::xml_node n) { return scope_label(n); }, parse_ctx_);
+    if (!repeat || !reported_order_repeats_.insert(repeat->later.internal_object()).second) return;
+    error(code::kKeyDuplicate, ctx, repeat->later, repeat->message);
   }
 
   // Design item P6.64 (decision (29a)): a DataField that lists one value
@@ -3479,6 +3630,9 @@ class Binder {
     std::optional<DeclaredOrder> order;
     for (std::size_t i = 0; i < args.size() && !order; i++)
       if (std::string_view(args[i].name()) == "FieldRef" && types[i].field) {
+        // P6.65: the engine refuses an order that lists a value twice where
+        // it builds it (ordinal_declaration), for the same FieldRef.
+        report_ordinal_order_repeat(ctx, types[i].field);
         order = read_declared_order(types[i].field, parse_ctx_);
         field = types[i].field;
       }
@@ -3745,6 +3899,9 @@ class Binder {
       // declared order: a string by its text, a number by its value read
       // by the K1 rule (a value that is no value of the type is
       // document_value's error above).
+      // P6.65: an order that lists a value twice is the engine's load error
+      // where it builds the order (ordinal_declaration).
+      report_ordinal_order_repeat(ctx, b);
       if (const auto order = read_declared_order(b, parse_ctx_)) {
         bool known = true;
         if (b->type.type == TypeId::String) {

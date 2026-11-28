@@ -318,10 +318,24 @@ struct OrdinalDeclaration {
 };
 
 // `b` is the binding `name` resolves to (scope_resolve's, or a lookup's).
+//
+// Design item P6.65 (decision (30a)): an order that lists one value twice
+// among its valid Values would lose the later place, a load error,
+// E-KEY-DUPLICATE by the rule and message the binder's report shares
+// (bind::ordinal_order_repeat), here, where every ordering builds its order
+// (the PredicateBuilder's SimplePredicate, the Apply constructor). A DataField
+// of optype ordinal never gets here with one: its declaration is refused
+// first (DataField::read_values).
 inline std::optional<OrdinalDeclaration> ordinal_declaration(const Binding* b) {
   // A number or boolean needs no pool (a string's members are pooled below).
   types::StringPool pool;
   types::ParseContext ctx{&pool, nullptr, nullptr};
+  if (b && b->type.optype == OpType::Ordinal) {
+    const LoadScope* scope = LoadScope::current();
+    const auto label = [scope](pugi::xml_node n) { return scope ? scope->binder().scope_label(n) : std::string(); };
+    if (const auto repeat = ordinal_order_repeat(b, label, ctx))
+      throw cpmml::ParsingException(std::string(code::kKeyDuplicate) + ": " + repeat->message);
+  }
   auto order = read_declared_order(b, ctx);
   if (!order) return std::nullopt;
   OrdinalDeclaration d{std::move(order->values), *b->type.type, std::move(order->members)};

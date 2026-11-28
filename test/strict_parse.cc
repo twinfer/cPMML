@@ -7185,6 +7185,117 @@ static void datafield_value_properties() {
   CHECK(differ == 0);
 }
 
+// Design item P6.65 (decision (30a)): one place per value in an ordinal
+// field's order. DataDictionary.html: "For ordinal fields, if a sequence of
+// Value elements is given, the sequence defines the ascending order on the
+// respective field". A value its valid Values list twice would lose its later
+// place (the order ranks the first; JPMML 1.7.7 alike, D114), so it is
+// E-KEY-DUPLICATE, the binder's report's message too (bind::OnePlacePerValue,
+// bind::ordinal_order_repeat; test/bind_report.cc p6.65-*): a DataField of
+// optype ordinal at its declaration, any other declaration read as ordinal (a
+// DataField a MiningField reads as ordinal, an ordinal DerivedField) where an
+// ordering builds its order. One value by the field's type, a string as
+// written (OnePropertyPerValue's identity). A non-ordinal field's repeat, an
+// invalid or missing Value twice, and an order no ordering uses load.
+static void ordinal_value_places() {
+  // A TreeModel predicting "gt" when `predicate` holds, over the DataField o.
+  const auto doc = [](const std::string& df, const std::string& predicate, const std::string& mining_optype = "",
+                      const std::string& local = "") {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>)" +
+           df + R"(<DataField name="y" optype="categorical" dataType="string"><Value value="gt"/><Value value="no"/></DataField></DataDictionary>
+  <TreeModel modelName="t" functionName="classification">
+    <MiningSchema><MiningField name="o")" +
+           (mining_optype.empty() ? "" : " optype=\"" + mining_optype + "\"") +
+           R"(/><MiningField name="y" usageType="target"/></MiningSchema>)" + local + R"(
+    <Node score="no"><True/><Node score="gt">)" +
+           predicate + R"(</Node><Node score="no"><True/></Node></Node>
+  </TreeModel>
+</PMML>)";
+  };
+  const auto df = [](const std::string& type, const std::string& optype, const std::vector<std::string>& values,
+                     const std::string& extra = "") {
+    std::string s = "<DataField name=\"o\" optype=\"" + optype + "\" dataType=\"" + type + "\">";
+    for (const auto& v : values) s += "<Value value=\"" + v + "\"/>";
+    return s + extra + "</DataField>";
+  };
+  const auto gt = [](const std::string& value) {
+    return "<SimplePredicate field=\"o\" operator=\"greaterThan\" value=\"" + value + "\"/>";
+  };
+  const std::string eq = "<SimplePredicate field=\"o\" operator=\"equal\" value=\"a\"/>";
+  const std::string basis =
+      ", which keeps the first place and would lose the later one (DataDictionary.html: \"For ordinal fields, if a "
+      "sequence of Value elements is given, the sequence defines the ascending order on the respective field\"; one "
+      "place per value: P6.65, decision (30a))";
+  const auto twice = [&](const std::string& who, std::size_t i, std::size_t j, const std::string& first,
+                         const std::string& second) {
+    return "E-KEY-DUPLICATE: " + who + ": Values " + std::to_string(i) + " and " + std::to_string(j) +
+           " name value \"" + first + "\" twice in its ordinal order" +
+           (first == second ? std::string() : " (written \"" + first + "\" and \"" + second + "\")") + basis;
+  };
+  const std::string o = "DataField \"o\"";
+  // An ordinal DataField, at its declaration (no ordering needed).
+  CHECK(load_error(doc(df("string", "ordinal", {"a", "b", "a"}), gt("a"))) == twice(o, 1, 3, "a", "a"));
+  CHECK(load_error(doc(df("string", "ordinal", {"b", "a", "b"}), eq)) == twice(o, 1, 3, "b", "b"));
+  CHECK(load_error(doc(df("string", "ordinal", {"b", "a", "b"}), eq, "categorical")) == twice(o, 1, 3, "b", "b"));
+  CHECK(load_error(doc(df("string", "ordinal", {"b ", "a", "b "}), gt("a"))) == twice(o, 1, 3, "b ", "b "));
+  CHECK(load_error(doc(df("integer", "ordinal", {"2", "1", "2.0"}), gt("1"))) == twice(o, 1, 3, "2", "2.0"));
+  CHECK(load_error(doc(df("double", "ordinal", {"0", "1", "-0"}), gt("1"))) == twice(o, 1, 3, "0", "-0"));
+  CHECK(load_error(doc(df("double", "ordinal", {"NaN", "1", " NaN "}), gt("1"))) ==
+        twice(o, 1, 3, "NaN", " NaN "));
+  CHECK(load_error(doc(df("double", "ordinal", {"1", "1e0"}), gt("1"))) == twice(o, 1, 2, "1", "1e0"));
+  CHECK(load_error(doc(df("float", "ordinal", {"0.1", "0.100000001"}), gt("0.1"))) ==
+        twice(o, 1, 2, "0.1", "0.100000001"));
+  CHECK(load_error(doc(df("boolean", "ordinal", {"true", "false", "1"}), gt("false"))) ==
+        twice(o, 1, 3, "true", "1"));
+  // The first pair only; positions count every Value.
+  CHECK(load_error(doc(df("string", "ordinal", {"c"}, "<Value value=\"?\" property=\"missing\"/><Value value=\"b\"/>"
+                                                      "<Value value=\"b\"/><Value value=\"c\"/>"),
+                       gt("b"))) == twice(o, 3, 4, "b", "b"));
+  // Two values, or no place lost: these load.
+  CHECK(loads(doc(df("string", "ordinal", {"b", "a", "b "}), gt("a"))));       // two texts (P6.6b)
+  CHECK(loads(doc(df("float", "ordinal", {"0.1", "0.1000001"}), gt("0.1"))));  // two floats
+  CHECK(loads(doc(df("string", "ordinal", {"b", "a"},
+                     "<Value value=\"z\" property=\"invalid\"/><Value value=\"z\" property=\"invalid\"/>"
+                     "<Value value=\"?\" property=\"missing\"/><Value value=\"?\" property=\"missing\"/>"),
+                  gt("a"))));
+  CHECK(loads(doc(df("string", "categorical", {"b", "a", "b"}), eq)));  // not ordinal: nothing lost
+  // A DataField read as ordinal by a MiningField, where an ordering builds
+  // its order; equality builds none.
+  CHECK(load_error(doc(df("string", "categorical", {"b", "a", "b"}), gt("a"), "ordinal")) ==
+        twice("DataField \"o\", which TreeModel \"t\" reads as ordinal", 1, 3, "b", "b"));
+  CHECK(loads(doc(df("string", "categorical", {"b", "a", "b"}), eq, "ordinal")));
+  {
+    // A segment's MiningField without optype reads its parent's ordinal: the
+    // model named is the one whose MiningField writes optype="ordinal".
+    std::string seg = doc(df("string", "categorical", {"b", "a", "b"}), gt("a"));
+    const std::size_t from = seg.find("  <TreeModel");
+    const std::size_t to = seg.find("</PMML>");
+    seg = seg.substr(0, from) +
+          "  <MiningModel modelName=\"mm\" functionName=\"classification\"><MiningSchema><MiningField name=\"o\" "
+          "optype=\"ordinal\"/><MiningField name=\"y\" usageType=\"target\"/></MiningSchema>"
+          "<Segmentation multipleModelMethod=\"selectFirst\"><Segment id=\"s1\"><True/>" +
+          seg.substr(from, to - from) + "</Segment></Segmentation></MiningModel>\n</PMML>";
+    CHECK(load_error(seg) == twice("DataField \"o\", which MiningModel \"mm\" reads as ordinal", 1, 3, "b", "b"));
+  }
+  // An ordinal DerivedField's Values, ordered by an Apply.
+  const std::string local =
+      "<LocalTransformations><DerivedField name=\"k\" optype=\"ordinal\" dataType=\"string\"><Value value=\"b\"/>"
+      "<Value value=\"a\"/><Value value=\"b\"/><FieldRef field=\"o\"/></DerivedField>"
+      "<DerivedField name=\"g\" optype=\"categorical\" dataType=\"boolean\"><Apply function=\"greaterThan\">"
+      "<FieldRef field=\"k\"/><Constant dataType=\"string\">a</Constant></Apply></DerivedField></LocalTransformations>";
+  const std::string g = "<SimplePredicate field=\"g\" operator=\"equal\" value=\"true\"/>";
+  CHECK(load_error(doc(df("string", "categorical", {"b", "a"}), g, "", local)) ==
+        twice("DerivedField \"k\"", 1, 3, "b", "b"));
+  CHECK(loads(doc(df("string", "categorical", {"b", "a"}), eq, "", local.substr(0, local.find("<DerivedField name=\"g\"")) +
+                                                               "</LocalTransformations>")));
+  // Without a repeat the order is the Values' sequence, as before.
+  cpmml::Model ordered = load(doc(df("string", "ordinal", {"b", "a"}), gt("b")));
+  CHECK(ordered.evaluate({{"o", "a"}}).as_string() == "gt");
+  CHECK(ordered.evaluate({{"o", "b"}}).as_string() == "no");
+}
+
 int main() {
   segment_scope_fields();
   bound_predicates();
@@ -7241,6 +7352,7 @@ int main() {
   blank_text_twice();
   nan_key_messages();
   datafield_value_properties();
+  ordinal_value_places();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;

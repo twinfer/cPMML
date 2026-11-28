@@ -230,6 +230,21 @@ class DataField {
         if (const auto twice = seen.add(texts[i], properties[i], i + 1))
           throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyDuplicate) + ": " + *twice);
     }
+    // One place per value in an ordinal DataField's order (design item P6.65,
+    // decision (30a); with (14w)): a value its valid Values list twice would
+    // lose its later place (compare::OrdinalOrder ranks the first), so it is
+    // E-KEY-DUPLICATE, by the rule and message the binder's report shares
+    // (bind::OnePlacePerValue, which quotes the spec), on the Values as
+    // written. A field another declaration reads as ordinal is checked where
+    // its order is built (bind/load_scope.h ordinal_declaration).
+    if (!categories && optype.value == OpType::OpTypeValue::ORDINAL) {
+      cpmml::bind::OnePlacePerValue places("DataField " + cpmml::bind::detail::quoted_escaped(name),
+                                           cpmml::bind::type_id(datatype));
+      for (std::size_t i = 0; i < values.size(); i++)
+        if (properties[i] == "valid")
+          if (const auto twice = places.add(texts[i], i + 1))
+            throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyDuplicate) + ": " + *twice);
+    }
     using Op = PredicateOpType::PredicateOpTypeValue;
     auto intervals = node.get_childs("Interval");
     // NaN is decided by `nan_valid` (is_valid_value), never by the

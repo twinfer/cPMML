@@ -2302,6 +2302,134 @@ void rule_cases() {
                                              value("-999.0", "missing")),
              {});
     }
+    // ---- Design item P6.65 (decision (30a)): one place per value in an
+    // ordinal field's order. A value listed twice among the valid Values is
+    // the engine's E-KEY-DUPLICATE, reported by its rule and message
+    // (bind::OnePlacePerValue, bind::ordinal_order_repeat) at the later
+    // Value: a DataField of optype ordinal at its declaration
+    // (Binder::report_ordinal_places), another declaration read as ordinal
+    // where an ordering builds its order (report_ordinal_order_repeat), once
+    // per declaration (the engine's side: test/strict_parse.cc
+    // ordinal_value_places).
+    {
+      const std::string rule =
+          "DataDictionary.html: \"For ordinal fields, if a sequence of Value elements is given, the sequence defines "
+          "the ascending order on the respective field\"; one place per value (P6.65, decision (30a))";
+      const std::string basis =
+          ", which keeps the first place and would lose the later one (DataDictionary.html: \"For ordinal fields, if "
+          "a sequence of Value elements is given, the sequence defines the ascending order on the respective "
+          "field\"; one place per value: P6.65, decision (30a))";
+      const auto value = [](const std::string& text, const std::string& property = "") {
+        return "\n<Value value=\"" + text + "\"" + (property.empty() ? "" : " property=\"" + property + "\"") + "/>";
+      };
+      const auto doc = [](const std::string& type, const std::string& optype, const std::string& values) {
+        return pmml(field("x", type, optype, values + "\n") + field("i", "integer") +
+                        field("s", "string", "categorical") + field("b", "boolean", "categorical") +
+                        field("y", "double") + field("c", "string", "categorical"),
+                    regression(kMining));
+      };
+      const auto twice = [&](const std::string& who, std::size_t i, std::size_t j, const std::string& first,
+                             const std::string& second) {
+        return who + ": Values " + std::to_string(i) + " and " + std::to_string(j) + " name value \"" + first +
+               "\" twice in its ordinal order" +
+               (first == second ? std::string() : " (written \"" + first + "\" and \"" + second + "\")") + basis;
+      };
+      // The DataField's own line is 5: its Values are on lines 6, 7, ...
+      const struct {
+        const char* name;
+        const char* type;
+        std::vector<std::string> values;
+        std::uint32_t line;
+        std::size_t i, j;
+        const char *first, *second;
+        std::vector<std::string> codes;
+      } cases[] = {
+          {"p6.65-string", "string", {"a", "b", "a"}, 8, 1, 3, "a", "a", {"E-KEY-DUPLICATE"}},
+          {"p6.65-string-blank", "string", {"b ", "a", "b "}, 8, 1, 3, "b ", "b ", {"E-KEY-DUPLICATE"}},
+          {"p6.65-integer", "integer", {"2", "1", "2.0"}, 8, 1, 3, "2", "2.0", {"W-TEXT-WIDENED", "E-KEY-DUPLICATE"}},
+          {"p6.65-double-zero", "double", {"0", "1", "-0"}, 8, 1, 3, "0", "-0", {"E-KEY-DUPLICATE"}},
+          {"p6.65-double-nan", "double", {"NaN", "1", " NaN "}, 8, 1, 3, "NaN", " NaN ", {"E-KEY-DUPLICATE"}},
+          {"p6.65-float", "float", {"0.1", "0.100000001"}, 7, 1, 2, "0.1", "0.100000001", {"E-KEY-DUPLICATE"}},
+          {"p6.65-boolean", "boolean", {"true", "false", "1"}, 8, 1, 3, "true", "1", {"E-KEY-DUPLICATE"}},
+          {"p6.65-first-pair-only", "string", {"b", "b", "a", "a"}, 7, 1, 2, "b", "b", {"E-KEY-DUPLICATE"}},
+      };
+      for (const auto& c : cases) {
+        std::string values;
+        for (const auto& v : c.values) values += value(v);
+        const std::string d = doc(c.type, "ordinal", values);
+        expect(c.name, rule, d, c.codes);
+        engine_message(c.name, d, c.line, twice("DataField \"x\"", c.i, c.j, c.first, c.second));
+      }
+      // Positions count every Value; an invalid or missing one takes no place.
+      {
+        const std::string d = doc("string", "ordinal",
+                                  value("c") + value("?", "missing") + value("b") + value("z", "invalid") +
+                                      value("b"));
+        expect("p6.65-positions", rule, d, {"E-KEY-DUPLICATE"});
+        engine_message("p6.65-positions", d, 10, twice("DataField \"x\"", 3, 5, "b", "b"));
+      }
+      // These load: two texts, two floats, an invalid or missing Value twice,
+      // a non-ordinal field's repeat.
+      expect("p6.65-two-texts", rule, doc("string", "ordinal", value("b") + value("a") + value("b ")), {});
+      expect("p6.65-float-two", rule, doc("float", "ordinal", value("0.1") + value("0.1000001")), {});
+      expect("p6.65-invalid-missing-twice", rule,
+             doc("string", "ordinal",
+                 value("b") + value("a") + value("z", "invalid") + value("z", "invalid") + value("?", "missing") +
+                     value("?", "missing")),
+             {});
+      expect("p6.65-categorical", rule, doc("string", "categorical", value("b") + value("a") + value("b")), {});
+      // A DataField a MiningField reads as ordinal: where an ordering builds
+      // its order, once however many orderings use it; equality builds none.
+      const std::string o_dict =
+          kNum + field("o", "string", "categorical", value("b") + value("a") + value("b") + "\n");
+      const std::string o_mining = kTree + mf("o", "optype=\"ordinal\"");
+      const std::string gt = "<SimplePredicate field=\"o\" operator=\"greaterThan\" value=\"a\"/>";
+      {
+        // Lines: kNum's DataFields are 5-10, o 11, its Values 12-14.
+        const std::string d = pmml(o_dict, tree(o_mining, gt));
+        expect("p6.65-mining-ordinal", rule, d, {"E-KEY-DUPLICATE"});
+        engine_message("p6.65-mining-ordinal", d, 14,
+                       twice("DataField \"o\", which TreeModel \"t\" reads as ordinal", 1, 3, "b", "b"));
+        expect("p6.65-mining-ordinal-once", rule,
+               pmml(o_dict, tree(o_mining, "<CompoundPredicate booleanOperator=\"and\">" + gt + gt +
+                                               "</CompoundPredicate>")),
+               {"E-KEY-DUPLICATE"});
+      }
+      // An ordinal DataField's repeat is its declaration's error only, not
+      // again where an ordering builds the order.
+      expect("p6.65-ordinal-and-ordering", rule,
+             pmml(kNum + field("o", "string", "ordinal", value("b") + value("a") + value("b") + "\n"),
+                  tree(kTree + mf("o"), gt)),
+             {"E-KEY-DUPLICATE"});
+      {
+        // A segment's MiningField without optype reads its parent's: the
+        // model named is the one whose MiningField writes optype="ordinal".
+        const std::string seg = "<MiningModel modelName=\"mm\" functionName=\"classification\">\n<MiningSchema>" +
+                                o_mining + "<MiningField name=\"c\" usageType=\"target\"/></MiningSchema>\n" +
+                                "<Segmentation multipleModelMethod=\"selectFirst\"><Segment id=\"s1\"><True/>\n" +
+                                tree(kTree + mf("o"), gt) + "</Segment></Segmentation>\n</MiningModel>\n";
+        const std::string d = pmml(o_dict, seg);
+        expect("p6.65-segment-inherits", rule, d, {"E-KEY-DUPLICATE"});
+        engine_message("p6.65-segment-inherits", d, 14,
+                       twice("DataField \"o\", which MiningModel \"mm\" reads as ordinal", 1, 3, "b", "b"));
+      }
+      expect("p6.65-mining-ordinal-equal", rule,
+             pmml(o_dict, tree(o_mining, "<SimplePredicate field=\"o\" operator=\"equal\" value=\"a\"/>")), {});
+      {
+        // An ordinal DerivedField's Values, ordered by an Apply.
+        const std::string k = "<DerivedField name=\"k\" optype=\"ordinal\" dataType=\"string\">" + value("b") +
+                              value("a") + value("b") + "\n" + ref("s") + "</DerivedField>\n";
+        const std::string g =
+            derived("g", "boolean", call("greaterThan", ref("k") + constant("a", "string")), "categorical");
+        const std::string d = pmml(kNum, regression(kMining, lt(k + g)));
+        expect("p6.65-derived-ordinal", rule, d, {"E-KEY-DUPLICATE"});
+        const std::size_t at = d.find("<Value value=\"b\"/>\n<FieldRef");
+        engine_message("p6.65-derived-ordinal", d,
+                       static_cast<std::uint32_t>(1 + std::count(d.begin(), d.begin() + at, '\n')),
+                       twice("DerivedField \"k\"", 1, 3, "b", "b"));
+        expect("p6.65-derived-ordinal-unused", rule, pmml(kNum, regression(kMining, lt(k))), {});
+      }
+    }
     {
       const std::string doc = pmml(R"P(<DataField name="x" optype="categorical" dataType="string"></DataField>
 <DataField name="z" optype="continuous" dataType="double"></DataField>

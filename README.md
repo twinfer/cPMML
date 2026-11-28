@@ -257,6 +257,26 @@ git clone https://github.com/AmadeusITGroup/cPMML.git && cd cPMML && install.bat
 
 ## Changelog
 
+### Changed: these documents no longer load (an ordinal field's Values list one value twice)
+
+An ordinal field whose valid Values list one value twice no longer loads
+(E-KEY-DUPLICATE, `DataField "o": Values 1 and 3 name value "b" twice in its
+ordinal order, which keeps the first place and would lose the later one
+...`). DataDictionary.html: "For ordinal fields, if a sequence of Value
+elements is given, the sequence defines the ascending order on the
+respective field"; such a document loaded and the order silently kept the
+first place and dropped the later one (`b`, `a`, `b` ordered b < a). One
+value is one value of the field's type, as for the entry below (`2` and
+`2.0`, `0` and `-0`, any two `NaN`, `true` and `1`; a string as written, so
+`b ` twice but not `b` beside `b `). A DataField of optype ordinal is
+refused at its declaration; a DataField that a MiningField reads as ordinal
+(`optype="ordinal"` on the MiningField), and an ordinal DerivedField or
+OutputField with Values, are refused when an ordering (`lessThan`,
+`greaterThan`, ... as a SimplePredicate or an Apply) builds their order. An
+invalid or missing Value listed twice, and a repeat in a categorical or
+continuous field's Values, load as before. The binder's report gives the
+same message at the later Value.
+
 ### Changed: these documents no longer load (a DataField value listed under two properties)
 
 A DataField whose Values list one value twice with different properties
