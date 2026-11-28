@@ -71,7 +71,8 @@ class RegressionModel : public InternalModel {
         classes.push_back(regression_table.target_category);
       }
       // P6.28: two tables whose targetCategory reads as one class are a load
-      // error (bind/load_scope.h require_distinct_target_classes).
+      // error (bind/load_scope.h require_distinct_target_classes). P6.61:
+      // both rules are the binder's report's too (Binder::report_engine_entries).
       cpmml::bind::require_distinct_target_classes(node.get_childs("RegressionTable"), "targetCategory",
                                                    "the RegressionTables");
       // P6.39 (B106, D84): one RegressionTable per class, the same text twice
@@ -82,10 +83,7 @@ class RegressionModel : public InternalModel {
       // under two texts of one value, the sum of both (P6.37, B105).
       cpmml::bind::require_one_entry_per_class(
           classes, [](const std::string& c) { return std::string_view(c); }, target_field.datatype, "RegressionModel",
-          [] { return std::string("RegressionTables"); },
-          "Regression.html: \"If the model is used to predict a categorical field, then there are two or more "
-          "RegressionTables and each one must have the attribute targetCategory defined with a unique value\"; "
-          "\"These models should contain exactly one regression table for each targetCategory\"");
+          [] { return std::string("RegressionTables"); }, cpmml::bind::kRegressionTablesBasis);
     } else
       classes.push_back(mining_schema.target.name);
   }

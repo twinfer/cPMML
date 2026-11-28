@@ -217,19 +217,13 @@ class AssociationModel : public InternalModel {
   // naming both elements (positions among the model's Items or Itemsets).
   // The id is xs:string, so one id is one text. JPMML 1.7.7 refuses both
   // ("Element Item is not valid", "Element Itemset is not valid").
-  [[noreturn]] [[gnu::cold]] static void throw_id_twice(std::string_view element, std::size_t i, std::size_t j,
-                                                        const std::string& id, std::string_view basis) {
-    cpmml::bind::throw_entry_twice(
-        "AssociationModel: " + std::string(element) + "s " + std::to_string(i + 1) + " and " + std::to_string(j + 1),
-        "id", id, id, "", basis, "one element per id: P6.51, B123");
-  }
-
+  // P6.61: the rule is bind::OneElementPerId, the binder's report's too
+  // (Binder::check_association_entries).
   void parse_items(const XmlNode& node) {
-    std::unordered_map<std::string, std::size_t> position;
+    cpmml::bind::OneElementPerId ids("Item", cpmml::bind::kItemIdBasis);
     for (const auto& n : node.get_childs("Item")) {
-      if (const auto [it, inserted] = position.emplace(n.required_attribute("id"), position.size()); !inserted)
-        throw_id_twice("Item", it->second, position.size(), it->first,
-                       "AssociationRules.html: \"Obviously the id of an Item must be unique\"");
+      if (const auto twice = ids.add(n.required_attribute("id")))
+        throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyDuplicate) + ": " + *twice);
       Item item;
       item.id           = n.required_attribute("id");
       item.value        = n.required_attribute("value");
@@ -245,12 +239,11 @@ class AssociationModel : public InternalModel {
   }
 
   void parse_itemsets(const XmlNode& node) {
-    std::unordered_map<std::string, std::size_t> position;
+    cpmml::bind::OneElementPerId ids("Itemset", cpmml::bind::kItemsetIdBasis);
     for (const auto& n : node.get_childs("Itemset")) {
       std::string id = n.required_attribute("id");
-      if (const auto [it, inserted] = position.emplace(id, position.size()); !inserted)
-        throw_id_twice("Itemset", it->second, position.size(), id,
-                       "AssociationRules.html: Itemset@id \"An identification to uniquely identify an Itemset\"");
+      if (const auto twice = ids.add(id))
+        throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyDuplicate) + ": " + *twice);
       std::unordered_set<std::string> refs;
       for (const auto& ref : n.get_childs("ItemRef"))
         refs.insert(ref.required_attribute("itemRef"));

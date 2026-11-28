@@ -323,9 +323,9 @@ class GeneralRegressionModel : public InternalModel {
     // (class_text) before the PCells, so a PCell's "-0" names the reference
     // "0" (and "1.0" an integer target's "1").
     if (!reference_category.empty()) reference_category = class_text(reference_category);
-    // parameterName -> (class, the targetCategory text written for it), for
-    // two texts of one class in one parameter (below).
-    std::unordered_map<std::string, std::unordered_map<std::string, std::string>> written_of;
+    // One PCell per location (below; P6.61: bind::OnePCellPerLocation, the
+    // binder's report's rule too, Binder::report_engine_entries).
+    cpmml::bind::OnePCellPerLocation locations;
     for (const auto& cell : cells) {
       const std::string param = cell.required_attribute("parameterName");
       // A PCell without targetCategory is a shared beta: it applies to every
@@ -344,24 +344,11 @@ class GeneralRegressionModel : public InternalModel {
       // (GeneralRegression.html: "The optional targetCategory and required
       // parameterName attributes determine the cell's location in the
       // Parameter matrix"), and one location holds one beta.
-      const auto seen = written_of[param].emplace(cat, written);
-      if (!seen.second && seen.first->second == written)
-        throw cpmml::ParsingException(
-            std::string(cpmml::bind::code::kKeyDuplicate) + ": GeneralRegressionModel: PCells of parameter " +
-            cpmml::bind::detail::quoted_escaped(param) +
-            (written.empty() ? std::string(" without targetCategory twice")
-                             : " name class " + cpmml::bind::detail::quoted_escaped(written) + " twice") +
-            " (GeneralRegression.html, PCell: \"The optional targetCategory and required parameterName attributes "
-            "determine the cell's location in the Parameter matrix\"; one entry per class: P6.39, D84)");
-      if (!seen.second && seen.first->second != written)
-        throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyDuplicate) +
-                                      ": GeneralRegressionModel: PCell targetCategory " +
-                                      cpmml::bind::detail::quoted_escaped(written) + " and " +
-                                      cpmml::bind::detail::quoted_escaped(seen.first->second) + " of parameter " +
-                                      cpmml::bind::detail::quoted_escaped(param) +
-                                      " are one class of the target (XML Schema 1.1 Part 2 §3.3.5: \"0 = -0 ... "
-                                      "equivalent for purposes of enumerations\"; GeneralRegression.html: a PCell "
-                                      "\"for each parameter and target category\"; P6.37, D83)");
+      // The identity is the class's (class_text: label_text for a LABEL
+      // target, else the text), the partition `cat` makes.
+      if (const auto twice = locations.add(
+              param, written, shown == Shown::LABEL && !written.empty() ? std::string(label_text(written)) : written))
+        throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyDuplicate) + ": " + *twice);
       const double beta_val = cell.required_double_attribute("beta");
       param_matrix[param][cat] = beta_val;
 

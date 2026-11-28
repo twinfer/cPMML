@@ -144,6 +144,22 @@ void check(bool cond, const std::string& what, const std::string& rule) {
   std::cerr << "FAILED " << what << "\n    rule: " << rule << "\n";
 }
 
+// The engine's E-KEY-DUPLICATE load error in the report (P6.61): a
+// diagnostic of that code at `line` whose message ends with the engine's
+// message `text` (after the binder's location prefix).
+void engine_message(const std::string& name, const std::string& doc, std::uint32_t line, const std::string& text) {
+  const Binder b(doc);
+  bool found = false;
+  for (const Diagnostic& d : b.diagnostics().all()) {
+    const std::string message(d.message);
+    if (d.code == "E-KEY-DUPLICATE" && d.line == line && message.size() >= text.size() + 2 &&
+        message.compare(message.size() - text.size() - 2, std::string::npos, ": " + text) == 0)
+      found = true;
+  }
+  check(found, "engine message " + name,
+        "the engine's message, at line " + std::to_string(line) + ": " + text + "\n" + dump(b));
+}
+
 const std::string kNum = field("x", "double") + field("i", "integer") + field("s", "string", "categorical") +
                          field("b", "boolean", "categorical") + field("y", "double") +
                          field("c", "string", "categorical");
@@ -1306,6 +1322,840 @@ void rule_cases() {
         if (d.code == "E-KEY-DUPLICATE" && d.line == line && d.message.find(text) != std::string::npos) found = true;
       check(found, "target-class-twice-message", rule + "\n    want line " + std::to_string(line) + ": " + text + "\n" +
                                                      dump(b));
+    }
+  }
+
+  // Design item P6.61 (decision (26)): every duplicate-entry load error the
+  // engine raises while reading a model is in the report, with the engine's
+  // message at the later entry, by the engine's own rule (binder.h, after
+  // target_field_names): two Targets of one field (P6.40, B110), the
+  // RegressionTables, a Node's ScoreDistributions, a NeuralNetwork's
+  // NeuralOutputs and the TargetValueCounts and TargetValueStats of a
+  // NaiveBayesModel naming one class or two texts read as one (P6.28, D69;
+  // P6.39, D84; P6.34, P6.31), the CategoricalPredictors of one name and
+  // value and the PairCounts of one value (P6.40, D88; P6.34, D82), the
+  // PCells of one location (P6.37, P6.39), the SVM machines' classes (P6.40,
+  // D87), Items and Itemsets of one id (P6.51, B123). Each message below is
+  // the engine's load error for the same document (cpmml::Model; the
+  // P6.61 probes), and each near miss loads in the engine.
+  {
+    const std::string rule = "decision (26): the engine's duplicate-entry load errors in the report (P6.61)";
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="y" optype="continuous" dataType="double"></DataField>
+)P", R"P(<RegressionModel functionName="regression"><MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+<Targets>
+<Target field="y" rescaleFactor="2"/>
+<Target field="y"/>
+</Targets>
+<RegressionTable intercept="1"/></RegressionModel>
+)P");
+      expect("engine-entry-tg-same-field", rule, doc, {"E-KEY-DUPLICATE", "W-TARGET-IGNORED"});
+      engine_message("engine-entry-tg-same-field", doc, 11,
+                     "Targets: Targets 1 and 2 name field \"y\" twice (Targets.html: \"The same field can have different target specifications in different models\"; one Target per field: P6.40)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="y" optype="continuous" dataType="double"></DataField>
+)P", R"P(<RegressionModel functionName="regression"><MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+<Targets>
+<Target rescaleFactor="2"/>
+<Target field="y"/>
+</Targets>
+<RegressionTable intercept="1"/></RegressionModel>
+)P");
+      expect("engine-entry-tg-nofield-and-field", rule, doc, {"E-KEY-DUPLICATE", "W-TARGET-IGNORED"});
+      engine_message("engine-entry-tg-nofield-and-field", doc, 11,
+                     "Targets: Targets 1 and 2 name field \"y\" twice (Targets.html: \"The same field can have different target specifications in different models\"; one Target per field: P6.40)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="y" optype="continuous" dataType="double"></DataField>
+)P", R"P(<RegressionModel functionName="regression"><MiningSchema><MiningField name="x"/></MiningSchema>
+<Targets>
+<Target rescaleFactor="2"/>
+<Target rescaleFactor="3"/>
+</Targets>
+<RegressionTable intercept="1"/></RegressionModel>
+)P");
+      expect("engine-entry-tg-two-nofield-no-target", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-tg-two-nofield-no-target", doc, 11,
+                     "Targets: Targets 1 and 2 name field \"\" twice (Targets.html: \"The same field can have different target specifications in different models\"; one Target per field: P6.40)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="y" optype="continuous" dataType="double"></DataField>
+)P", R"P(<RegressionModel functionName="regression"><MiningSchema><MiningField name="x" usageType="target"/><MiningField name="y" usageType="target"/></MiningSchema>
+<Targets>
+<Target field="x"/>
+<Target field="x"/>
+</Targets>
+<RegressionTable intercept="1"/></RegressionModel>
+)P");
+      expect("engine-entry-tg-two-targets-x-twice", rule, doc, {"E-KEY-DUPLICATE", "W-TARGET-IGNORED"});
+      engine_message("engine-entry-tg-two-targets-x-twice", doc, 11,
+                     "Targets: Targets 1 and 2 name field \"x\" twice (Targets.html: \"The same field can have different target specifications in different models\"; one Target per field: P6.40)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="y" optype="continuous" dataType="double"></DataField>
+)P", R"P(<RegressionModel functionName="regression"><MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+<Targets>
+<Target field="y"/>
+<Target field="x"/>
+</Targets>
+<RegressionTable intercept="1"/></RegressionModel>
+)P");
+      expect("engine-entry-tg-other-field-ok", rule, doc, {"W-TARGET-IGNORED"});
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="y" optype="continuous" dataType="double"></DataField>
+)P", R"P(<RegressionModel functionName="regression"><MiningSchema><MiningField name="x" usageType="target"/><MiningField name="y" usageType="target"/></MiningSchema>
+<Targets>
+<Target/>
+<Target field="y"/>
+</Targets>
+<RegressionTable intercept="1"/></RegressionModel>
+)P");
+      expect("engine-entry-tg-two-targets-nofield-ok", rule, doc, {"W-TARGET-IGNORED"});
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="t" optype="continuous" dataType="double"></DataField>
+)P", R"P(<TimeSeriesModel functionName="timeSeries" bestFit="ARIMA"><MiningSchema><MiningField name="t" usageType="target"/></MiningSchema><Targets><Target field="t"/>
+<Target field="t"/></Targets><TimeSeries usage="original"><TimeValue index="0" value="20.0"/></TimeSeries><ARIMA constantTerm="0" predictionMethod="conditionalLeastSquares"><NonseasonalComponent p="1" d="0" q="0"><AR><Array n="1" type="real">0.5</Array></AR></NonseasonalComponent></ARIMA></TimeSeriesModel>
+)P");
+      expect("engine-entry-tg-timeseries-ok", rule, doc, {"W-TARGET-IGNORED"});
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<RegressionModel functionName="classification" normalizationMethod="softmax"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/></MiningSchema>
+<RegressionTable intercept="0" targetCategory="a"/>
+<RegressionTable intercept="1" targetCategory="b"/>
+<RegressionTable intercept="2" targetCategory="a"/>
+</RegressionModel>
+)P");
+      expect("engine-entry-rt-same", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-rt-same", doc, 11,
+                     "RegressionModel: RegressionTables 1 and 3 name class \"a\" twice (Regression.html: \"If the model is used to predict a categorical field, then there are two or more RegressionTables and each one must have the attribute targetCategory defined with a unique value\"; \"These models should contain exactly one regression table for each targetCategory\"; one entry per class: P6.39, D84)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<RegressionModel functionName="classification" normalizationMethod="softmax"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/></MiningSchema>
+<RegressionTable intercept="0" targetCategory="a"/>
+<RegressionTable intercept="1" targetCategory="b"/>
+<RegressionTable intercept="2" targetCategory="a "/>
+</RegressionModel>
+)P");
+      expect("engine-entry-rt-merged", rule, doc, {"E-KEY-DUPLICATE", "W-CATEGORY-TRAILING-BLANKS"});
+      engine_message("engine-entry-rt-merged", doc, 11,
+                     "RegressionTable \"a \" and \"a\" of the RegressionTables are one class of the categorical string target once read without their trailing blanks (DataDictionary.html: \"Trailing blanks in categorical input values are not significant\"; Transformations.html: \"it is an error if the table entries used for matching are not unique\"; P6.28, D69)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="integer"></DataField>
+)P", R"P(<RegressionModel functionName="classification" normalizationMethod="softmax"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/></MiningSchema>
+<RegressionTable intercept="0" targetCategory="1"/>
+<RegressionTable intercept="1" targetCategory="2"/>
+<RegressionTable intercept="2" targetCategory="1.0"/>
+</RegressionModel>
+)P");
+      expect("engine-entry-rt-int-k1", rule, doc, {"E-KEY-DUPLICATE", "W-TEXT-WIDENED"});
+      engine_message("engine-entry-rt-int-k1", doc, 11,
+                     "RegressionModel: RegressionTables 1 and 3 name class \"1\" twice (written \"1\" and \"1.0\") (Regression.html: \"If the model is used to predict a categorical field, then there are two or more RegressionTables and each one must have the attribute targetCategory defined with a unique value\"; \"These models should contain exactly one regression table for each targetCategory\"; one entry per class: P6.39, D84)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="double"></DataField>
+)P", R"P(<RegressionModel functionName="classification" normalizationMethod="softmax"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/></MiningSchema>
+<RegressionTable intercept="0" targetCategory="0"/>
+<RegressionTable intercept="1" targetCategory="-0"/>
+</RegressionModel>
+)P");
+      expect("engine-entry-rt-double-zero", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-rt-double-zero", doc, 10,
+                     "RegressionModel: RegressionTables 1 and 2 name class \"0\" twice (written \"0\" and \"-0\") (Regression.html: \"If the model is used to predict a categorical field, then there are two or more RegressionTables and each one must have the attribute targetCategory defined with a unique value\"; \"These models should contain exactly one regression table for each targetCategory\"; one entry per class: P6.39, D84)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<RegressionModel functionName="classification" normalizationMethod="softmax"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/></MiningSchema>
+<RegressionTable intercept="0" targetCategory="1"/>
+<RegressionTable intercept="1" targetCategory="1.0"/>
+</RegressionModel>
+)P");
+      expect("engine-entry-rt-string-k1-ok", rule, doc, {});
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="s" optype="categorical" dataType="string"></DataField>
+<DataField name="y" optype="continuous" dataType="double"></DataField>
+)P", R"P(<RegressionModel functionName="regression"><MiningSchema><MiningField name="s"/><MiningField name="y" usageType="target"/></MiningSchema>
+<RegressionTable intercept="0">
+<CategoricalPredictor name="s" value="a" coefficient="1"/>
+<CategoricalPredictor name="s" value="b" coefficient="2"/>
+<CategoricalPredictor name="s" value="a" coefficient="3"/>
+</RegressionTable>
+</RegressionModel>
+)P");
+      expect("engine-entry-cp-same", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-cp-same", doc, 12,
+                     "RegressionModel: RegressionTable 1 CategoricalPredictors 1 and 3 of field \"s\" name value \"a\" twice (Regression.html: \"it must not have multiple CategoricalPredictors with the same pair of name and value\"; one entry per value: P6.40, D88)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="s" optype="continuous" dataType="integer"></DataField>
+<DataField name="y" optype="continuous" dataType="double"></DataField>
+)P", R"P(<RegressionModel functionName="regression"><MiningSchema><MiningField name="s"/><MiningField name="y" usageType="target"/></MiningSchema>
+<RegressionTable intercept="0">
+<CategoricalPredictor name="s" value="1" coefficient="1"/>
+<CategoricalPredictor name="s" value="2" coefficient="2"/>
+<CategoricalPredictor name="s" value="1.0" coefficient="3"/>
+</RegressionTable>
+</RegressionModel>
+)P");
+      expect("engine-entry-cp-int-k1", rule, doc, {"E-KEY-DUPLICATE", "W-TEXT-WIDENED"});
+      engine_message("engine-entry-cp-int-k1", doc, 12,
+                     "RegressionModel: RegressionTable 1 CategoricalPredictors 1 and 3 of field \"s\" name value \"1\" twice (written \"1\" and \"1.0\") (Regression.html: \"it must not have multiple CategoricalPredictors with the same pair of name and value\"; one entry per value: P6.40, D88)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="s" optype="continuous" dataType="double"></DataField>
+<DataField name="y" optype="continuous" dataType="double"></DataField>
+)P", R"P(<RegressionModel functionName="regression"><MiningSchema><MiningField name="s"/><MiningField name="y" usageType="target"/></MiningSchema>
+<RegressionTable intercept="0">
+<CategoricalPredictor name="s" value="NaN" coefficient="1"/>
+<CategoricalPredictor name="s" value="1" coefficient="2"/>
+<CategoricalPredictor name="s" value="NaN" coefficient="3"/>
+</RegressionTable>
+</RegressionModel>
+)P");
+      expect("engine-entry-cp-double-nan", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-cp-double-nan", doc, 12,
+                     "RegressionModel: RegressionTable 1 CategoricalPredictors 1 and 3 of field \"s\" name value \"NaN\" twice (Regression.html: \"it must not have multiple CategoricalPredictors with the same pair of name and value\"; one entry per value: P6.40, D88)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="s" optype="categorical" dataType="boolean"></DataField>
+<DataField name="y" optype="continuous" dataType="double"></DataField>
+)P", R"P(<RegressionModel functionName="regression"><MiningSchema><MiningField name="s"/><MiningField name="y" usageType="target"/></MiningSchema>
+<RegressionTable intercept="0">
+<CategoricalPredictor name="s" value="true" coefficient="1"/>
+<CategoricalPredictor name="s" value="1" coefficient="2"/>
+</RegressionTable>
+</RegressionModel>
+)P");
+      expect("engine-entry-cp-bool", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-cp-bool", doc, 11,
+                     "RegressionModel: RegressionTable 1 CategoricalPredictors 1 and 2 of field \"s\" name value \"true\" twice (written \"true\" and \"1\") (Regression.html: \"it must not have multiple CategoricalPredictors with the same pair of name and value\"; one entry per value: P6.40, D88)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="s" optype="categorical" dataType="string"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<RegressionModel functionName="classification"><MiningSchema><MiningField name="s"/><MiningField name="c" usageType="target"/></MiningSchema>
+<RegressionTable intercept="0" targetCategory="a"><CategoricalPredictor name="s" value="u" coefficient="1"/></RegressionTable>
+<RegressionTable intercept="0" targetCategory="b">
+<CategoricalPredictor name="s" value="u" coefficient="1"/>
+<CategoricalPredictor name="s" value="v" coefficient="1"/>
+<CategoricalPredictor name="s" value="u" coefficient="2"/>
+</RegressionTable>
+</RegressionModel>
+)P");
+      expect("engine-entry-cp-second-table", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-cp-second-table", doc, 13,
+                     "RegressionModel: RegressionTable 2 CategoricalPredictors 1 and 3 of field \"s\" name value \"u\" twice (Regression.html: \"it must not have multiple CategoricalPredictors with the same pair of name and value\"; one entry per value: P6.40, D88)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="s" optype="categorical" dataType="string"></DataField>
+<DataField name="y" optype="continuous" dataType="double"></DataField>
+)P", R"P(<RegressionModel functionName="regression"><MiningSchema><MiningField name="s"/><MiningField name="y" usageType="target"/></MiningSchema>
+<RegressionTable intercept="0">
+<CategoricalPredictor name="s" value="a" coefficient="1"/>
+<CategoricalPredictor name="s" value="a " coefficient="2"/>
+</RegressionTable>
+</RegressionModel>
+)P");
+      expect("engine-entry-cp-blank-kept-ok", rule, doc, {"W-CATEGORY-TRAILING-BLANKS"});
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="s" optype="categorical" dataType="string"></DataField>
+<DataField name="y" optype="continuous" dataType="double"></DataField>
+)P", R"P(<RegressionModel functionName="regression"><MiningSchema><MiningField name="s"/><MiningField name="y" usageType="target"/></MiningSchema>
+<RegressionTable intercept="0">
+<CategoricalPredictor name="s" value="1" coefficient="1"/>
+<CategoricalPredictor name="s" value="1.0" coefficient="2"/>
+</RegressionTable>
+</RegressionModel>
+)P");
+      expect("engine-entry-cp-string-k1-ok", rule, doc, {});
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="s" optype="continuous" dataType="integer"></DataField>
+<DataField name="y" optype="continuous" dataType="double"></DataField>
+)P", R"P(<RegressionModel functionName="regression"><MiningSchema><MiningField name="s"/><MiningField name="y" usageType="target"/></MiningSchema>
+<RegressionTable intercept="0">
+<CategoricalPredictor name="s" value="abc" coefficient="1"/>
+<CategoricalPredictor name="s" value="1" coefficient="2"/>
+<CategoricalPredictor name="s" value="1" coefficient="3"/>
+</RegressionTable>
+</RegressionModel>
+)P");
+      expect("engine-entry-cp-malformed-first", rule, doc, {"E-VALUE-MALFORMED"});
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<TreeModel functionName="classification"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/></MiningSchema>
+<Node score="a"><True/>
+<Node id="n1" score="a"><True/>
+<ScoreDistribution value="a" recordCount="1"/>
+<ScoreDistribution value="b" recordCount="2"/>
+<ScoreDistribution value="a" recordCount="3"/>
+</Node>
+</Node>
+</TreeModel>
+)P");
+      expect("engine-entry-sd-same", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-sd-same", doc, 13,
+                     "TreeModel: Node \"n1\" ScoreDistributions 1 and 3 name class \"a\" twice (TreeModel.html, ScoreDistribution: \"If the Node holds an enumeration, each entry of the enumeration is stored in one ScoreDistribution element\"; one entry per class: P6.39, D84)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<TreeModel functionName="classification"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/></MiningSchema>
+<Node score="a"><True/>
+<Node score="a"><True/>
+<ScoreDistribution value="a" recordCount="1"/>
+<ScoreDistribution value="a" recordCount="2"/>
+</Node>
+</Node>
+</TreeModel>
+)P");
+      expect("engine-entry-sd-same-noid", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-sd-same-noid", doc, 12,
+                     "TreeModel: a Node's ScoreDistributions 1 and 2 name class \"a\" twice (TreeModel.html, ScoreDistribution: \"If the Node holds an enumeration, each entry of the enumeration is stored in one ScoreDistribution element\"; one entry per class: P6.39, D84)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<TreeModel functionName="classification"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/></MiningSchema>
+<Node score="a"><True/>
+<Node id="n1" score="a"><True/>
+<ScoreDistribution value="a" recordCount="1"/>
+<ScoreDistribution value="a " recordCount="2"/>
+</Node>
+</Node>
+</TreeModel>
+)P");
+      expect("engine-entry-sd-merged", rule, doc, {"E-KEY-DUPLICATE", "W-CATEGORY-TRAILING-BLANKS"});
+      engine_message("engine-entry-sd-merged", doc, 12,
+                     "ScoreDistribution \"a \" and \"a\" of the ScoreDistributions of a Node are one class of the categorical string target once read without their trailing blanks (DataDictionary.html: \"Trailing blanks in categorical input values are not significant\"; Transformations.html: \"it is an error if the table entries used for matching are not unique\"; P6.28, D69)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="continuous" dataType="double"></DataField>
+)P", R"P(<TreeModel functionName="regression"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/></MiningSchema>
+<Node score="0"><True/>
+<Node id="n1" score="0"><True/>
+<ScoreDistribution value="0" recordCount="1"/>
+<ScoreDistribution value="-0" recordCount="2"/>
+</Node>
+</Node>
+</TreeModel>
+)P");
+      expect("engine-entry-sd-double-zero-reg", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-sd-double-zero-reg", doc, 12,
+                     "TreeModel: Node \"n1\" ScoreDistributions 1 and 2 name class \"0\" twice (written \"0\" and \"-0\") (TreeModel.html, ScoreDistribution: \"If the Node holds an enumeration, each entry of the enumeration is stored in one ScoreDistribution element\"; one entry per class: P6.39, D84)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<TreeModel functionName="classification"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/></MiningSchema>
+<Node score="1"><True/>
+<Node id="n1" score="1"><True/>
+<ScoreDistribution value="1" recordCount="1"/>
+<ScoreDistribution value="1.0" recordCount="2"/>
+</Node>
+</Node>
+</TreeModel>
+)P");
+      expect("engine-entry-sd-string-k1-ok", rule, doc, {});
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x1" optype="continuous" dataType="double"></DataField>
+<DataField name="label" optype="categorical" dataType="string"><Value value="A"/><Value value="B"/><Value value="C"/></DataField>
+)P", R"P(<GeneralRegressionModel modelType="multinomialLogistic" functionName="classification"><MiningSchema><MiningField name="x1"/><MiningField name="label" usageType="predicted"/></MiningSchema>
+<ParameterList><Parameter name="p0"/><Parameter name="p1"/></ParameterList>
+<CovariateList><Predictor name="x1"/></CovariateList>
+<PPMatrix><PPCell value="1" predictorName="x1" parameterName="p1"/></PPMatrix>
+<ParamMatrix>
+<PCell parameterName="p0" targetCategory="A" df="1" beta="0"/>
+<PCell parameterName="p1" targetCategory="A" df="1" beta="1"/>
+<PCell parameterName="p0" targetCategory="A" df="1" beta="2"/>
+</ParamMatrix>
+</GeneralRegressionModel>
+)P");
+      expect("engine-entry-pc-same", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-pc-same", doc, 15,
+                     "GeneralRegressionModel: PCells of parameter \"p0\" name class \"A\" twice (GeneralRegression.html, PCell: \"The optional targetCategory and required parameterName attributes determine the cell's location in the Parameter matrix\"; one entry per class: P6.39, D84)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x1" optype="continuous" dataType="double"></DataField>
+<DataField name="label" optype="categorical" dataType="string"><Value value="A"/><Value value="B"/><Value value="C"/></DataField>
+)P", R"P(<GeneralRegressionModel modelType="multinomialLogistic" functionName="classification"><MiningSchema><MiningField name="x1"/><MiningField name="label" usageType="predicted"/></MiningSchema>
+<ParameterList><Parameter name="p0"/><Parameter name="p1"/></ParameterList>
+<CovariateList><Predictor name="x1"/></CovariateList>
+<PPMatrix><PPCell value="1" predictorName="x1" parameterName="p1"/></PPMatrix>
+<ParamMatrix>
+<PCell parameterName="p0" targetCategory="A" df="1" beta="0"/>
+<PCell parameterName="p0" targetCategory="A " df="1" beta="1"/>
+</ParamMatrix>
+</GeneralRegressionModel>
+)P");
+      expect("engine-entry-pc-merged", rule, doc, {"E-KEY-DUPLICATE", "W-CATEGORY-TRAILING-BLANKS"});
+      engine_message("engine-entry-pc-merged", doc, 14,
+                     "PCell \"A \" and \"A\" of the PCells of one parameter are one class of the categorical string target once read without their trailing blanks (DataDictionary.html: \"Trailing blanks in categorical input values are not significant\"; Transformations.html: \"it is an error if the table entries used for matching are not unique\"; P6.28, D69)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x1" optype="continuous" dataType="double"></DataField>
+<DataField name="label" optype="categorical" dataType="double"><Value value="0"/><Value value="1"/></DataField>
+)P", R"P(<GeneralRegressionModel modelType="multinomialLogistic" functionName="classification"><MiningSchema><MiningField name="x1"/><MiningField name="label" usageType="predicted"/></MiningSchema>
+<ParameterList><Parameter name="p0"/><Parameter name="p1"/></ParameterList>
+<CovariateList><Predictor name="x1"/></CovariateList>
+<PPMatrix><PPCell value="1" predictorName="x1" parameterName="p1"/></PPMatrix>
+<ParamMatrix>
+<PCell parameterName="p0" targetCategory="0" df="1" beta="0"/>
+<PCell parameterName="p0" targetCategory="-0" df="1" beta="1"/>
+</ParamMatrix>
+</GeneralRegressionModel>
+)P");
+      expect("engine-entry-pc-double-zero", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-pc-double-zero", doc, 14,
+                     "GeneralRegressionModel: PCell targetCategory \"-0\" and \"0\" of parameter \"p0\" are one class of the target (XML Schema 1.1 Part 2 §3.3.5: \"0 = -0 ... equivalent for purposes of enumerations\"; GeneralRegression.html: a PCell \"for each parameter and target category\"; P6.37, D83)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x1" optype="continuous" dataType="double"></DataField>
+<DataField name="label" optype="categorical" dataType="string"><Value value="A"/><Value value="B"/><Value value="C"/></DataField>
+)P", R"P(<GeneralRegressionModel modelType="multinomialLogistic" functionName="classification"><MiningSchema><MiningField name="x1"/><MiningField name="label" usageType="predicted"/></MiningSchema>
+<ParameterList><Parameter name="p0"/><Parameter name="p1"/></ParameterList>
+<CovariateList><Predictor name="x1"/></CovariateList>
+<PPMatrix><PPCell value="1" predictorName="x1" parameterName="p1"/></PPMatrix>
+<ParamMatrix>
+<PCell parameterName="p0" targetCategory="A" df="1" beta="0"/>
+<PCell parameterName="p1" df="1" beta="1"/>
+<PCell parameterName="p1" df="1" beta="2"/>
+</ParamMatrix>
+</GeneralRegressionModel>
+)P");
+      expect("engine-entry-pc-shared-twice", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-pc-shared-twice", doc, 15,
+                     "GeneralRegressionModel: PCells of parameter \"p1\" without targetCategory twice (GeneralRegression.html, PCell: \"The optional targetCategory and required parameterName attributes determine the cell's location in the Parameter matrix\"; one entry per class: P6.39, D84)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x1" optype="continuous" dataType="double"></DataField>
+<DataField name="label" optype="categorical" dataType="string"><Value value="A"/><Value value="B"/><Value value="C"/></DataField>
+)P", R"P(<GeneralRegressionModel modelType="multinomialLogistic" functionName="classification"><MiningSchema><MiningField name="x1"/><MiningField name="label" usageType="predicted"/></MiningSchema>
+<ParameterList><Parameter name="p0"/><Parameter name="p1"/></ParameterList>
+<CovariateList><Predictor name="x1"/></CovariateList>
+<PPMatrix><PPCell value="1" predictorName="x1" parameterName="p1"/></PPMatrix>
+<ParamMatrix>
+<PCell parameterName="p0" targetCategory="A" df="1" beta="0"/>
+<PCell parameterName="p1" targetCategory="A " df="1" beta="1"/>
+</ParamMatrix>
+</GeneralRegressionModel>
+)P");
+      expect("engine-entry-pc-merged-other-param-ok", rule, doc, {"W-CATEGORY-TRAILING-BLANKS"});
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x1" optype="continuous" dataType="double"></DataField>
+<DataField name="label" optype="categorical" dataType="string"><Value value="1"/><Value value="1.0"/><Value value="2"/></DataField>
+)P", R"P(<GeneralRegressionModel modelType="multinomialLogistic" functionName="classification"><MiningSchema><MiningField name="x1"/><MiningField name="label" usageType="predicted"/></MiningSchema>
+<ParameterList><Parameter name="p0"/><Parameter name="p1"/></ParameterList>
+<CovariateList><Predictor name="x1"/></CovariateList>
+<PPMatrix><PPCell value="1" predictorName="x1" parameterName="p1"/></PPMatrix>
+<ParamMatrix>
+<PCell parameterName="p0" targetCategory="1" df="1" beta="0"/>
+<PCell parameterName="p0" targetCategory="1.0" df="1" beta="1"/>
+</ParamMatrix>
+</GeneralRegressionModel>
+)P");
+      expect("engine-entry-pc-string-k1-ok", rule, doc, {});
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<NeuralNetwork functionName="classification" activationFunction="identity"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/></MiningSchema>
+<NeuralInputs><NeuralInput id="i0"><DerivedField optype="continuous" dataType="double"><FieldRef field="x"/></DerivedField></NeuralInput></NeuralInputs>
+<NeuralLayer outputLayerNormalizationMethod="softmax"><Neuron id="o0" bias="0"><Con from="i0" weight="1"/></Neuron><Neuron id="o1" bias="1"><Con from="i0" weight="1"/></Neuron><Neuron id="o2" bias="2"><Con from="i0" weight="1"/></Neuron></NeuralLayer>
+<NeuralOutputs>
+<NeuralOutput outputNeuron="o0"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="c" value="a"/></DerivedField></NeuralOutput>
+<NeuralOutput outputNeuron="o1"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="c" value="b"/></DerivedField></NeuralOutput>
+<NeuralOutput outputNeuron="o2"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="c" value="a"/></DerivedField></NeuralOutput>
+</NeuralOutputs>
+</NeuralNetwork>
+)P");
+      expect("engine-entry-nn-same", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-nn-same", doc, 14,
+                     "NeuralNetwork: NeuralOutputs of field \"c\" 1 and 3 name class \"a\" twice (NeuralNetwork.html: \"the scoring procedure must apply the inverse of the normalization in order to map the neuron activation to a value in the original domain\", and the inverse of two NormDiscrete outputs of one value of one target field maps two activations onto one class; one entry per class: P6.39, D84)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<NeuralNetwork functionName="classification" activationFunction="identity"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/></MiningSchema>
+<NeuralInputs><NeuralInput id="i0"><DerivedField optype="continuous" dataType="double"><FieldRef field="x"/></DerivedField></NeuralInput></NeuralInputs>
+<NeuralLayer outputLayerNormalizationMethod="softmax"><Neuron id="o0" bias="0"><Con from="i0" weight="1"/></Neuron><Neuron id="o1" bias="1"><Con from="i0" weight="1"/></Neuron></NeuralLayer>
+<NeuralOutputs>
+<NeuralOutput outputNeuron="o0"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="c" value="a"/></DerivedField></NeuralOutput>
+<NeuralOutput outputNeuron="o1"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="c" value="a "/></DerivedField></NeuralOutput>
+</NeuralOutputs>
+</NeuralNetwork>
+)P");
+      expect("engine-entry-nn-merged", rule, doc, {"E-KEY-DUPLICATE", "W-CATEGORY-TRAILING-BLANKS"});
+      engine_message("engine-entry-nn-merged", doc, 13,
+                     "NormDiscrete \"a \" and \"a\" of the NeuralOutputs are one class of the categorical string target once read without their trailing blanks (DataDictionary.html: \"Trailing blanks in categorical input values are not significant\"; Transformations.html: \"it is an error if the table entries used for matching are not unique\"; P6.28, D69)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="integer"></DataField>
+)P", R"P(<NeuralNetwork functionName="classification" activationFunction="identity"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/></MiningSchema>
+<NeuralInputs><NeuralInput id="i0"><DerivedField optype="continuous" dataType="double"><FieldRef field="x"/></DerivedField></NeuralInput></NeuralInputs>
+<NeuralLayer outputLayerNormalizationMethod="softmax"><Neuron id="o0" bias="0"><Con from="i0" weight="1"/></Neuron><Neuron id="o1" bias="1"><Con from="i0" weight="1"/></Neuron></NeuralLayer>
+<NeuralOutputs>
+<NeuralOutput outputNeuron="o0"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="c" value="1"/></DerivedField></NeuralOutput>
+<NeuralOutput outputNeuron="o1"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="c" value="1.0"/></DerivedField></NeuralOutput>
+</NeuralOutputs>
+</NeuralNetwork>
+)P");
+      expect("engine-entry-nn-int-k1", rule, doc, {"E-KEY-DUPLICATE", "W-TEXT-WIDENED"});
+      engine_message("engine-entry-nn-int-k1", doc, 13,
+                     "NeuralNetwork: NeuralOutputs of field \"c\" 1 and 2 name class \"1\" twice (written \"1\" and \"1.0\") (NeuralNetwork.html: \"the scoring procedure must apply the inverse of the normalization in order to map the neuron activation to a value in the original domain\", and the inverse of two NormDiscrete outputs of one value of one target field maps two activations onto one class; one entry per class: P6.39, D84)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+<DataField name="d" optype="categorical" dataType="string"></DataField>
+)P", R"P(<NeuralNetwork functionName="classification" activationFunction="identity"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/><MiningField name="d" usageType="target"/></MiningSchema>
+<NeuralInputs><NeuralInput id="i0"><DerivedField optype="continuous" dataType="double"><FieldRef field="x"/></DerivedField></NeuralInput></NeuralInputs>
+<NeuralLayer outputLayerNormalizationMethod="softmax"><Neuron id="o0" bias="0"><Con from="i0" weight="1"/></Neuron><Neuron id="o1" bias="1"><Con from="i0" weight="1"/></Neuron><Neuron id="o2" bias="2"><Con from="i0" weight="1"/></Neuron><Neuron id="o3" bias="3"><Con from="i0" weight="1"/></Neuron></NeuralLayer>
+<NeuralOutputs>
+<NeuralOutput outputNeuron="o0"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="c" value="a"/></DerivedField></NeuralOutput>
+<NeuralOutput outputNeuron="o1"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="c" value="b"/></DerivedField></NeuralOutput>
+<NeuralOutput outputNeuron="o2"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="d" value="a"/></DerivedField></NeuralOutput>
+<NeuralOutput outputNeuron="o3"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="d" value="a"/></DerivedField></NeuralOutput>
+</NeuralOutputs>
+</NeuralNetwork>
+)P");
+      expect("engine-entry-nn-second-target-twice", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-nn-second-target-twice", doc, 16,
+                     "NeuralNetwork: NeuralOutputs of field \"d\" 1 and 2 name class \"a\" twice (NeuralNetwork.html: \"the scoring procedure must apply the inverse of the normalization in order to map the neuron activation to a value in the original domain\", and the inverse of two NormDiscrete outputs of one value of one target field maps two activations onto one class; one entry per class: P6.39, D84)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+<DataField name="d" optype="categorical" dataType="string"></DataField>
+)P", R"P(<NeuralNetwork functionName="classification" activationFunction="identity"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/><MiningField name="d" usageType="target"/></MiningSchema>
+<NeuralInputs><NeuralInput id="i0"><DerivedField optype="continuous" dataType="double"><FieldRef field="x"/></DerivedField></NeuralInput></NeuralInputs>
+<NeuralLayer outputLayerNormalizationMethod="softmax"><Neuron id="o0" bias="0"><Con from="i0" weight="1"/></Neuron><Neuron id="o1" bias="1"><Con from="i0" weight="1"/></Neuron><Neuron id="o2" bias="2"><Con from="i0" weight="1"/></Neuron><Neuron id="o3" bias="3"><Con from="i0" weight="1"/></Neuron></NeuralLayer>
+<NeuralOutputs>
+<NeuralOutput outputNeuron="o0"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="c" value="a"/></DerivedField></NeuralOutput>
+<NeuralOutput outputNeuron="o1"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="c" value="b"/></DerivedField></NeuralOutput>
+<NeuralOutput outputNeuron="o2"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="d" value="a"/></DerivedField></NeuralOutput>
+<NeuralOutput outputNeuron="o3"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="d" value="a "/></DerivedField></NeuralOutput>
+</NeuralOutputs>
+</NeuralNetwork>
+)P");
+      expect("engine-entry-nn-second-target-merged", rule, doc, {"W-CATEGORY-TRAILING-BLANKS", "W-NEURAL-TARGET-UNEXPOSED"});
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+<DataField name="d" optype="categorical" dataType="string"></DataField>
+)P", R"P(<NeuralNetwork functionName="classification" activationFunction="identity"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/><MiningField name="d" usageType="target"/></MiningSchema>
+<NeuralInputs><NeuralInput id="i0"><DerivedField optype="continuous" dataType="double"><FieldRef field="x"/></DerivedField></NeuralInput></NeuralInputs>
+<NeuralLayer outputLayerNormalizationMethod="softmax"><Neuron id="o0" bias="0"><Con from="i0" weight="1"/></Neuron><Neuron id="o1" bias="1"><Con from="i0" weight="1"/></Neuron><Neuron id="o2" bias="2"><Con from="i0" weight="1"/></Neuron><Neuron id="o3" bias="3"><Con from="i0" weight="1"/></Neuron></NeuralLayer>
+<NeuralOutputs>
+<NeuralOutput outputNeuron="o0"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="c" value="a"/></DerivedField></NeuralOutput>
+<NeuralOutput outputNeuron="o1"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="c" value="b"/></DerivedField></NeuralOutput>
+<NeuralOutput outputNeuron="o2"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="d" value="a"/></DerivedField></NeuralOutput>
+<NeuralOutput outputNeuron="o3"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="d" value="b"/></DerivedField></NeuralOutput>
+</NeuralOutputs>
+</NeuralNetwork>
+)P");
+      expect("engine-entry-nn-two-targets-share-ok", rule, doc, {});
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<SupportVectorMachineModel functionName="classification" classificationMethod="OneAgainstAll" svmRepresentation="Coefficients"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/></MiningSchema>
+<LinearKernelType/>
+<VectorDictionary><VectorFields><FieldRef field="x"/></VectorFields></VectorDictionary>
+<SupportVectorMachine targetCategory="a"><Coefficients absoluteValue="0"><Coefficient value="1"/></Coefficients></SupportVectorMachine>
+<SupportVectorMachine targetCategory="b"><Coefficients absoluteValue="0"><Coefficient value="1"/></Coefficients></SupportVectorMachine>
+<SupportVectorMachine targetCategory="a"><Coefficients absoluteValue="0"><Coefficient value="1"/></Coefficients></SupportVectorMachine>
+</SupportVectorMachineModel>
+)P");
+      expect("engine-entry-svm-ova-same", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-svm-ova-same", doc, 13,
+                     "SupportVectorMachineModel: SupportVectorMachines 1 and 3 name class \"a\" of target \"c\" twice (SupportVectorMachine.html, one-against-all: \"In this method, for n classes, there are exactly n SupportVectorMachine elements\"; one machine per class: P6.40, D87)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<SupportVectorMachineModel functionName="classification" classificationMethod="OneAgainstOne" svmRepresentation="Coefficients"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/></MiningSchema>
+<LinearKernelType/>
+<VectorDictionary><VectorFields><FieldRef field="x"/></VectorFields></VectorDictionary>
+<SupportVectorMachine targetCategory="a" alternateTargetCategory="b"><Coefficients absoluteValue="0"><Coefficient value="1"/></Coefficients></SupportVectorMachine>
+<SupportVectorMachine targetCategory="b" alternateTargetCategory="b"><Coefficients absoluteValue="0"><Coefficient value="1"/></Coefficients></SupportVectorMachine>
+</SupportVectorMachineModel>
+)P");
+      expect("engine-entry-svm-ovo-same", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-svm-ovo-same", doc, 12,
+                     "SupportVectorMachineModel: SupportVectorMachine 2's targetCategory and alternateTargetCategory name class \"b\" of target \"c\" twice (SupportVectorMachine.html: \"each SVM is trained on data from two classes. The first class is represented by the targetCategory attribute and the second class by the alternateTargetCategory attribute\"; two classes per machine: P6.40, D87)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<SupportVectorMachineModel functionName="classification" classificationMethod="OneAgainstAll" svmRepresentation="Coefficients"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/></MiningSchema>
+<LinearKernelType/>
+<VectorDictionary><VectorFields><FieldRef field="x"/></VectorFields></VectorDictionary>
+<SupportVectorMachine targetCategory="a" alternateTargetCategory="a "><Coefficients absoluteValue="0"><Coefficient value="1"/></Coefficients></SupportVectorMachine>
+</SupportVectorMachineModel>
+)P");
+      expect("engine-entry-svm-one-merged", rule, doc, {"E-KEY-DUPLICATE", "W-CATEGORY-TRAILING-BLANKS"});
+      engine_message("engine-entry-svm-one-merged", doc, 11,
+                     "SupportVectorMachine \"a\" and \"a \" of a SupportVectorMachine's targetCategory and alternateTargetCategory are one class of the categorical string target once read without their trailing blanks (DataDictionary.html: \"Trailing blanks in categorical input values are not significant\"; Transformations.html: \"it is an error if the table entries used for matching are not unique\"; P6.28, D69)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<SupportVectorMachineModel functionName="classification" classificationMethod="OneAgainstAll" svmRepresentation="Coefficients" alternateBinaryTargetCategory="a"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/></MiningSchema>
+<LinearKernelType/>
+<VectorDictionary><VectorFields><FieldRef field="x"/></VectorFields></VectorDictionary>
+<SupportVectorMachine targetCategory="a"><Coefficients absoluteValue="0"><Coefficient value="1"/></Coefficients></SupportVectorMachine>
+</SupportVectorMachineModel>
+)P");
+      expect("engine-entry-svm-binary-alt-same", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-svm-binary-alt-same", doc, 11,
+                     "SupportVectorMachineModel: SupportVectorMachine 1's targetCategory and alternateTargetCategory name class \"a\" of target \"c\" twice (SupportVectorMachine.html: \"each SVM is trained on data from two classes. The first class is represented by the targetCategory attribute and the second class by the alternateTargetCategory attribute\"; two classes per machine: P6.40, D87)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="integer"></DataField>
+)P", R"P(<SupportVectorMachineModel functionName="classification" classificationMethod="OneAgainstAll" svmRepresentation="Coefficients"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/></MiningSchema>
+<LinearKernelType/>
+<VectorDictionary><VectorFields><FieldRef field="x"/></VectorFields></VectorDictionary>
+<SupportVectorMachine targetCategory="1" alternateTargetCategory="1.0"><Coefficients absoluteValue="0"><Coefficient value="1"/></Coefficients></SupportVectorMachine>
+</SupportVectorMachineModel>
+)P");
+      expect("engine-entry-svm-one-int-k1", rule, doc, {"E-KEY-DUPLICATE", "W-TEXT-WIDENED"});
+      engine_message("engine-entry-svm-one-int-k1", doc, 11,
+                     "SupportVectorMachineModel: SupportVectorMachine 1's targetCategory and alternateTargetCategory name class \"1\" of target \"c\" twice (written \"1\" and \"1.0\") (SupportVectorMachine.html: \"each SVM is trained on data from two classes. The first class is represented by the targetCategory attribute and the second class by the alternateTargetCategory attribute\"; two classes per machine: P6.40, D87)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<SupportVectorMachineModel functionName="classification" classificationMethod="OneAgainstAll" svmRepresentation="Coefficients"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/></MiningSchema>
+<LinearKernelType/>
+<VectorDictionary><VectorFields><FieldRef field="x"/></VectorFields></VectorDictionary>
+<SupportVectorMachine targetCategory="a"><Coefficients absoluteValue="0"><Coefficient value="1"/></Coefficients></SupportVectorMachine>
+<SupportVectorMachine targetCategory="b"><Coefficients absoluteValue="0"><Coefficient value="1"/></Coefficients></SupportVectorMachine>
+</SupportVectorMachineModel>
+)P");
+      expect("engine-entry-svm-ova-ok", rule, doc, {});
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"><Value value="a"/><Value value="a"/><Value value="b"/></DataField>
+)P", R"P(<SupportVectorMachineModel functionName="classification" svmRepresentation="Coefficients"><MiningSchema><MiningField name="x"/><MiningField name="c" usageType="target"/></MiningSchema>
+<LinearKernelType/>
+<VectorDictionary><VectorFields><FieldRef field="x"/></VectorFields></VectorDictionary>
+<SupportVectorMachine targetCategory="a"><Coefficients absoluteValue="0"><Coefficient value="1"/></Coefficients></SupportVectorMachine>
+</SupportVectorMachineModel>
+)P");
+      expect("engine-entry-svm-dd-alternate-string-ok", rule, doc, {});
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="item" optype="categorical" dataType="string"></DataField>
+)P", R"P(<AssociationModel functionName="associationRules" numberOfTransactions="2" minimumSupport="0.1" minimumConfidence="0.1" numberOfItems="2" numberOfItemsets="2" numberOfRules="1"><MiningSchema><MiningField name="item"/></MiningSchema>
+<Item id="1" value="a"/>
+<Item id="2" value="b"/>
+<Item id="1" value="c"/>
+<Itemset id="s1"><ItemRef itemRef="1"/></Itemset>
+<Itemset id="s2"><ItemRef itemRef="2"/></Itemset>
+<AssociationRule antecedent="s1" consequent="s2" support="0.5" confidence="0.5"/>
+</AssociationModel>
+)P");
+      expect("engine-entry-as-item-twice", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-as-item-twice", doc, 10,
+                     "AssociationModel: Items 1 and 3 name id \"1\" twice (AssociationRules.html: \"Obviously the id of an Item must be unique\"; one element per id: P6.51, B123)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="item" optype="categorical" dataType="string"></DataField>
+)P", R"P(<AssociationModel functionName="associationRules" numberOfTransactions="2" minimumSupport="0.1" minimumConfidence="0.1" numberOfItems="2" numberOfItemsets="2" numberOfRules="1"><MiningSchema><MiningField name="item"/></MiningSchema>
+<Item id="1" value="a"/>
+<Item id="2" value="b"/>
+<Itemset id="s1"><ItemRef itemRef="1"/></Itemset>
+<Itemset id="s2"><ItemRef itemRef="2"/></Itemset>
+<Itemset id="s1"><ItemRef itemRef="2"/></Itemset>
+<AssociationRule antecedent="s1" consequent="s2" support="0.5" confidence="0.5"/>
+</AssociationModel>
+)P");
+      expect("engine-entry-as-itemset-twice", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-as-itemset-twice", doc, 12,
+                     "AssociationModel: Itemsets 1 and 3 name id \"s1\" twice (AssociationRules.html: Itemset@id \"An identification to uniquely identify an Itemset\"; one element per id: P6.51, B123)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="item" optype="categorical" dataType="string"></DataField>
+)P", R"P(<AssociationModel functionName="associationRules" numberOfTransactions="2" minimumSupport="0.1" minimumConfidence="0.1" numberOfItems="2" numberOfItemsets="2" numberOfRules="1"><MiningSchema><MiningField name="item"/></MiningSchema>
+<Item id="1" value="a"/>
+<Item id="2" value="b"/>
+<Itemset id="s1"><ItemRef itemRef="1"/></Itemset>
+<Itemset id="s2"><ItemRef itemRef="2"/></Itemset>
+<AssociationRule antecedent="s1" consequent="s2" support="0.5" confidence="0.5"/>
+</AssociationModel>
+)P");
+      expect("engine-entry-as-ok", rule, doc, {});
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="categorical" dataType="string"></DataField>
+<DataField name="z" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<NaiveBayesModel functionName="classification" threshold="0.001"><MiningSchema><MiningField name="x"/><MiningField name="z"/><MiningField name="c" usageType="target"/></MiningSchema>
+<BayesInputs>
+<BayesInput fieldName="x"><PairCounts value="u"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="b" count="2"/></TargetValueCounts></PairCounts>
+<PairCounts value="v"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="b" count="2"/></TargetValueCounts></PairCounts></BayesInput>
+</BayesInputs>
+<BayesOutput fieldName="c"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="b" count="2"/><TargetValueCount value="a" count="3"/></TargetValueCounts></BayesOutput>
+</NaiveBayesModel>
+)P");
+      expect("engine-entry-nb-output-twice", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-nb-output-twice", doc, 14,
+                     "NaiveBayesModel: the TargetValueCounts of the BayesOutput list class \"a\" twice (NaiveBayes.html: TargetValueCounts \"lists, for each value Ti of the target field, the number of occurrences of that target value in the training data, i.e. count[Ti]\", one count per class; P6.34, D80)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="categorical" dataType="string"></DataField>
+<DataField name="z" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<NaiveBayesModel functionName="classification" threshold="0.001"><MiningSchema><MiningField name="x"/><MiningField name="z"/><MiningField name="c" usageType="target"/></MiningSchema>
+<BayesInputs>
+<BayesInput fieldName="x"><PairCounts value="u"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="b" count="2"/></TargetValueCounts></PairCounts>
+<PairCounts value="v"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="b" count="2"/></TargetValueCounts></PairCounts></BayesInput>
+</BayesInputs>
+<BayesOutput fieldName="c"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="a " count="2"/></TargetValueCounts></BayesOutput>
+</NaiveBayesModel>
+)P");
+      expect("engine-entry-nb-output-merged", rule, doc, {"E-KEY-DUPLICATE", "W-CATEGORY-TRAILING-BLANKS"});
+      engine_message("engine-entry-nb-output-merged", doc, 14,
+                     "TargetValueCount \"a \" and \"a\" of the TargetValueCounts of the BayesOutput are one class of the categorical string target once read without their trailing blanks (DataDictionary.html: \"Trailing blanks in categorical input values are not significant\"; Transformations.html: \"it is an error if the table entries used for matching are not unique\"; P6.28, D69)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="categorical" dataType="string"></DataField>
+<DataField name="z" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="integer"></DataField>
+)P", R"P(<NaiveBayesModel functionName="classification" threshold="0.001"><MiningSchema><MiningField name="x"/><MiningField name="z"/><MiningField name="c" usageType="target"/></MiningSchema>
+<BayesInputs>
+<BayesInput fieldName="x"><PairCounts value="u"><TargetValueCounts><TargetValueCount value="1" count="1"/><TargetValueCount value="2" count="2"/></TargetValueCounts></PairCounts>
+<PairCounts value="v"><TargetValueCounts><TargetValueCount value="1" count="1"/><TargetValueCount value="2" count="2"/></TargetValueCounts></PairCounts></BayesInput>
+</BayesInputs>
+<BayesOutput fieldName="c"><TargetValueCounts><TargetValueCount value="1" count="1"/><TargetValueCount value="1.0" count="2"/></TargetValueCounts></BayesOutput>
+</NaiveBayesModel>
+)P");
+      expect("engine-entry-nb-output-int-k1", rule, doc, {"E-KEY-DUPLICATE", "W-TEXT-WIDENED"});
+      engine_message("engine-entry-nb-output-int-k1", doc, 14,
+                     "NaiveBayesModel: the TargetValueCounts of the BayesOutput list class \"1.0\" twice (written \"1\" and \"1.0\") (NaiveBayes.html: TargetValueCounts \"lists, for each value Ti of the target field, the number of occurrences of that target value in the training data, i.e. count[Ti]\", one count per class; P6.34, D80)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="categorical" dataType="string"></DataField>
+<DataField name="z" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<NaiveBayesModel functionName="classification" threshold="0.001"><MiningSchema><MiningField name="x"/><MiningField name="z"/><MiningField name="c" usageType="target"/></MiningSchema>
+<BayesInputs>
+<BayesInput fieldName="x"><PairCounts value="u"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="b" count="2"/></TargetValueCounts></PairCounts>
+<PairCounts value="v"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="b" count="2"/></TargetValueCounts></PairCounts>
+<PairCounts value="u"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="b" count="2"/></TargetValueCounts></PairCounts></BayesInput>
+</BayesInputs>
+<BayesOutput fieldName="c"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="b" count="2"/></TargetValueCounts></BayesOutput>
+</NaiveBayesModel>
+)P");
+      expect("engine-entry-nb-pairs-value-twice", rule, doc, {"E-KEY-DUPLICATE"});
+      engine_message("engine-entry-nb-pairs-value-twice", doc, 13,
+                     "NaiveBayesModel: BayesInput \"x\" has two PairCounts for value \"u\" (NaiveBayes.html: \"for each value Iij of that field, an element PairCounts lists, for each value Tk of the target field, the number of occurrences of that predictor value jointly with that target value\", one PairCounts per value; P6.34, D82)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="categorical" dataType="string"></DataField>
+<DataField name="z" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<NaiveBayesModel functionName="classification" threshold="0.001"><MiningSchema><MiningField name="x"/><MiningField name="z"/><MiningField name="c" usageType="target"/></MiningSchema>
+<BayesInputs>
+<BayesInput fieldName="x"><PairCounts value="u"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="a" count="2"/></TargetValueCounts></PairCounts>
+<PairCounts value="v"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="a" count="2"/></TargetValueCounts></PairCounts></BayesInput>
+</BayesInputs>
+<BayesOutput fieldName="c"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="b" count="2"/></TargetValueCounts></BayesOutput>
+</NaiveBayesModel>
+)P");
+      expect("engine-entry-nb-pairs-class-twice", rule, doc, {"E-KEY-DUPLICATE", "E-KEY-DUPLICATE"});
+      engine_message("engine-entry-nb-pairs-class-twice", doc, 11,
+                     "NaiveBayesModel: BayesInput \"x\" PairCounts \"u\" lists class \"a\" twice (NaiveBayes.html: \"Within PairCounts, TargetValueCounts lists, for each target value, the count of the joint occurrences of that target value with a particular discrete input value\", one count per class; P6.34, D81)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="categorical" dataType="string"></DataField>
+<DataField name="z" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="integer"></DataField>
+)P", R"P(<NaiveBayesModel functionName="classification" threshold="0.001"><MiningSchema><MiningField name="x"/><MiningField name="z"/><MiningField name="c" usageType="target"/></MiningSchema>
+<BayesInputs>
+<BayesInput fieldName="x"><PairCounts value="u"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="b" count="2"/></TargetValueCounts></PairCounts></BayesInput>
+<BayesInput fieldName="z"><TargetValueStats><TargetValueStat value="1"><GaussianDistribution mean="0" variance="1"/></TargetValueStat><TargetValueStat value="1.0"><GaussianDistribution mean="0" variance="1"/></TargetValueStat></TargetValueStats></BayesInput>
+</BayesInputs>
+<BayesOutput fieldName="c"><TargetValueCounts><TargetValueCount value="1" count="1"/><TargetValueCount value="2" count="2"/></TargetValueCounts></BayesOutput>
+</NaiveBayesModel>
+)P");
+      expect("engine-entry-nb-stats-int-k1", rule, doc, {"E-KEY-DUPLICATE", "E-VALUE-MALFORMED", "E-VALUE-MALFORMED", "W-TEXT-WIDENED"});
+      engine_message("engine-entry-nb-stats-int-k1", doc, 12,
+                     "NaiveBayesModel: BayesInput \"z\" has two TargetValueStats for class \"1.0\" (written \"1\" and \"1.0\") (NaiveBayes.html: TargetValueStats \"lists for each value Tk of the target field, the statistical measures of the joint distribution\", one distribution per class; P6.31, D70)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="categorical" dataType="string"></DataField>
+<DataField name="z" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<NaiveBayesModel functionName="classification" threshold="0.001"><MiningSchema><MiningField name="x"/><MiningField name="z"/><MiningField name="c" usageType="target"/></MiningSchema>
+<BayesInputs>
+<BayesInput fieldName="x"><PairCounts value="u"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="b" count="2"/></TargetValueCounts></PairCounts></BayesInput>
+<BayesInput fieldName="z"><TargetValueStats><TargetValueStat value="a"><GaussianDistribution mean="0" variance="1"/></TargetValueStat><TargetValueStat value="a "><GaussianDistribution mean="0" variance="1"/></TargetValueStat></TargetValueStats></BayesInput>
+</BayesInputs>
+<BayesOutput fieldName="c"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="b" count="2"/></TargetValueCounts></BayesOutput>
+</NaiveBayesModel>
+)P");
+      expect("engine-entry-nb-stats-merged", rule, doc, {"E-KEY-DUPLICATE", "W-CATEGORY-TRAILING-BLANKS"});
+      engine_message("engine-entry-nb-stats-merged", doc, 12,
+                     "TargetValueStat \"a \" and \"a\" of the TargetValueStats of a BayesInput are one class of the categorical string target once read without their trailing blanks (DataDictionary.html: \"Trailing blanks in categorical input values are not significant\"; Transformations.html: \"it is an error if the table entries used for matching are not unique\"; P6.28, D69)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="categorical" dataType="string"></DataField>
+<DataField name="z" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<NaiveBayesModel functionName="classification" threshold="0.001"><MiningSchema><MiningField name="x"/><MiningField name="z"/><MiningField name="c" usageType="target"/></MiningSchema>
+<BayesInputs>
+<BayesInput fieldName="z"><DerivedField optype="continuous" dataType="integer"><FieldRef field="z"/></DerivedField><PairCounts value="1"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="b" count="2"/></TargetValueCounts></PairCounts>
+<PairCounts value="1.0"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="b" count="2"/></TargetValueCounts></PairCounts></BayesInput>
+</BayesInputs>
+<BayesOutput fieldName="c"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="b" count="2"/></TargetValueCounts></BayesOutput>
+</NaiveBayesModel>
+)P");
+      expect("engine-entry-nb-derived-int-k1", rule, doc, {"E-KEY-DUPLICATE", "W-BAYES-DERIVED", "W-CAST-NARROWING", "W-TEXT-WIDENED"});
+      engine_message("engine-entry-nb-derived-int-k1", doc, 12,
+                     "NaiveBayesModel: BayesInput \"z\" has two PairCounts for value \"1.0\" (written \"1\" and \"1.0\") (NaiveBayes.html: \"for each value Iij of that field, an element PairCounts lists, for each value Tk of the target field, the number of occurrences of that predictor value jointly with that target value\", one PairCounts per value; P6.34, D82)");
+    }
+    {
+      const std::string doc = pmml(R"P(<DataField name="x" optype="categorical" dataType="string"></DataField>
+<DataField name="z" optype="continuous" dataType="double"></DataField>
+<DataField name="c" optype="categorical" dataType="string"></DataField>
+)P", R"P(<NaiveBayesModel functionName="classification" threshold="0.001"><MiningSchema><MiningField name="x"/><MiningField name="z"/><MiningField name="c" usageType="target"/></MiningSchema>
+<BayesInputs>
+<BayesInput fieldName="x"><PairCounts value="u"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="b" count="2"/></TargetValueCounts></PairCounts>
+<PairCounts value="u "><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="b" count="2"/></TargetValueCounts></PairCounts></BayesInput>
+</BayesInputs>
+<BayesOutput fieldName="c"><TargetValueCounts><TargetValueCount value="a" count="1"/><TargetValueCount value="b" count="2"/></TargetValueCounts></BayesOutput>
+</NaiveBayesModel>
+)P");
+      expect("engine-entry-nb-pairs-value-blank-kept-ok", rule, doc, {"W-CATEGORY-TRAILING-BLANKS"});
     }
   }
 

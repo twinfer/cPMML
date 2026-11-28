@@ -85,18 +85,12 @@ class CategoricalPredictor {
     // twice, decided 2026-11-20 after P6.7 (a)), the key the input is looked
     // up by: two of them kept the last coefficient, silently. A value
     // P6.6b's distinct guard keeps apart ("a" beside "a ") is another key.
-    std::size_t nan_at = nodes.size();
-    std::unordered_map<double, std::size_t> position;
+    // P6.61: the rule is bind::OneEntryPerValue, the binder's report's too
+    // (Binder::report_engine_entries).
+    cpmml::bind::OneEntryPerValue values(cpmml::bind::type_id(datatype));
     for (std::size_t i = 0; i < nodes.size(); i++) {
       const double key = cpmml::ContainerKey::of_constant(Value::document(texts[i], datatype));
-      std::size_t first = nodes.size();
-      if (key != key) {
-        if (nan_at < nodes.size()) first = nan_at;
-        nan_at = i;
-      } else if (const auto [it, inserted] = position.emplace(key, i); !inserted) {
-        first = it->second;
-      }
-      if (first < nodes.size()) throw_value_twice(nodes, first, i);
+      if (const auto first = values.add(texts[i])) throw_value_twice(nodes, *first, i);
       if (key != key) {
         // P6.52 (B126): NaN apart, where a NaN input finds it.
         has_nan = true;
@@ -116,13 +110,10 @@ class CategoricalPredictor {
     const pugi::xml_node node = nodes[j].xml().parent();
     for (pugi::xml_node s = node.previous_sibling("RegressionTable"); s; s = s.previous_sibling("RegressionTable"))
       table++;
-    cpmml::bind::throw_entry_twice(
-        "RegressionModel: RegressionTable " + std::to_string(table) + " CategoricalPredictors " +
-            std::to_string(i + 1) + " and " + std::to_string(j + 1) + " of field " +
-            cpmml::bind::detail::quoted_escaped(nodes[j].required_attribute("name")),
-        "value", nodes[i].required_attribute("value"), nodes[j].required_attribute("value"), "",
-        "Regression.html: \"it must not have multiple CategoricalPredictors with the same pair of name and value\"",
-        "one entry per value: P6.40, D88");
+    throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyDuplicate) + ": " +
+                                  cpmml::bind::categorical_predictor_twice_message(
+                                      table, i, j, nodes[j].required_attribute("name"),
+                                      nodes[i].required_attribute("value"), nodes[j].required_attribute("value")));
   }
 
   static std::vector<CategoricalPredictor> to_categoricalpredictors(

@@ -160,38 +160,10 @@ class InternalModel {
     return cache.emplace(label, compute_label_text(label, shown_kind)).first->second;
   }
 
+  // P6.61: bind::class_label_text, one definition with the binder's report
+  // (a GeneralRegressionModel's PCells, a NaiveBayesModel's classes).
   static inline std::string compute_label_text(const std::string& label, const java::Kind shown_kind) {
-    if (shown_kind == java::Kind::BOOLEAN) {
-      bool parsed = false;
-      return lexical::parse_boolean(label, parsed) ? java::boolean_text(parsed) : label;
-    }
-    if (shown_kind == java::Kind::INTEGER && is_long_text(label)) return label;  // already "7"
-    double parsed = 0;
-    if (!java::parse(label, parsed)) return label;
-    // Design item P6.37 (decision (12u), D83): a class is a value of the
-    // target, and -0 and 0 are one class of a double or float target. XML
-    // Schema 1.1 Part 2 §3.3.5 (double; §3.3.4 float alike): "Equality is
-    // identity, except that 0 = −0 (although they are not identical) and
-    // NaN ≠ NaN ... 0 and −0 are thus equivalent for purposes of
-    // enumerations"; Second Edition §3.2.5: "there is only one NaN and only
-    // one zero". The class is written as +0, "0.0", whichever sign its text
-    // has, so a model's classes, its probabilities (present: two texts of
-    // one class add up) and every class identity built on label_text
-    // (NaiveBayes class_identity, the KNN classes) are one. A number the
-    // model computes keeps its sign (Shown::NUMBER, D18).
-    if (parsed == 0) parsed = 0.0;
-    return java::text({parsed, shown_kind});
-  }
-
-  // "0", or an optional '-' and digits without a leading zero: Long.toString
-  // of itself.
-  static bool is_long_text(const std::string& text) {
-    size_t i = !text.empty() && text[0] == '-' ? 1 : 0;
-    if (i >= text.size() || (text[i] == '0' && (text.size() > i + 1 || i == 1))) return false;
-    if (text.size() - i > 18) return false;
-    for (; i < text.size(); i++)
-      if (text[i] < '0' || text[i] > '9') return false;
-    return true;
+    return cpmml::bind::class_label_text(label, shown_kind);
   }
 
   // The prediction `score`, after the Target, written as `shown` says. A
@@ -806,16 +778,14 @@ class InternalModel {
         if (FieldUsageType::read(mf) == FieldUsageType::FieldUsageTypeValue::TARGET) target_mining_fields++;
       const std::string without_field = target_mining_fields == 1 ? mining_schema.target.name : std::string();
       const std::vector<XmlNode> targets = node.get_child("Targets").get_childs("Target");
-      const auto field_of = [&](const XmlNode& t) { return t.get_attribute("field", without_field); };
-      for (std::size_t j = 1; j < targets.size(); j++)
-        for (std::size_t i = 0; i < j; i++)
-          if (field_of(targets[i]) == field_of(targets[j]))
-            cpmml::bind::throw_entry_twice("Targets: Targets " + std::to_string(i + 1) + " and " +
-                                               std::to_string(j + 1),
-                                           "field", field_of(targets[i]), field_of(targets[j]), "",
-                                           "Targets.html: \"The same field can have different target specifications "
-                                           "in different models\"",
-                                           "one Target per field: P6.40");
+      // P6.61: the rule is bind::targets_of_one_field, the binder's report's
+      // too (Binder::report_engine_entries).
+      std::vector<std::string> fields;
+      fields.reserve(targets.size());
+      for (const XmlNode& t : targets) fields.push_back(t.get_attribute("field", without_field));
+      if (const auto twice =
+              cpmml::bind::targets_of_one_field(std::vector<std::string_view>(fields.begin(), fields.end())))
+        throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyDuplicate) + ": " + twice->message);
       if (const pugi::xml_node applied = applied_target(node, mining_schema))
         return Target(XmlNode(applied), mining_schema, transformation_dictionary, mining_function);
     }

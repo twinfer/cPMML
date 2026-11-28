@@ -812,6 +812,465 @@ inline std::vector<std::string> target_field_names(pugi::xml_node model) {
   return names;
 }
 
+// ---------------------------------------------------------------- one entry per key (P6.61)
+//
+// Design item P6.61 (decision (26), decided 2026-11-28 after P6.60): every
+// duplicate-entry load error the engine raises at load is also reported by
+// the binder in report mode, each by ONE rule the engine and the binder both
+// call (the P6.60 style of target_classes_twice): the functions below find
+// the entries and build the message; the engine throws
+// "E-KEY-DUPLICATE: <message>" (load_scope.h, the model readers), the
+// binder reports E-KEY-DUPLICATE with the same message at the later entry
+// (Binder::report_engine_entries). Each keeps the order and the message the
+// engine had before P6.61, so the engine's load is unchanged. An entry is
+// `EntryTwice::later`, the index of the later entry of the first pair found.
+using EntryTwice = TargetClassesTwice;
+
+// The class `label` of a non-string target as JPMML writes it, `label`
+// itself when it is no value of the target's type (InternalModel::label_text,
+// whose identity P6.37 made the identity of a model's classes: decision
+// (12u), D83). Moved here from InternalModel (compute_label_text) so that
+// the binder reads a GeneralRegressionModel's PCell and a NaiveBayesModel's
+// class identities as the engine does (P6.61).
+inline bool is_long_text(std::string_view text) {
+  // "0", or an optional '-' and digits without a leading zero: Long.toString
+  // of itself.
+  size_t i = !text.empty() && text[0] == '-' ? 1 : 0;
+  if (i >= text.size() || (text[i] == '0' && (text.size() > i + 1 || i == 1))) return false;
+  if (text.size() - i > 18) return false;
+  for (; i < text.size(); i++)
+    if (text[i] < '0' || text[i] > '9') return false;
+  return true;
+}
+
+inline std::string class_label_text(const std::string& label, const java::Kind shown_kind) {
+  if (shown_kind == java::Kind::BOOLEAN) {
+    bool parsed = false;
+    return lexical::parse_boolean(label, parsed) ? java::boolean_text(parsed) : label;
+  }
+  if (shown_kind == java::Kind::INTEGER && is_long_text(label)) return label;  // already "7"
+  double parsed = 0;
+  if (!java::parse(label, parsed)) return label;
+  // Design item P6.37 (decision (12u), D83): a class is a value of the
+  // target, and -0 and 0 are one class of a double or float target. XML
+  // Schema 1.1 Part 2 §3.3.5 (double; §3.3.4 float alike): "Equality is
+  // identity, except that 0 = −0 (although they are not identical) and
+  // NaN ≠ NaN ... 0 and −0 are thus equivalent for purposes of
+  // enumerations"; Second Edition §3.2.5: "there is only one NaN and only
+  // one zero". The class is written as +0, "0.0", whichever sign its text
+  // has, so a model's classes, its probabilities (present: two texts of
+  // one class add up) and every class identity built on label_text
+  // (NaiveBayes class_identity, the KNN classes) are one. A number the
+  // model computes keeps its sign (Shown::NUMBER, D18).
+  if (parsed == 0) parsed = 0.0;
+  return java::text({parsed, shown_kind});
+}
+
+// The Java kind a target of type `t` is written as (core/datatype.h
+// java_kind: integer, float and boolean their own, every other DOUBLE).
+inline java::Kind java_kind_of(const std::optional<TypeId> t) {
+  if (t == TypeId::Integer) return java::Kind::INTEGER;
+  if (t == TypeId::Float) return java::Kind::FLOAT;
+  if (t == TypeId::Boolean) return java::Kind::BOOLEAN;
+  return java::Kind::DOUBLE;
+}
+
+// Rule "merged texts" (P6.28, D69; load_scope.h
+// require_distinct_target_classes): of the n entries of one table, the
+// first whose class text `written(i)` differs from an earlier one's
+// `written(j)` while both read as one text (`read`, without trailing blanks:
+// DataDictionary.html "Trailing blanks in categorical input values are not
+// significant"), within one group (`same_group(i, j)`: PCells of one
+// parameterName). The message names the later entry's element `element`
+// and the table `table` (merged_target_classes_message).
+template <typename WrittenOf, typename ReadOf, typename SameGroup>
+inline std::optional<EntryTwice> merged_classes_twice(std::size_t n, WrittenOf written, ReadOf read,
+                                                      SameGroup same_group, std::string_view element,
+                                                      std::string_view table) {
+  for (std::size_t i = 0; i < n; i++)
+    for (std::size_t j = 0; j < i; j++)
+      if (read(i) == read(j) && written(i) != written(j) && same_group(i, j))
+        return EntryTwice{i, merged_target_classes_message(element, written(i), written(j), table)};
+  return std::nullopt;
+}
+
+// Rule "one entry per class" (P6.39, B106, D84; load_scope.h
+// require_one_entry_per_class): of the n entries of one table, the first
+// whose class `read(j)` names the class of an earlier one (same_class_value
+// in the target type `type`). The message names the model `model`, the
+// entries `table` (built only then), both positions from 1 and the spec
+// text `basis`.
+inline std::string class_twice_message(std::string_view model, const std::string& table, std::size_t i,
+                                       std::size_t j, std::string_view first, std::string_view second,
+                                       std::string_view basis) {
+  return entry_twice_message(std::string(model) + ": " + table + " " + std::to_string(i + 1) + " and " +
+                                 std::to_string(j + 1),
+                             "class", first, second, "", basis, "one entry per class: P6.39, D84");
+}
+
+template <typename ReadOf, typename TableName>
+inline std::optional<EntryTwice> classes_twice(std::size_t n, ReadOf read, const std::optional<TypeId> type,
+                                               std::string_view model, TableName table, std::string_view basis) {
+  for (std::size_t j = 1; j < n; j++)
+    for (std::size_t i = 0; i < j; i++)
+      if (same_class_value(read(i), read(j), type))
+        return EntryTwice{j, class_twice_message(model, table(), i, j, read(i), read(j), basis)};
+  return std::nullopt;
+}
+
+// Design item P6.51 (B123; decision (14w)): one Item, one Itemset per id
+// of an AssociationModel. AssociationRules.html: "a value must be unique in
+// a set of elements (contained in the same XML document) of the same type";
+// the id is xs:string, one text one id. add() takes the elements' ids in
+// document order and gives the load error's message at the first id listed
+// twice.
+class OneElementPerId {
+ public:
+  OneElementPerId(std::string_view element, std::string_view basis) : element_(element), basis_(basis) {}
+  std::optional<std::string> add(const std::string& id) {
+    const auto [it, inserted] = position_.emplace(id, position_.size());
+    if (inserted) return std::nullopt;
+    return entry_twice_message("AssociationModel: " + std::string(element_) + "s " + std::to_string(it->second + 1) +
+                                   " and " + std::to_string(position_.size() + 1),
+                               "id", id, id, "", basis_, "one element per id: P6.51, B123");
+  }
+
+ private:
+  std::string_view element_, basis_;
+  std::unordered_map<std::string, std::size_t> position_;
+};
+inline constexpr std::string_view kItemIdBasis = "AssociationRules.html: \"Obviously the id of an Item must be unique\"";
+inline constexpr std::string_view kItemsetIdBasis =
+    "AssociationRules.html: Itemset@id \"An identification to uniquely identify an Itemset\"";
+
+// Design items P6.31 (B85, D70) and P6.34 (B96, B97, D80, D81): one entry
+// per class in a NaiveBayesModel's TargetValueCounts and TargetValueStats,
+// a class being a value of the target (its identity: class_label_text for a
+// classification model of a non-string target, else the text; P6.37). add()
+// takes each entry's identity and class text in document order and gives
+// the text of the earlier entry of that identity, or nullptr.
+class OneClassPerIdentity {
+ public:
+  const std::string* add(std::string identity, const std::string& text) {
+    for (const auto& [i, t] : seen_)
+      if (i == identity) return &t;
+    seen_.emplace_back(std::move(identity), text);
+    return nullptr;
+  }
+
+ private:
+  std::vector<std::pair<std::string, std::string>> seen_;
+};
+// " (written "a" and "b")" when the two texts of one duplicate differ.
+inline std::string bayes_written_as(const std::string& first, const std::string& second) {
+  if (first == second) return {};
+  return " (written " + detail::quoted_escaped(first) + " and " + detail::quoted_escaped(second) + ")";
+}
+inline std::string bayes_output_class_twice_message(const std::string& cls, const std::string& first) {
+  return "NaiveBayesModel: the TargetValueCounts of the BayesOutput list class " + detail::quoted_escaped(cls) +
+         " twice" + bayes_written_as(first, cls) +
+         " (NaiveBayes.html: TargetValueCounts \"lists, for each value Ti of the target field, the number of "
+         "occurrences of that target value in the training data, i.e. count[Ti]\", one count per class; P6.34, D80)";
+}
+inline std::string bayes_pair_counts_twice_message(const std::string& field, const std::string& value,
+                                                   const std::string& first, const std::string& second) {
+  return "NaiveBayesModel: BayesInput \"" + field + "\" has two PairCounts for value " +
+         detail::quoted_escaped(value) +
+         (first == second ? std::string()
+                          : " (written " + detail::quoted_escaped(first) + " and " + detail::quoted_escaped(second) +
+                                ")") +
+         " (NaiveBayes.html: \"for each value Iij of that field, an element PairCounts lists, for each value Tk of "
+         "the target field, the number of occurrences of that predictor value jointly with that target value\", one "
+         "PairCounts per value; P6.34, D82)";
+}
+inline std::string bayes_pair_class_twice_message(const std::string& field, const std::string& value,
+                                                  const std::string& cls, const std::string& first) {
+  return "NaiveBayesModel: BayesInput \"" + field + "\" PairCounts " + detail::quoted_escaped(value) +
+         " lists class " + detail::quoted_escaped(cls) + " twice" + bayes_written_as(first, cls) +
+         " (NaiveBayes.html: \"Within PairCounts, TargetValueCounts lists, for each target value, the count of the "
+         "joint occurrences of that target value with a particular discrete input value\", one count per class; "
+         "P6.34, D81)";
+}
+inline std::string bayes_stats_class_twice_message(const std::string& field, const std::string& cls,
+                                                   const std::string& first) {
+  return "NaiveBayesModel: BayesInput \"" + field + "\" has two TargetValueStats for class " +
+         detail::quoted_escaped(cls) + bayes_written_as(first, cls) +
+         " (NaiveBayes.html: TargetValueStats \"lists for each value Tk of the target field, the statistical "
+         "measures of the joint distribution\", one distribution per class; P6.31, D70)";
+}
+
+// The spec texts the engine's "one entry per class" errors quote (P6.39),
+// one definition with the binder's report (P6.61).
+inline constexpr std::string_view kRegressionTablesBasis =
+    "Regression.html: \"If the model is used to predict a categorical field, then there are two or more "
+    "RegressionTables and each one must have the attribute targetCategory defined with a unique value\"; "
+    "\"These models should contain exactly one regression table for each targetCategory\"";
+inline constexpr std::string_view kScoreDistributionsBasis =
+    "TreeModel.html, ScoreDistribution: \"If the Node holds an enumeration, each entry of the enumeration is "
+    "stored in one ScoreDistribution element\"";
+
+// The entries' name of a Node's ScoreDistributions in the engine's message
+// (P6.39): its id when it has one.
+inline std::string score_distributions_table(pugi::xml_node tree_node) {
+  return tree_node.attribute("id")
+             ? "Node " + detail::quoted_escaped(tree_node.attribute("id").value()) + " ScoreDistributions"
+             : std::string("a Node's ScoreDistributions");
+}
+
+// Design item P6.40 (B110; decision (14w)): two Target elements describing
+// one field, `fields[k]` the field the k-th Target names (Target@field; one
+// without field names the model's single target MiningField when that is a
+// DataField, else the empty name: InternalModel::get_target). Targets.html:
+// "The same field can have different target specifications in different
+// models", one in each.
+inline std::optional<EntryTwice> targets_of_one_field(const std::vector<std::string_view>& fields) {
+  for (std::size_t j = 1; j < fields.size(); j++)
+    for (std::size_t i = 0; i < j; i++)
+      if (fields[i] == fields[j])
+        return EntryTwice{j, entry_twice_message("Targets: Targets " + std::to_string(i + 1) + " and " +
+                                                     std::to_string(j + 1),
+                                                 "field", fields[i], fields[j], "",
+                                                 "Targets.html: \"The same field can have different target "
+                                                 "specifications in different models\"",
+                                                 "one Target per field: P6.40")};
+  return std::nullopt;
+}
+
+// The key a document text of a field of engine type `type` is looked up by
+// (core/compare.h ContainerKey of Value::document(text, type)): a string its
+// text (one pool id per text), a number or boolean the double it reads as
+// (lexical::parse_double for an integer or double, the XSD float reading
+// for a float, the XSD boolean 1 or 0), nullopt for a text that is no value
+// of the type (Value::document's load error, raised before).
+struct ValueKey {
+  bool is_text = false;
+  std::string_view text;
+  double number = 0;
+};
+inline std::optional<ValueKey> value_key(std::string_view text, const TypeId type) {
+  switch (type) {
+    case TypeId::String:
+      return ValueKey{true, text, 0};
+    case TypeId::Boolean: {
+      bool b = false;
+      if (!lexical::parse_boolean(text, b)) return std::nullopt;
+      return ValueKey{false, {}, b ? 1.0 : 0.0};
+    }
+    case TypeId::Float: {
+      float f = 0;
+      if (!types::detail::read_float(text, f)) return std::nullopt;
+      return ValueKey{false, {}, static_cast<double>(f)};
+    }
+    case TypeId::Integer:
+    case TypeId::Double: {
+      double d = 0;
+      if (!lexical::parse_double(text, d)) return std::nullopt;
+      return ValueKey{false, {}, d};
+    }
+    default:
+      return std::nullopt;
+  }
+}
+
+// One entry per value of a field (P6.40, D88: CategoricalPredictors of one
+// name; P6.34, D82: the PairCounts of a BayesInput): the entries are added
+// in document order; add() gives the index of the earlier entry of the
+// same key (value_key; NaN one value, decided 2026-11-20 after P6.7 (a);
+// 0 and -0 one), or nullopt. A text that is no value of the type has no key
+// and is never a duplicate. The texts must outlive the object.
+class OneEntryPerValue {
+ public:
+  explicit OneEntryPerValue(const TypeId type) : type_(type) {}
+  std::optional<std::size_t> add(std::string_view text) {
+    const std::size_t at = count_++;
+    const auto key = value_key(text, type_);
+    if (!key) return std::nullopt;
+    if (key->is_text) {
+      const auto [it, inserted] = texts_.emplace(key->text, at);
+      return inserted ? std::nullopt : std::optional<std::size_t>(it->second);
+    }
+    if (std::isnan(key->number)) {
+      if (nan_) return nan_;
+      nan_ = at;
+      return std::nullopt;
+    }
+    const auto [it, inserted] = numbers_.emplace(key->number == 0 ? 0.0 : key->number, at);
+    return inserted ? std::nullopt : std::optional<std::size_t>(it->second);
+  }
+
+ private:
+  TypeId type_;
+  std::size_t count_ = 0;
+  std::optional<std::size_t> nan_;
+  std::unordered_map<std::string_view, std::size_t> texts_;
+  std::unordered_map<double, std::size_t> numbers_;
+};
+
+// Design item P6.40 (B109; decision (14w), D88): the message of two
+// CategoricalPredictors of one name and value, the i-th and j-th (from 0)
+// of the field `name` in the `table`-th RegressionTable (from 1).
+inline std::string categorical_predictor_twice_message(std::size_t table, std::size_t i, std::size_t j,
+                                                       std::string_view name, std::string_view first,
+                                                       std::string_view second) {
+  return entry_twice_message(
+      "RegressionModel: RegressionTable " + std::to_string(table) + " CategoricalPredictors " + std::to_string(i + 1) +
+          " and " + std::to_string(j + 1) + " of field " + detail::quoted_escaped(name),
+      "value", first, second, "",
+      "Regression.html: \"it must not have multiple CategoricalPredictors with the same pair of name and value\"",
+      "one entry per value: P6.40, D88");
+}
+
+// Design items P6.37 (B103, D83) and P6.39 (B106, D84): one PCell per
+// location of a GeneralRegressionModel's ParamMatrix. GeneralRegression.html,
+// PCell: "The optional targetCategory and required parameterName attributes
+// determine the cell's location in the Parameter matrix"; ParamMatrix: "a
+// PCell element for each parameter and target category". The cells are
+// added in document order with their parameterName, their targetCategory
+// as the model reads it (`written`, empty: none, a shared beta) and its
+// class identity (`identity`: class_label_text for a classification model
+// of a non-string target, else the text); add() gives the load error's
+// message when the cell's location already has one.
+class OnePCellPerLocation {
+ public:
+  std::optional<std::string> add(const std::string& param, const std::string& written, const std::string& identity) {
+    const auto seen = written_of_[param].emplace(identity, written);
+    if (seen.second) return std::nullopt;
+    if (seen.first->second == written)
+      return "GeneralRegressionModel: PCells of parameter " + detail::quoted_escaped(param) +
+             (written.empty() ? std::string(" without targetCategory twice")
+                              : " name class " + detail::quoted_escaped(written) + " twice") +
+             " (GeneralRegression.html, PCell: \"The optional targetCategory and required parameterName attributes "
+             "determine the cell's location in the Parameter matrix\"; one entry per class: P6.39, D84)";
+    return "GeneralRegressionModel: PCell targetCategory " + detail::quoted_escaped(written) + " and " +
+           detail::quoted_escaped(seen.first->second) + " of parameter " + detail::quoted_escaped(param) +
+           " are one class of the target (XML Schema 1.1 Part 2 §3.3.5: \"0 = -0 ... equivalent for purposes of "
+           "enumerations\"; GeneralRegression.html: a PCell \"for each parameter and target category\"; P6.37, "
+           "D83)";
+  }
+
+ private:
+  std::unordered_map<std::string, std::unordered_map<std::string, std::string>> written_of_;
+};
+
+// Design item P6.40 (B108; decision (14w), D87): the classes of a
+// SupportVectorMachineModel's machines, `target[k]` and `alternate[k]` the
+// k-th machine's targetCategory and alternateTargetCategory as the model
+// reads them (after alternateBinaryTargetCategory and the DataDictionary's
+// alternate are filled in; empty: none), compared in the type `type` of the
+// model's target (MiningSchema::target), `name` its name. A machine that
+// votes by its threshold (one-against-one, or a single machine:
+// `by_threshold`) separates two classes: SupportVectorMachine.html, "each
+// SVM is trained on data from two classes. The first class is represented
+// by the targetCategory attribute and the second class by the
+// alternateTargetCategory attribute"; one-against-all has one machine per
+// class: "for n classes, there are exactly n SupportVectorMachine elements".
+inline std::optional<EntryTwice> svm_machine_classes_twice(const std::vector<std::string_view>& target,
+                                                           const std::vector<std::string_view>& alternate,
+                                                           const bool by_threshold,
+                                                           const std::optional<TypeId> type, std::string_view name) {
+  const std::string of = " of target " + detail::quoted_escaped(name);
+  if (by_threshold) {
+    for (std::size_t i = 0; i < target.size(); i++)
+      if (!target[i].empty() && !alternate[i].empty() && same_class_value(target[i], alternate[i], type))
+        return EntryTwice{
+            i, entry_twice_message("SupportVectorMachineModel: SupportVectorMachine " + std::to_string(i + 1) +
+                                       "'s targetCategory and alternateTargetCategory",
+                                   "class", target[i], alternate[i], of,
+                                   "SupportVectorMachine.html: \"each SVM is trained on data from two classes. The "
+                                   "first class is represented by the targetCategory attribute and the second class "
+                                   "by the alternateTargetCategory attribute\"",
+                                   "two classes per machine: P6.40, D87")};
+    return std::nullopt;
+  }
+  for (std::size_t j = 1; j < target.size(); j++)
+    for (std::size_t i = 0; i < j; i++)
+      if (!target[i].empty() && !target[j].empty() && same_class_value(target[i], target[j], type))
+        return EntryTwice{j, entry_twice_message("SupportVectorMachineModel: SupportVectorMachines " +
+                                                     std::to_string(i + 1) + " and " + std::to_string(j + 1),
+                                                 "class", target[i], target[j], of,
+                                                 "SupportVectorMachine.html, one-against-all: \"In this method, for "
+                                                 "n classes, there are exactly n SupportVectorMachine elements\"",
+                                                 "one machine per class: P6.40, D87")};
+  return std::nullopt;
+}
+
+// Design item P6.28 (D69): a machine whose targetCategory and
+// alternateTargetCategory (written `target`, `alternate`, the latter
+// present: `has_alternate`) differ but read as one class (`read_target`,
+// `read_alternate`). The message of the machine's element `element`.
+inline std::optional<std::string> svm_machine_classes_merged(std::string_view element, std::string_view target,
+                                                             std::string_view alternate, const bool has_alternate,
+                                                             std::string_view read_target,
+                                                             std::string_view read_alternate) {
+  if (read_target == read_alternate && has_alternate && target != alternate)
+    return merged_target_classes_message(element, target, alternate,
+                                         "a SupportVectorMachine's targetCategory and alternateTargetCategory");
+  return std::nullopt;
+}
+
+// Design item P6.39 (B106, D84; P6.28): the NeuralOutputs of a
+// NeuralNetwork whose NormDiscrete values name a class twice. `outputs` are
+// the NeuralOutputs with a NormDiscrete the model decodes, in document
+// order: `target` the position of the target they decode among the model's
+// target MiningFields (0 the model's target; neural_output_target),
+// `field` their NormDiscrete@field, `written` the value as written and
+// `read` as the model reads it (target_category_text by that target).
+// `names[k]` is the k-th target's name. `type_of(field)` gives the type a
+// NormDiscrete@field group is compared by (the model's target's, else the
+// DataField's, else string). Two rules, in the engine's order: two values
+// of one target written differently that read as one (P6.28; the model's
+// target first, then each other), then one class twice within one
+// NormDiscrete@field (P6.39). NeuralNetwork.html: "the scoring procedure
+// must apply the inverse of the normalization in order to map the neuron
+// activation to a value in the original domain".
+struct NeuralOutputClass {
+  std::size_t target = 0;
+  std::string_view field;
+  std::string_view written;
+  std::string_view read;
+};
+template <typename TypeOf>
+inline std::optional<EntryTwice> neural_outputs_twice(const std::vector<NeuralOutputClass>& outputs,
+                                                      const std::vector<std::string>& names, TypeOf type_of) {
+  for (std::size_t k = 0; k < names.size(); k++) {
+    std::vector<std::size_t> of;
+    for (std::size_t i = 0; i < outputs.size(); i++)
+      if (outputs[i].target == k) of.push_back(i);
+    const auto written = [&](std::size_t i) { return outputs[of[i]].written; };
+    const auto read = [&](std::size_t i) { return outputs[of[i]].read; };
+    bool blanks = false;
+    for (std::size_t i = 0; i < of.size() && !blanks; i++) blanks = lexical::has_trailing_blank(written(i));
+    if (!blanks) continue;
+    if (auto twice = merged_classes_twice(
+            of.size(), written, read, [](std::size_t, std::size_t) { return true; }, "NormDiscrete",
+            k == 0 ? std::string("the NeuralOutputs")
+                   : "the NeuralOutputs of target " + detail::quoted_escaped(names[k]))) {
+      twice->later = of[twice->later];
+      return twice;
+    }
+  }
+  for (std::size_t first = 0; first < outputs.size(); first++) {
+    const std::string_view field = outputs[first].field;
+    bool seen = false;
+    for (std::size_t k = 0; k < first && !seen; k++) seen = outputs[k].field == field;
+    if (seen) continue;
+    std::vector<std::size_t> group;
+    for (std::size_t i = 0; i < outputs.size(); i++)
+      if (outputs[i].field == field) group.push_back(i);
+    if (group.size() < 2) continue;
+    if (auto twice = classes_twice(
+            group.size(), [&](std::size_t i) { return outputs[group[i]].read; }, type_of(field), "NeuralNetwork",
+            [&] { return "NeuralOutputs of field " + detail::quoted_escaped(field); },
+            "NeuralNetwork.html: \"the scoring procedure must apply the inverse of the normalization in order to "
+            "map the neuron activation to a value in the original domain\", and the inverse of two NormDiscrete "
+            "outputs of one value of one target field maps two activations onto one class")) {
+      twice->later = group[twice->later];
+      return twice;
+    }
+  }
+  return std::nullopt;
+}
+
 // Design item P6.50: the targets of the MiningModel `mining_model` that the
 // segment model `segment_model` predicts, ONE definition, read by the engine
 // (EnsembleModel::bind_segment_targets, MultipleModelMethod::as_targets).
@@ -3127,9 +3586,21 @@ class Binder {
              std::size_t>
         values;
     std::size_t position = 0;
+    // P6.61 (decision (26)): an Item or Itemset id listed twice is the
+    // engine's load error (AssociationModel::parse_items, parse_itemsets),
+    // by its rule (OneElementPerId); report mode shows it at the later
+    // element, the first of each.
+    OneElementPerId item_ids("Item", kItemIdBasis), itemset_ids("Itemset", kItemsetIdBasis);
+    bool item_twice = false, itemset_twice = false;
     for (pugi::xml_node item = model.child("Item"); item; item = item.next_sibling("Item")) {
       items.insert(item.attribute("id").value());
       if (mode_ != Mode::Report) continue;
+      if (!item.attribute("id")) item_twice = true;  // required: the engine refuses it first
+      if (!item_twice)
+        if (const auto twice = item_ids.add(item.attribute("id").value())) {
+          error(code::kKeyDuplicate, ctx, item, *twice);
+          item_twice = true;
+        }
       const auto key = std::make_tuple(std::string_view(item.attribute("value").value()), attr(item, "field"),
                                        attr(item, "category"));
       if (const auto [it, inserted] = values.emplace(key, ++position); !inserted)
@@ -3141,6 +3612,12 @@ class Binder {
     }
     for (pugi::xml_node set = model.child("Itemset"); set; set = set.next_sibling("Itemset")) {
       itemsets.insert(set.attribute("id").value());
+      if (mode_ == Mode::Report && !set.attribute("id")) itemset_twice = true;  // required: refused first
+      if (mode_ == Mode::Report && !itemset_twice)
+        if (const auto twice = itemset_ids.add(set.attribute("id").value())) {
+          error(code::kKeyDuplicate, ctx, set, *twice);
+          itemset_twice = true;
+        }
       for (pugi::xml_node ref = set.child("ItemRef"); ref; ref = ref.next_sibling("ItemRef"))
         if (const auto id = attr(ref, "itemRef"); id && !items.contains(*id))
           error(code::kAssociationRefUnknown, ctx, ref,
@@ -3305,6 +3782,9 @@ class Binder {
     // Phase 2 of Output.
     for (Binding* b : outputs) bind_output_body(ctx, *b, m);
     models_[index].output_order = check_cycles(outputs, &m);
+    // P6.61 (decision (26)): the engine's duplicate-entry load errors of the
+    // model's body (Load mode leaves them to the engine).
+    if (mode_ == Mode::Report) report_engine_entries(ctx, node, m);
     flush_unsupported(m);
     return index;
   }
@@ -4206,6 +4686,398 @@ class Binder {
     }
     if (const auto twice = target_classes_twice(written, read, type, name))
       error(code::kKeyDuplicate, tctx, nodes[twice->later], twice->message);
+  }
+
+  // Design item P6.61 (decision (26)): the duplicate-entry load errors the
+  // engine raises while it reads a model's body, shown by the report with
+  // the engine's message (E-KEY-DUPLICATE) at the later entry, each by the
+  // engine's own rule (the shared functions after target_field_names) over
+  // the inputs the engine gives it: a class text read as
+  // load_scope.h target_category_text reads it (engine_class_text), the
+  // target type the engine compares by (engine_target_type: InternalModel::
+  // target_field; engine_schema_target_type: MiningSchema::target), the
+  // entries the engine reads. Report mode only: in load mode the engine
+  // raises them. Per table the first error the engine would raise; a
+  // table whose text the engine refuses before (a class text of blanks
+  // only, E-VALUE-MALFORMED; an entry without its required attribute) is
+  // not checked.
+
+  // A class text as target_category_text reads it: without its trailing
+  // blanks for a categorical string target (target_class_text of
+  // target_of(from, field)); nullopt for a text of blanks only, the engine's
+  // E-VALUE-MALFORMED (throw_blank_target_class).
+  std::optional<std::string> engine_class_text(pugi::xml_node from, std::string_view text,
+                                               std::string_view field = {}) const {
+    std::string t(text);
+    if (!lexical::has_trailing_blank(t)) return t;
+    std::string read = target_class_text(target_of(from, field), t);
+    if (read.empty()) return std::nullopt;
+    return read;
+  }
+
+  const Binding* data_field_binding(std::string_view name) const {
+    const auto it = document_->data_fields.find(name);
+    return it == document_->data_fields.end() ? nullptr : it->second;
+  }
+
+  // MiningSchema::target of the model element `model`: its target
+  // MiningField (target_mining_field) when that names a DataField, else an
+  // empty MiningField (no name, type string).
+  const Binding* engine_schema_target(pugi::xml_node model) const {
+    const std::string_view name = target_mining_field(model.child("MiningSchema")).attribute("name").value();
+    return name.empty() ? nullptr : data_field_binding(name);
+  }
+  std::optional<TypeId> engine_schema_target_type(pugi::xml_node model) const {
+    const Binding* d = engine_schema_target(model);
+    return d ? d->type.type : std::optional<TypeId>(TypeId::String);
+  }
+  // InternalModel::target_field: MiningSchema::target, else a placeholder
+  // "_target" of type string (classification, associationRules) or double.
+  std::optional<TypeId> engine_target_type(pugi::xml_node model) const {
+    if (const Binding* d = engine_schema_target(model)) return d->type.type;
+    return detail::one_of(model.attribute("functionName").value(), {"classification", "associationRules"})
+               ? TypeId::String
+               : TypeId::Double;
+  }
+  std::string engine_target_name(pugi::xml_node model) const {
+    const Binding* d = engine_schema_target(model);
+    return d ? std::string(target_mining_field(model.child("MiningSchema")).attribute("name").value())
+             : std::string("_target");
+  }
+
+  void report_duplicate(const Ctx& ctx, pugi::xml_node node, const std::string& message) {
+    error(code::kKeyDuplicate, ctx, node, message);
+  }
+
+  // The class texts of `nodes`' attribute `attribute` (absent: empty), as
+  // written and as read (engine_class_text, by the target `field`); false
+  // when the engine refuses one of them first.
+  bool class_texts_of(const std::vector<pugi::xml_node>& nodes, const char* attribute, std::string_view field,
+                      std::vector<std::string_view>& written, std::vector<std::string>& read) const {
+    for (pugi::xml_node n : nodes) {
+      written.emplace_back(n.attribute(attribute).value());
+      auto r = engine_class_text(n, written.back(), field);
+      if (!r) return false;
+      read.push_back(std::move(*r));
+    }
+    return true;
+  }
+
+  // Rule "merged texts" over one table (load_scope.h
+  // require_distinct_target_classes); true when it reported.
+  bool report_merged_classes(const Ctx& ctx, const std::vector<pugi::xml_node>& nodes,
+                             const std::vector<std::string_view>& written, const std::vector<std::string>& read,
+                             std::string_view table, const char* group = nullptr) {
+    if (nodes.empty()) return false;
+    const auto twice = merged_classes_twice(
+        nodes.size(), [&](std::size_t i) { return written[i]; },
+        [&](std::size_t i) { return std::string_view(read[i]); },
+        [&](std::size_t i, std::size_t j) {
+          return !group || std::string_view(nodes[i].attribute(group).value()) ==
+                               std::string_view(nodes[j].attribute(group).value());
+        },
+        nodes[0].name(), table);
+    if (twice) report_duplicate(ctx, nodes[twice->later], twice->message);
+    return twice.has_value();
+  }
+
+  static std::vector<pugi::xml_node> children_named(pugi::xml_node parent, const char* name) {
+    std::vector<pugi::xml_node> nodes;
+    for (pugi::xml_node c = parent.child(name); c; c = c.next_sibling(name)) nodes.push_back(c);
+    return nodes;
+  }
+
+  void report_engine_entries(const Ctx& ctx, pugi::xml_node model, const Scope& m) {
+    if (!builds_target(m)) return;  // a TimeSeriesModel, AnomalyDetectionModel, TextModel: no InternalModel
+    report_targets_of_one_field(ctx, model);
+    const std::string_view name = model.name();
+    if (name == "RegressionModel") report_regression_entries(ctx, model);
+    if (name == "TreeModel") {
+      if (const pugi::xml_node root = model.child("Node")) report_score_distributions(ctx, model, root);
+    }
+    if (name == "GeneralRegressionModel") report_pcells(ctx, model);
+    if (name == "NeuralNetwork") report_neural_outputs(ctx, model);
+    if (name == "SupportVectorMachineModel") report_svm_machines(ctx, model);
+    if (name == "NaiveBayesModel") report_bayes_entries(ctx, model);
+  }
+
+  // InternalModel::get_target (P6.40, B110): two Targets naming one field,
+  // a Target without field naming the model's single target MiningField
+  // when that is a DataField (MiningSchema::target), else the empty name.
+  void report_targets_of_one_field(const Ctx& ctx, pugi::xml_node model) {
+    const pugi::xml_node targets = model.child("Targets");
+    if (!targets) return;
+    const std::size_t target_fields = target_mining_fields(model.child("MiningSchema")).size();
+    const Binding* target = engine_schema_target(model);
+    const std::string_view without =
+        target_fields == 1 && target ? target_mining_field(model.child("MiningSchema")).attribute("name").value()
+                                     : "";
+    const std::vector<pugi::xml_node> nodes = children_named(targets, "Target");
+    std::vector<std::string_view> fields;
+    for (pugi::xml_node t : nodes) fields.emplace_back(t.attribute("field") ? t.attribute("field").value() : without);
+    if (const auto twice = targets_of_one_field(fields)) report_duplicate(ctx, nodes[twice->later], twice->message);
+  }
+
+  // RegressionModel (P6.40 CategoricalPredictor::get_coefficients; P6.28 and
+  // P6.39 in the constructor): the CategoricalPredictors of each
+  // RegressionTable, per field in the order of its first predictor, then,
+  // for classification, the RegressionTables' classes.
+  void report_regression_entries(const Ctx& ctx, pugi::xml_node model) {
+    const std::vector<pugi::xml_node> tables = children_named(model, "RegressionTable");
+    for (std::size_t t = 0; t < tables.size(); t++) {
+      std::vector<std::string_view> names;
+      for (pugi::xml_node cp : tables[t].children("CategoricalPredictor")) {
+        const std::string_view n = cp.attribute("name").value();
+        if (!cp.attribute("name") || std::find(names.begin(), names.end(), n) != names.end()) continue;
+        names.push_back(n);
+      }
+      for (const std::string_view n : names) {
+        std::vector<pugi::xml_node> nodes;
+        std::vector<std::string> texts;
+        bool complete = true;
+        for (pugi::xml_node cp : tables[t].children("CategoricalPredictor")) {
+          if (n != cp.attribute("name").value()) continue;
+          nodes.push_back(cp);
+          complete = complete && cp.attribute("value");
+          texts.emplace_back(cp.attribute("value").value());
+        }
+        const Binding* field = lookup(nodes.front(), n);
+        if (!complete || !field || !field->type.type) continue;  // the engine refuses it first
+        // P6.6b: a categorical string input's values without trailing blanks
+        // (load_scope.h category_texts).
+        if (std::any_of(texts.begin(), texts.end(), [](const std::string& x) { return lexical::has_trailing_blank(x); }) &&
+            is_categorical_string_value(field))
+          texts = lexical::without_trailing_blanks_distinct(std::move(texts));
+        OneEntryPerValue values(*field->type.type);
+        for (std::size_t i = 0; i < nodes.size(); i++) {
+          if (!value_key(texts[i], *field->type.type)) break;  // Value::document's load error, raised first
+          if (const auto first = values.add(texts[i])) {
+            report_duplicate(ctx, nodes[i],
+                             categorical_predictor_twice_message(t + 1, *first, i, n,
+                                                                 nodes[*first].attribute("value").value(),
+                                                                 nodes[i].attribute("value").value()));
+            break;
+          }
+        }
+      }
+    }
+    if (std::string_view(model.attribute("functionName").value()) != "classification" || tables.empty()) return;
+    for (pugi::xml_node t : tables)
+      if (!t.attribute("targetCategory")) return;  // "a classification RegressionTable needs targetCategory"
+    std::vector<std::string_view> written;
+    std::vector<std::string> read;
+    if (!class_texts_of(tables, "targetCategory", {}, written, read)) return;
+    if (report_merged_classes(ctx, tables, written, read, "the RegressionTables")) return;
+    if (const auto twice = classes_twice(
+            read.size(), [&](std::size_t i) { return std::string_view(read[i]); }, engine_target_type(model),
+            "RegressionModel", [] { return std::string("RegressionTables"); }, kRegressionTablesBasis))
+      report_duplicate(ctx, tables[twice->later], twice->message);
+  }
+
+  // TreeModel (ScoreDistribution::to_score_distributions): each Node's
+  // ScoreDistributions, compared by the model's target_field type.
+  void report_score_distributions(const Ctx& ctx, pugi::xml_node model, pugi::xml_node node) {
+    for (pugi::xml_node child = node.child("Node"); child; child = child.next_sibling("Node"))
+      report_score_distributions(ctx, model, child);
+    const std::vector<pugi::xml_node> nodes = children_named(node, "ScoreDistribution");
+    if (nodes.empty()) return;
+    for (pugi::xml_node sd : nodes)
+      if (!sd.attribute("value")) return;  // required: the engine refuses it first
+    std::vector<std::string_view> written;
+    std::vector<std::string> read;
+    if (!class_texts_of(nodes, "value", {}, written, read)) return;
+    // Each value is read in the target's type first (Value::document).
+    const std::optional<TypeId> type = engine_target_type(model);
+    for (const std::string& r : read)
+      if (type && !value_key(r, *type)) return;
+    if (report_merged_classes(ctx, nodes, written, read, "the ScoreDistributions of a Node")) return;
+    if (const auto twice = classes_twice(
+            read.size(), [&](std::size_t i) { return std::string_view(read[i]); }, type,
+            "TreeModel", [&] { return score_distributions_table(node); }, kScoreDistributionsBasis))
+      report_duplicate(ctx, nodes[twice->later], twice->message);
+  }
+
+  // GeneralRegressionModel (parse_param_matrix): the PCells of one
+  // parameter, merged texts first, then one PCell per location, the class
+  // identity InternalModel::label_text's for a classification model of a
+  // non-string target (Shown::LABEL), else the text.
+  void report_pcells(const Ctx& ctx, pugi::xml_node model) {
+    const std::vector<pugi::xml_node> cells = children_named(model.child("ParamMatrix"), "PCell");
+    std::vector<std::string_view> written;
+    std::vector<std::string> read;
+    if (!class_texts_of(cells, "targetCategory", {}, written, read)) return;
+    if (report_merged_classes(ctx, cells, written, read, "the PCells of one parameter", "parameterName")) return;
+    const std::optional<TypeId> type = engine_target_type(model);
+    const bool label =
+        std::string_view(model.attribute("functionName").value()) == "classification" && type != TypeId::String;
+    OnePCellPerLocation locations;
+    for (std::size_t i = 0; i < cells.size(); i++) {
+      if (!cells[i].attribute("parameterName")) return;  // required: the engine refuses it first
+      const std::string identity = label && !read[i].empty() ? class_label_text(read[i], java_kind_of(type)) : read[i];
+      if (const auto twice = locations.add(cells[i].attribute("parameterName").value(), read[i], identity)) {
+        report_duplicate(ctx, cells[i], *twice);
+        return;
+      }
+    }
+  }
+
+  // NeuralNetwork (parse_neural_outputs): the NeuralOutputs with a
+  // NormDiscrete of a target the network decodes (a withheld other target,
+  // W-NEURAL-TARGET-UNEXPOSED, is not read: neural_predicts).
+  void report_neural_outputs(const Ctx& ctx, pugi::xml_node model) {
+    const std::vector<pugi::xml_node> targets = target_mining_fields(model.child("MiningSchema"));
+    std::vector<std::string> names;
+    names.emplace_back(engine_schema_target(model) ? targets.front().attribute("name").value() : "");
+    for (std::size_t k = 1; k < targets.size(); k++) names.emplace_back(targets[k].attribute("name").value());
+    std::vector<pugi::xml_node> nodes;
+    std::vector<std::size_t> target;
+    std::vector<std::string> read;
+    for (pugi::xml_node no : model.child("NeuralOutputs").children("NeuralOutput")) {
+      const std::size_t k = targets.size() > 1 ? neural_output_target(model, no) : 0;
+      if (k > 0 && !neural_predicts(model, names[k])) continue;
+      const pugi::xml_node nd = no.child("DerivedField").child("NormDiscrete");
+      if (!nd) continue;
+      if (!nd.attribute("value")) return;  // required: the engine refuses it first
+      auto r = engine_class_text(nd, nd.attribute("value").value(), k == 0 ? std::string_view() : names[k]);
+      if (!r) return;
+      nodes.push_back(nd);
+      target.push_back(k);
+      read.push_back(std::move(*r));
+    }
+    std::vector<NeuralOutputClass> classes;
+    for (std::size_t i = 0; i < nodes.size(); i++)
+      classes.push_back({target[i], nodes[i].attribute("field").value(), nodes[i].attribute("value").value(), read[i]});
+    const std::string target_name = engine_target_name(model);
+    const auto type_of = [&](std::string_view field) -> std::optional<TypeId> {
+      if (field == target_name) return engine_target_type(model);
+      if (const Binding* d = data_field_binding(field)) return d->type.type;
+      return TypeId::String;
+    };
+    if (const auto twice = neural_outputs_twice(classes, names, type_of))
+      report_duplicate(ctx, nodes[twice->later], twice->message);
+  }
+
+  // NaiveBayesModel (parse_output, parse_inputs): the TargetValueCounts of
+  // the BayesOutput, then per BayesInput its PairCounts values (in the type
+  // of its inline DerivedField, else of its field), each PairCounts'
+  // TargetValueCounts and its TargetValueStats; merged texts first, then one
+  // entry per class identity (class_label_text for a classification model of
+  // a non-string target, InternalModel::label_text; else the text).
+  void report_bayes_entries(const Ctx& ctx, pugi::xml_node model) {
+    const std::optional<TypeId> type = engine_target_type(model);
+    const bool label =
+        std::string_view(model.attribute("functionName").value()) == "classification" && type != TypeId::String;
+    const auto identity = [&](const std::string& cls) { return label ? class_label_text(cls, java_kind_of(type)) : cls; };
+    // One table of classes: merged texts, then one entry per identity.
+    const auto classes = [&](const std::vector<pugi::xml_node>& nodes, std::string_view table, auto message) {
+      for (pugi::xml_node n : nodes)
+        if (!n.attribute("value")) return;  // required: the engine refuses it first
+      std::vector<std::string_view> written;
+      std::vector<std::string> read;
+      if (!class_texts_of(nodes, "value", {}, written, read)) return;
+      if (report_merged_classes(ctx, nodes, written, read, table)) return;
+      OneClassPerIdentity seen;
+      for (std::size_t i = 0; i < nodes.size(); i++)
+        if (const std::string* first = seen.add(identity(read[i]), read[i])) {
+          report_duplicate(ctx, nodes[i], message(read[i], *first));
+          return;
+        }
+    };
+    classes(children_named(model.child("BayesOutput").child("TargetValueCounts"), "TargetValueCount"),
+            "the TargetValueCounts of the BayesOutput",
+            [](const std::string& cls, const std::string& first) { return bayes_output_class_twice_message(cls, first); });
+    for (pugi::xml_node bi : model.child("BayesInputs").children("BayesInput")) {
+      if (!bi.attribute("fieldName")) continue;
+      const std::string field = bi.attribute("fieldName").value();
+      const Binding* binding = lookup(bi, field);
+      if (!binding) continue;  // E-SCOPE-UNRESOLVED first
+      if (bi.child("PairCounts")) {
+        const pugi::xml_node derived = bi.child("DerivedField");
+        std::optional<TypeId> value_type = binding->type.type;
+        if (derived) {
+          const auto info = parse_datatype(derived.attribute("dataType").value());
+          value_type = info ? std::optional<TypeId>(info->type) : std::nullopt;
+        }
+        const std::vector<pugi::xml_node> pairs = children_named(bi, "PairCounts");
+        std::vector<std::string> texts;
+        bool complete = true;
+        for (pugi::xml_node pc : pairs) {
+          complete = complete && pc.attribute("value");
+          texts.emplace_back(pc.attribute("value").value());
+        }
+        if (complete && value_type) {
+          // P6.6b, (h): load_scope.h derived_category_texts, category_texts.
+          if (std::any_of(texts.begin(), texts.end(), [](const std::string& x) { return lexical::has_trailing_blank(x); }) &&
+              (derived ? is_categorical_string_derived(derived) : is_categorical_string_value(binding)))
+            texts = lexical::without_trailing_blanks_distinct(std::move(texts));
+          OneEntryPerValue values(*value_type);
+          for (std::size_t i = 0; i < pairs.size(); i++) {
+            if (!value_key(texts[i], *value_type)) break;  // Value::document's load error, raised first
+            if (const auto j = values.add(texts[i])) {
+              report_duplicate(ctx, pairs[i],
+                               bayes_pair_counts_twice_message(field, texts[i], pairs[*j].attribute("value").value(),
+                                                               pairs[i].attribute("value").value()));
+              break;
+            }
+            const std::string& value = texts[i];
+            classes(children_named(pairs[i].child("TargetValueCounts"), "TargetValueCount"),
+                    "the TargetValueCounts of a PairCounts", [&](const std::string& cls, const std::string& first) {
+                      return bayes_pair_class_twice_message(field, value, cls, first);
+                    });
+          }
+        }
+      }
+      if (bi.child("TargetValueStats"))
+        classes(children_named(bi.child("TargetValueStats"), "TargetValueStat"), "the TargetValueStats of a BayesInput",
+                [&](const std::string& cls, const std::string& first) {
+                  return bayes_stats_class_twice_message(field, cls, first);
+                });
+    }
+  }
+
+  // SupportVectorMachineModel: a machine's two classes read as one (P6.28,
+  // parse_machine), then for classification the machines' classes (P6.40),
+  // after alternateBinaryTargetCategory fills in a missing alternate.
+  void report_svm_machines(const Ctx& ctx, pugi::xml_node model) {
+    const std::vector<pugi::xml_node> machines = children_named(model, "SupportVectorMachine");
+    std::vector<std::string> target, alternate;
+    for (pugi::xml_node m : machines) {
+      const auto t = engine_class_text(m, m.attribute("targetCategory").value());
+      const auto a = engine_class_text(m, m.attribute("alternateTargetCategory").value());
+      if (!t || !a) return;
+      if (const auto merged =
+              svm_machine_classes_merged(m.name(), m.attribute("targetCategory").value(),
+                                         m.attribute("alternateTargetCategory").value(),
+                                         static_cast<bool>(m.attribute("alternateTargetCategory")), *t, *a)) {
+        report_duplicate(ctx, m, *merged);
+        return;
+      }
+      target.push_back(*t);
+      alternate.push_back(*a);
+    }
+    if (machines.empty() || std::string_view(model.attribute("functionName").value()) != "classification") return;
+    if (const pugi::xml_attribute binary = model.attribute("alternateBinaryTargetCategory")) {
+      const auto a = engine_class_text(model, binary.value());
+      if (!a) return;
+      for (std::string& alt : alternate)
+        if (alt.empty()) alt = *a;
+    }
+    // A single classification machine without an alternate takes one from
+    // the target DataField's valid Values (SupportVectorMachineModel's
+    // constructor): the first whose text differs from the machine's
+    // targetCategory. It never names the machine's class: a string target's
+    // classes are its texts, and a Value of any other type carries no text
+    // there (the engine then refuses the machine for having no
+    // alternateTargetCategory), so the report has nothing to check in it.
+    const bool by_threshold =
+        std::string_view(model.attribute("classificationMethod").value()) == "OneAgainstOne" || machines.size() == 1;
+    const Binding* schema_target = engine_schema_target(model);
+    if (const auto twice = svm_machine_classes_twice(
+            std::vector<std::string_view>(target.begin(), target.end()),
+            std::vector<std::string_view>(alternate.begin(), alternate.end()), by_threshold,
+            engine_schema_target_type(model),
+            schema_target ? target_mining_field(model.child("MiningSchema")).attribute("name").value() : ""))
+      report_duplicate(ctx, machines[twice->later], twice->message);
   }
 
   void bind_segmentation(Ctx& ctx, pugi::xml_node seg, Scope& m, std::size_t model_index) {

@@ -681,12 +681,17 @@ inline void require_distinct_target_classes(const std::vector<XmlNode>& nodes, c
   std::vector<std::string> read;
   read.reserve(nodes.size());
   for (const XmlNode& n : nodes) read.push_back(target_category_text(n, std::string(text_of(n)), field));
-  for (std::size_t i = 0; i < nodes.size(); i++)
-    for (std::size_t j = 0; j < i; j++)
-      if (read[i] == read[j] && text_of(nodes[i]) != text_of(nodes[j]) &&
-          (!group || std::string_view(nodes[i].xml().attribute(group).value()) ==
-                         std::string_view(nodes[j].xml().attribute(group).value())))
-        throw_merged_target_classes(nodes[i], text_of(nodes[i]), text_of(nodes[j]), table);
+  // P6.61: the rule is binder.h merged_classes_twice, the binder's report's
+  // too (Binder::report_engine_entries).
+  if (const auto twice = merged_classes_twice(
+          nodes.size(), [&](std::size_t i) { return text_of(nodes[i]); },
+          [&](std::size_t i) { return std::string_view(read[i]); },
+          [&](std::size_t i, std::size_t j) {
+            return !group || std::string_view(nodes[i].xml().attribute(group).value()) ==
+                                 std::string_view(nodes[j].xml().attribute(group).value());
+          },
+          nodes[0].name(), table))
+    throw cpmml::ParsingException(std::string(code::kKeyDuplicate) + ": " + twice->message);
 }
 
 // Design item P6.39 (closes B106; D84). Whether the class texts `a` and `b`,
@@ -738,21 +743,15 @@ inline bool same_target_class(std::string_view a, std::string_view b, const Data
                                 entry_twice_message(entries, noun, first, second, of, basis, rule));
 }
 
-[[noreturn]] [[gnu::cold]] inline void throw_class_twice(std::string_view model, const std::string& table,
-                                                         std::size_t i, std::size_t j, std::string_view first,
-                                                         std::string_view second, std::string_view basis) {
-  throw_entry_twice(std::string(model) + ": " + table + " " + std::to_string(i + 1) + " and " + std::to_string(j + 1),
-                    "class", first, second, "", basis, "one entry per class: P6.39, D84");
-}
-
+// P6.61: the rule is binder.h classes_twice, the binder's report's too
+// (Binder::report_engine_entries).
 template <typename Entries, typename TextOf, typename TableName>
 inline void require_one_entry_per_class(const Entries& entries, TextOf text_of, const DataType& target,
                                         std::string_view model, TableName table, std::string_view basis) {
-  for (std::size_t j = 1; j < entries.size(); j++)
-    for (std::size_t i = 0; i < j; i++) {
-      const std::string_view a = text_of(entries[i]), b = text_of(entries[j]);
-      if (same_target_class(a, b, target)) throw_class_twice(model, table(), i, j, a, b, basis);
-    }
+  if (const auto twice = classes_twice(
+          entries.size(), [&](std::size_t i) { return std::string_view(text_of(entries[i])); }, type_id(target),
+          model, table, basis))
+    throw cpmml::ParsingException(std::string(code::kKeyDuplicate) + ": " + twice->message);
 }
 
 // Design item P6.60 (decision (25)): the TargetValues of the Target `node`,

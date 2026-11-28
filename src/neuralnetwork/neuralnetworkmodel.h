@@ -322,12 +322,12 @@ class NeuralNetworkModel : public InternalModel {
       }
     }
     // P6.28: two NeuralOutputs of one target whose NormDiscrete value reads
-    // as one class are a load error (bind/load_scope.h
-    // require_distinct_target_classes), each target's read by that target.
-    std::vector<XmlNode> discrete;
-    std::vector<std::vector<XmlNode>> other_discrete(other_targets.size());
-    // Their target fields (NormDiscrete@field) and classes, for P6.39 below.
-    std::vector<std::pair<std::string_view, std::string>> discrete_classes;
+    // as one class are a load error, each target's read by that target; and
+    // P6.39 below. The NeuralOutputs with a NormDiscrete: their target (0 the
+    // model's), NormDiscrete@field, value as written and class as read.
+    std::vector<std::size_t> discrete_targets;
+    std::vector<std::string_view> discrete_fields, discrete_written;
+    std::vector<std::string> discrete_read;
     for (const auto& no : outputs_node.get_childs("NeuralOutput")) {
       const std::size_t k = cpmml::bind::neural_output_target(model, no.xml());
       if (k > 0 && !other_targets[k - 1].predicted) continue;
@@ -342,8 +342,10 @@ class NeuralNetworkModel : public InternalModel {
         const XmlNode nd = df.get_child("NormDiscrete");
         output.target_category = k == 0 ? cpmml::bind::target_category_text(nd, nd.required_attribute("value"))
                                         : cpmml::bind::target_category_text(nd, nd.required_attribute("value"), name);
-        (k == 0 ? discrete : other_discrete[k - 1]).push_back(nd);
-        discrete_classes.emplace_back(nd.xml().attribute("field").value(), output.target_category);
+        discrete_targets.push_back(k);
+        discrete_fields.emplace_back(nd.xml().attribute("field").value());
+        discrete_written.emplace_back(nd.xml().attribute("value").value());
+        discrete_read.push_back(output.target_category);
       } else {
         output.target_category = name;
         if (df.exists_child("NormContinuous"))
@@ -355,43 +357,31 @@ class NeuralNetworkModel : public InternalModel {
 
       (k == 0 ? neural_outputs : other_targets[k - 1].outputs).push_back(std::move(output));
     }
-    cpmml::bind::require_distinct_target_classes(discrete, "value", "the NeuralOutputs");
-    for (std::size_t k = 0; k < other_discrete.size(); k++)
-      cpmml::bind::require_distinct_target_classes(
-          other_discrete[k], "value",
-          "the NeuralOutputs of target " + cpmml::bind::detail::quoted_escaped(other_targets[k].name),
-          other_targets[k].name);
-    // P6.39 (B106, D84): one NeuralOutput per class of each target field
-    // (bind/load_scope.h require_one_entry_per_class). Each output neuron's
-    // activation is one probability, keyed by its class: two outputs of one
-    // class gave it the last one's while a softmax layer counted both. The
-    // outputs are grouped by NormDiscrete@field (NeuralNetwork.html: "the
-    // corresponding target fields"): two targets may share a class text
-    // (y1 and y2 both {a, b}), which is no duplicate. Each group is compared
-    // by its field's dataType (the model's target's, else the DataField's;
-    // a field of neither is compared by text).
-    for (std::size_t first = 0; first < discrete_classes.size(); first++) {
-      const std::string_view field = discrete_classes[first].first;
-      bool seen = false;
-      for (std::size_t k = 0; k < first && !seen; k++) seen = discrete_classes[k].first == field;
-      if (seen) continue;
-      std::vector<const std::string*> group;
-      for (const auto& [f, c] : discrete_classes)
-        if (f == field) group.push_back(&c);
-      if (group.size() < 2) continue;
+    // P6.39 (B106, D84): one NeuralOutput per class of each target field.
+    // Each output neuron's activation is one probability, keyed by its class:
+    // two outputs of one class gave it the last one's while a softmax layer
+    // counted both. The outputs are grouped by NormDiscrete@field
+    // (NeuralNetwork.html: "the corresponding target fields"): two targets
+    // may share a class text (y1 and y2 both {a, b}), which is no duplicate.
+    // Each group is compared by its field's dataType (the model's target's,
+    // else the DataField's; a field of neither is compared by text).
+    // P6.61: both rules are bind::neural_outputs_twice, the binder's
+    // report's too (Binder::report_engine_entries).
+    std::vector<cpmml::bind::NeuralOutputClass> classes;
+    classes.reserve(discrete_read.size());
+    for (std::size_t i = 0; i < discrete_read.size(); i++)
+      classes.push_back({discrete_targets[i], discrete_fields[i], discrete_written[i], discrete_read[i]});
+    std::vector<std::string> names{mining_schema.target.name};
+    for (const OtherTarget& other : other_targets) names.push_back(other.name);
+    const auto type_of = [&](std::string_view field) {
       const std::string name(field);
-      DataType datatype(DataType::DataTypeValue::STRING);  // a field of neither: by text
-      if (name == target_field.name)
-        datatype = target_field.datatype;
-      else if (const auto it = data_dictionary.datafields.find(name); it != data_dictionary.datafields.end())
-        datatype = it->second.datatype;
-      cpmml::bind::require_one_entry_per_class(
-          group, [](const std::string* c) { return std::string_view(*c); }, datatype, "NeuralNetwork",
-          [&name] { return "NeuralOutputs of field " + cpmml::bind::detail::quoted_escaped(name); },
-          "NeuralNetwork.html: \"the scoring procedure must apply the inverse of the normalization in order to "
-          "map the neuron activation to a value in the original domain\", and the inverse of two NormDiscrete "
-          "outputs of one value of one target field maps two activations onto one class");
-    }
+      if (name == target_field.name) return cpmml::bind::type_id(target_field.datatype);
+      if (const auto it = data_dictionary.datafields.find(name); it != data_dictionary.datafields.end())
+        return cpmml::bind::type_id(it->second.datatype);
+      return cpmml::bind::TypeId::String;  // a field of neither: by text
+    };
+    if (const auto twice = cpmml::bind::neural_outputs_twice(classes, names, type_of))
+      throw cpmml::ParsingException(std::string(cpmml::bind::code::kKeyDuplicate) + ": " + twice->message);
   }
 
   // Design item P6.46: each other target the network predicts is finished
