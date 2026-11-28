@@ -47,6 +47,28 @@ class EnsembleModel : public InternalModel {
   // NearestNeighborModel training instance invalid under returnInvalid (D65;
   // P6.33, validate).
   bool invalid_training_segment = false;
+  // Design item P6.57 (decision (23c), B133): the MiningModel's own Target
+  // of each of its other targets (the k-th target MiningField, k >= 1) that
+  // the binder applies (Binder::other_target_applies), with how that
+  // target's prediction is written (InternalModel::shown_of), as a
+  // NeuralNetwork's other targets (P6.46).
+  struct OtherTarget {
+    std::size_t position = 0;  // k: InternalScore::target_score(k)
+    std::string name;
+    Target target;
+    Shown shown = Shown::AS_IS;
+    java::Kind shown_kind = java::Kind::DOUBLE;
+    cpmml::fn::DeclaredCast cast;
+  };
+  std::vector<OtherTarget> other_targets;
+  std::size_t target_count = 1;  // the MiningModel's target MiningFields (at least the model's target)
+  // Design item P6.57 (decision (23d), B134): selectAll with a Target that
+  // fills (Target::fills) for the model's target: an empty collection is no
+  // prediction, so that Target's priors or defaultValue apply.
+  bool select_all_fills = false;
+  // score_raw has work to do after the method: other_targets or
+  // select_all_fills.
+  bool finishes_targets = false;
 
   EnsembleModel() = default;
 
@@ -89,8 +111,12 @@ class EnsembleModel : public InternalModel {
 
     bind_segment_actuals();
     // P6.50: a MiningModel with several target MiningFields.
-    if (const std::vector<std::string> targets = cpmml::bind::target_field_names(node.xml()); targets.size() > 1)
+    if (const std::vector<std::string> targets = cpmml::bind::target_field_names(node.xml()); targets.size() > 1) {
       bind_segment_targets(node, targets);
+      bind_other_targets(node, targets, indexer);
+    }
+    select_all_fills = method == MultipleModelMethod::MultipleModelMethodType::SELECT_ALL && target.fills();
+    finishes_targets = select_all_fills || !other_targets.empty();
     ensemble.parallel = parallel_worth_it(node.get_child("Segmentation"));
     score_ensemble = std::bind(multiplemodelmethod.function, std::placeholders::_1, ensemble);
     base_sample = create_basesample(indexer);
@@ -166,6 +192,89 @@ class EnsembleModel : public InternalModel {
       if (segment.model->segment_actual)
         for (std::size_t k = 1; k < targets.size(); k++)
           if (segment.model->target_field.name == targets[k]) read_actual_of(targets[k]);
+  }
+
+  // Design item P6.57 (decision (23c), decided 2026-11-28 after the
+  // P6.50/P6.53 redos; B133): the MiningModel's own Target of another of its
+  // targets applies to that target's prediction by the rule the model
+  // target's Target follows (D106): Targets.html, "The attribute field must
+  // refer to a name of a DataField or DerivedField", so a Target describes
+  // the field it names; min, max, rescaleFactor, rescaleConstant and
+  // castInteger transform "the predicted value", "they must be applied in
+  // sequence"; priorProbability "is used if the prediction logic itself did
+  // not produce a result", "The attribute defaultValue is the counterpart of
+  // prior probabilities for continuous fields". The Target is the first
+  // naming the field (bind::neural_target_of, one definition with the
+  // binder); one whose reading would fail a load check is not applied
+  // (Binder::other_target_applies, W-TARGET-IGNORED), so every document that
+  // loaded still loads. P6.50 left it unapplied (W-TARGET-IGNORED, its choice
+  // (c)).
+  void bind_other_targets(const XmlNode& node, const std::vector<std::string>& targets,
+                          const std::shared_ptr<Indexer>& indexer) {
+    target_count = targets.size();
+    const cpmml::bind::LoadScope* scope = cpmml::bind::LoadScope::current();
+    if (!scope) throw std::logic_error("P6.57: MiningModel targets read outside a model load");
+    for (std::size_t k = 1; k < targets.size(); k++) {
+      if (!scope->binder().other_target_applies(node.xml(), targets[k])) continue;
+      OtherTarget other;
+      other.position = k;
+      other.name = targets[k];
+      MiningSchema own = mining_schema;
+      const auto field = mining_schema.raw_miningfields.find(other.name);
+      if (field != mining_schema.raw_miningfields.end()) {
+        own.target = field->second;
+      } else {
+        // A target that is no DataField: typed by its slot (as a NeuralNetwork's, P6.46).
+        const bool known = indexer->contains(other.name);
+        own.target =
+            MiningField(other.name, known ? indexer->get_type(other.name)
+                                    : mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION
+                                        ? DataType(DataType::DataTypeValue::STRING)
+                                        : DataType(DataType::DataTypeValue::DOUBLE));
+      }
+      own.target_name = other.name;
+      other.target = Target(XmlNode(cpmml::bind::neural_target_of(node.xml(), other.name)), own,
+                            transformation_dictionary, mining_function);
+      shown_of(mining_function, own.target.datatype, other.shown, other.shown_kind, other.cast);
+      other_targets.push_back(std::move(other));
+    }
+  }
+
+  // After the method (score_raw, unlikely): decision (23d) for the model's
+  // target, then each other target's Target (decision (23c)).
+  //  - selectAll: a target's collection without an entry ("[]": no segment
+  //    selected, or no selected segment predicts it) is no prediction when
+  //    its Target fills (Target::fills), so the priors or defaultValue apply
+  //    (Targets.html: priorProbability "is used if the prediction logic
+  //    itself did not produce a result"; the P6.36 rule, decision (20)); the
+  //    prior is the target's value ("b", "7.0"), not a collection of one
+  //    entry, since no segment predicted it (JPMML 1.7.7 alike when no
+  //    segment is selected). Without such a Target it stays "[]"
+  //    (MultipleModels.html: "it should return an empty set of values when
+  //    no predicates match"). The model target's Target applies in
+  //    InternalModel::finish, after this;
+  //  - each other target with an applied Target: its prediction (a fresh
+  //    copy: the entry may be shared with a segment's score) after that
+  //    Target, written as its dataType writes it, as InternalModel::finish
+  //    does the model target's; an empty entry when the method gave it
+  //    none, so the priors or defaultValue apply (D106's rule, D109). With
+  //    its displayValue (display = true), as a NeuralNetwork's other
+  //    targets (P6.46): predictedValue OutputFields read the raw class.
+  void finish_targets(InternalScore& score) const {
+    if (select_all_fills && !score.empty && score.score == "[]") MultipleModelMethod::drop_prediction(score);
+    if (other_targets.empty()) return;
+    if (!score.targets) score.targets = std::make_shared<InternalScore::Targets>();
+    auto& others = score.targets->others;
+    if (others.size() < target_count - 1) others.resize(target_count - 1);
+    const bool select_all = multiplemodelmethod.value == MultipleModelMethod::MultipleModelMethodType::SELECT_ALL;
+    for (const OtherTarget& other : other_targets) {
+      std::shared_ptr<InternalScore>& entry = others[other.position - 1];
+      entry = entry ? std::make_shared<InternalScore>(*entry) : std::make_shared<InternalScore>();
+      if (select_all && !entry->empty && entry->score == "[]" && other.target.fills())
+        MultipleModelMethod::drop_prediction(*entry);
+      other.target(*entry, true);
+      present_as(*entry, other.shown, other.shown_kind, other.cast, other.name);
+    }
   }
 
   // ---- MULTITHREADING ---------------------------------------------------------
@@ -267,6 +376,8 @@ class EnsembleModel : public InternalModel {
   // OutputFields, added by the caller, shadow those of the same name.
   inline std::unique_ptr<InternalScore> score_raw(const Sample& sample) const override {
     std::unique_ptr<InternalScore> score = score_ensemble(sample);
+    if (finishes_targets) [[unlikely]]
+      finish_targets(*score);
     MultipleModelMethod::drop_shadowed(*score, output);
     return score;
   }
@@ -315,7 +426,9 @@ class EnsembleModel : public InternalModel {
 
   inline std::string predict_raw(const Sample& sample) const override {
     std::unique_ptr<InternalScore> score(score_ensemble(sample));
-
+    // P6.57 (decision (23d)): "" is no prediction, which finish fills.
+    if (select_all_fills && score->score == "[]") [[unlikely]]
+      return "";
     return score->score;
   }
 

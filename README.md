@@ -212,10 +212,20 @@ predicts, and every other target has none for that record; under
 step's prediction reaches the later steps through its OutputFields only);
 under `selectAll` each target's prediction is the collection of the
 predictions of the selected segments that predict it, `[]` when none does.
-The model's target, when the deciding segment predicts another target,
-takes the MiningModel's own Target priors or `TargetValue@defaultValue`, as
-a record no segment predicts does; the MiningModel's own Target of a second
-target is not applied (the segment's own Targets finish its prediction).
+The MiningModel's own Target of a target (the model's target or another)
+applies to that target's prediction: `min`, `max`, `rescaleFactor`,
+`rescaleConstant`, `castInteger` and a TargetValue `displayValue` to a
+segment's prediction of it, and its priors (`TargetValue@priorProbability`)
+or `TargetValue@defaultValue`, when it has them, to a record in which no
+segment predicts it: the deciding segment predicts another target, no
+segment is selected, or under `selectAll` no selected segment predicts it.
+Under `selectAll` the prior is then the target's value (`b`, `7.0`), not a
+collection of one entry, and without priors or `defaultValue` the
+prediction stays `[]`; a collection with entries is not transformed (the
+binder warns, W-TARGET-COLLECTION). A Target of another target that the
+engine could not build (an attribute that is not of its XSD type, two
+TargetValues of one class) is not applied, with the load warning
+W-TARGET-IGNORED, as is a Target naming a field the model does not predict.
 The other methods (`sum`, `average`, `majorityVote`, ...) combine every
 segment's prediction as the MiningModel's target, as before; a document
 whose segments' target MiningFields name different fields there does not
@@ -245,6 +255,22 @@ git clone https://github.com/AmadeusITGroup/cPMML.git && cd cPMML && install.bat
 - MinGW-W64 with C++20 support
 
 ## Changelog
+
+### Changed: a MiningModel's own Target applies to each of its targets
+
+A MiningModel with several target MiningFields applies its own Target of a
+second target to that target's prediction, as it does the model's target's
+(see "Models with several targets" above): `Result::target(name)` and the
+OutputFields of that target are rescaled, clipped, cast and named by its
+displayValue, and take its priors or `TargetValue@defaultValue` when no
+segment predicts it (they kept the segment's prediction, or had no value).
+A `selectAll` MiningModel whose selected segments predict a target with
+no entry (no segment selected, or none of them predicts it) gives that
+target its Target's priors or `TargetValue@defaultValue` as its value
+(`b`, not `[]`; JPMML 1.7.7 alike when no segment is selected), and a
+regression `selectAll` MiningModel with a Target no longer fails every
+record ("the prediction "[-1.0]" is no number"): its collections are
+returned as they are, the Target's transformations not applied to them.
 
 ### Changed: these documents no longer load
 

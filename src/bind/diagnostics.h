@@ -236,6 +236,14 @@ inline constexpr std::string_view kOutliersNotNumeric = "W-OUTLIERS-NOT-NUMERIC"
 // not applied. A warning, not an error: such documents load (JPMML 1.7.7
 // ignores the Target too).
 inline constexpr std::string_view kTargetIgnored = "W-TARGET-IGNORED";
+// A Target of a selectAll MiningModel that transforms a predicted value (min,
+// max, rescaleFactor, rescaleConstant, castInteger, a TargetValue
+// displayValue): the MiningModel predicts each target as the collection of
+// its selected segments' predictions, which is no predicted value, so they
+// are not applied (design item P6.57, B135; JPMML 1.7.7 alike). Its priors
+// and defaultValue apply to an empty collection (decision (23d)). A warning:
+// such documents load.
+inline constexpr std::string_view kTargetCollection = "W-TARGET-COLLECTION";
 // An OutputField reading a prediction (any feature but transformedValue and
 // decision) without targetField in a model with two or more target
 // MiningFields (design item P6.48, decision (19b)(4)). Output.html:

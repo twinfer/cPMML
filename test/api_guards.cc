@@ -1262,6 +1262,114 @@ static void mining_model_target_results() {
   CHECK(single.target_names() == std::vector<std::string>{"y"} && at(single, "2").as_double() == 25.0);
 }
 
+// Design item P6.57 (decisions (23c), (23d), decided 2026-11-28 after the
+// P6.50/P6.53 redos; B133, B134, B135; D109, D110). (23c) A MiningModel's
+// own Target of one of its other targets applies to that target's
+// prediction as the model target's Target does (Targets.html: min, max,
+// rescaleFactor, rescaleConstant and castInteger transform "the predicted
+// value"; priorProbability "is used if the prediction logic itself did not
+// produce a result", "The attribute defaultValue is the counterpart of prior
+// probabilities for continuous fields"); a Target the engine could not build
+// stays unapplied (W-TARGET-IGNORED), so the document still loads. (23d) A
+// selectAll target whose collection has no entry takes its Target's priors
+// or defaultValue as its value; a collection with entries is no predicted
+// value and is not transformed (B135: it failed every record).
+static std::string with_targets(std::string model, const std::string& targets) {
+  const std::size_t at = model.find("</MiningSchema>");
+  return model.insert(at + std::string("</MiningSchema>").size(), "<Targets>" + targets + "</Targets>");
+}
+
+static void mining_model_own_targets() {
+  const std::string neg = "<SimplePredicate field=\"x\" operator=\"lessThan\" value=\"0\"/>";
+  const std::string pos = "<SimplePredicate field=\"x\" operator=\"greaterOrEqual\" value=\"0\"/>";
+  const std::string all = "<True/>";
+  const std::vector<std::string> yz{"y", "z"};
+  const auto load = [](const std::string& model) { return cpmml::Model::from_buffer(mm_document(model)); };
+  const auto at = [](const cpmml::Model& model, const std::string& x) {
+    return x.empty() ? model.evaluate(cpmml::Input{}) : model.evaluate(cpmml::Input{{"x", x}});
+  };
+  // y = 2x + 1 for x < 0; z = 10x + 5 for x >= 0.
+  const std::string y_then_z =
+      mm_segment(neg, mm_regression({"y"}, "1", "2")) + mm_segment(pos, mm_regression({"z"}, "5", "10"));
+  const std::string z_target = "<Target field=\"z\" rescaleFactor=\"3\"><TargetValue defaultValue=\"7\"/></Target>";
+
+  // (23c) selectFirst: z's prediction rescaled, its defaultValue (rescaled)
+  // when the deciding segment predicts y or none is selected (x missing).
+  const cpmml::Model first = load(with_targets(mm_model("selectFirst", yz, y_then_z), z_target));
+  CHECK(at(first, "2").empty() && at(first, "2").target("z").as_string() == "75.0");
+  CHECK(at(first, "-1").as_double() == -1.0 && at(first, "-1").target("z").as_string() == "21.0");
+  CHECK(at(first, "").empty() && at(first, "").target("z").as_double() == 21.0);
+  // modelChain: the last executed segment's prediction, the same way.
+  const cpmml::Model chain = load(with_targets(mm_model("modelChain", yz, y_then_z), z_target));
+  CHECK(at(chain, "2").target("z").as_double() == 75.0 && at(chain, "-1").target("z").as_double() == 21.0);
+  // An aggregating method: no segment predicts z, so its defaultValue.
+  const cpmml::Model average = load(with_targets(
+      mm_model("average", yz,
+               mm_segment(all, mm_regression({"y"}, "1", "2")) + mm_segment(all, mm_regression({"y"}, "0", "4"))),
+      z_target));
+  CHECK(at(average, "1").as_double() == 3.5 && at(average, "1").target("z").as_double() == 21.0);
+  // A nested MiningModel applies its own Target of z; the outer one does
+  // not have one, so z is the nested one's.
+  const cpmml::Model nested =
+      load(mm_model("selectFirst", yz, mm_segment(all, with_targets(mm_model("selectFirst", yz, y_then_z), z_target))));
+  CHECK(at(nested, "2").target("z").as_double() == 75.0 && at(nested, "-1").target("z").as_double() == 21.0);
+
+  // A Target of z the engine could not build (castInteger not one of round,
+  // ceiling, floor; two TargetValues of one class) is not applied: the
+  // document loads and z is the segment's, as before P6.57.
+  const cpmml::Model malformed = load(with_targets(
+      mm_model("selectFirst", yz, y_then_z),
+      "<Target field=\"z\" rescaleFactor=\"3\" castInteger=\"bogus\"><TargetValue defaultValue=\"7\"/></Target>"));
+  CHECK(at(malformed, "2").target("z").as_double() == 25.0 && at(malformed, "-1").target("z").empty());
+  const cpmml::Model twice =
+      load(with_targets(mm_model("selectFirst", yz, y_then_z),
+                        "<Target field=\"z\" rescaleFactor=\"3\"><TargetValue value=\"1\" defaultValue=\"7\"/>"
+                        "<TargetValue value=\"1.0\"/></Target>"));
+  CHECK(at(twice, "2").target("z").as_double() == 25.0 && at(twice, "-1").target("z").empty());
+  // A Target naming a field the MiningModel does not predict (w, an input)
+  // is not applied (P6.42 (16a)).
+  const cpmml::Model input =
+      load(with_targets(mm_model("selectFirst", yz, y_then_z), "<Target field=\"w\" rescaleFactor=\"3\"/>"));
+  CHECK(at(input, "2").target("z").as_double() == 25.0 && at(input, "-1").as_double() == -1.0);
+
+  // The prediction after z's Target is written as z's dataType writes it
+  // (InternalModel::present_as): an integer z, castInteger round, "4", not
+  // "4.0" (at x = 0.2 the segment predicts z = 10x + 5 = 7; 0.5 * 7 = 3.5 -> 4).
+  {
+    std::string doc = mm_document(with_targets(mm_model("selectFirst", yz, y_then_z),
+                                               "<Target field=\"z\" rescaleFactor=\"0.5\" castInteger=\"round\"/>"));
+    const std::string z_double = "<DataField name=\"z\" optype=\"continuous\" dataType=\"double\"/>";
+    doc.replace(doc.find(z_double), z_double.size(),
+                "<DataField name=\"z\" optype=\"continuous\" dataType=\"integer\"/>");
+    const cpmml::Model integer = cpmml::Model::from_buffer(doc);
+    CHECK(at(integer, "0.2").target("z").as_string() == "4");
+  }
+
+  // (23d) selectAll: an empty collection takes the Target's defaultValue
+  // (rescaled), a collection with entries stays as it is.
+  const std::string yz_targets =
+      "<Target field=\"y\" rescaleFactor=\"2\"><TargetValue defaultValue=\"7\"/></Target>"
+      "<Target field=\"z\"><TargetValue defaultValue=\"8\"/></Target>";
+  const cpmml::Model every = load(with_targets(mm_model("selectAll", yz, y_then_z), yz_targets));
+  CHECK(at(every, "-1").as_string() == "[-1.0]" && at(every, "-1").target("z").as_string() == "8.0");
+  CHECK(at(every, "2").as_string() == "14.0" && at(every, "2").target("z").as_string() == "[25.0]");
+  CHECK(at(every, "").as_string() == "14.0" && at(every, "").target("z").as_string() == "8.0");
+  // Without a defaultValue an empty collection stays "[]"; the rescale is
+  // not applied to a collection (it failed every record, B135).
+  const cpmml::Model rescaled =
+      load(with_targets(mm_model("selectAll", {"y"}, mm_segment(neg, mm_regression({"y"}, "1", "2"))),
+                        "<Target field=\"y\" rescaleFactor=\"2\"/>"));
+  CHECK(at(rescaled, "-1").as_string() == "[-1.0]" && at(rescaled, "2").as_string() == "[]");
+  // A nested selectAll MiningModel with a defaultValue under a selectAll:
+  // the nested one's empty collection is its defaultValue, an entry of the
+  // outer collection (Segment::predict, predict_raw).
+  const cpmml::Model inner = load(mm_model(
+      "selectAll", {"y"},
+      mm_segment(all, with_targets(mm_model("selectAll", {"y"}, mm_segment(neg, mm_regression({"y"}, "1", "2"))),
+                                   "<Target field=\"y\"><TargetValue defaultValue=\"7\"/></Target>"))));
+  CHECK(at(inner, "2").as_string() == "[7.0]" && at(inner, "-1").as_string() == "[[-1.0]]");
+}
+
 // Design item P6.49: PMML elements by namespace, not by prefix
 // (utils/xml_namespace.h). Namespaces in XML 1.0 §1: an element's name is "a
 // pair consisting of a namespace name and a local name"; §6.2: "A default
@@ -1490,6 +1598,12 @@ int main() {
     mining_model_target_results();
   } catch (const std::exception& e) {
     std::cerr << "FAIL mining_model_target_results: " << e.what() << "\n";
+    ++failures;
+  }
+  try {
+    mining_model_own_targets();
+  } catch (const std::exception& e) {
+    std::cerr << "FAIL mining_model_own_targets: " << e.what() << "\n";
     ++failures;
   }
 

@@ -988,6 +988,22 @@ class Binder {
     return it == neural_withheld_.end() || std::find(it->second.begin(), it->second.end(), name) == it->second.end();
   }
 
+  // Design item P6.57 (decision (23c)): whether the MiningModel `model`'s
+  // own Target of its target MiningField `name`, one after the first,
+  // applies to that target's prediction (bind_targets): there is a Target
+  // naming it (neural_target_of: the first) whose reading fails no load
+  // check (target_element_conflict). The engine reads it
+  // (EnsembleModel::bind_other_targets).
+  bool other_target_applies(pugi::xml_node model, std::string_view name) const {
+    if (std::string_view(model.name()) != "MiningModel" || !neural_target_of(model, name)) return false;
+    const std::vector<pugi::xml_node> targets = target_mining_fields(model.child("MiningSchema"));
+    bool listed = false;
+    for (std::size_t k = 1; k < targets.size() && !listed; k++) listed = name == targets[k].attribute("name").value();
+    if (!listed) return false;
+    const auto it = mining_withheld_.find(model.internal_object());
+    return it == mining_withheld_.end() || std::find(it->second.begin(), it->second.end(), name) == it->second.end();
+  }
+
   // Design item P6.28: the target whose class an OutputField's value names
   // (feature probability or residual): its targetField's MiningField, else
   // the model's (target_of). P6.48: by output_field_target, the engine's
@@ -1235,6 +1251,10 @@ class Binder {
   // P6.46: each NeuralNetwork's target MiningFields after the first that it
   // does not predict (check_neural_targets), for neural_predicts.
   std::unordered_map<const void*, std::vector<std::string>> neural_withheld_;
+  // P6.57: each MiningModel's target MiningFields after the first whose own
+  // Target is not applied (bind_targets: target_element_conflict), for
+  // other_target_applies.
+  std::unordered_map<const void*, std::vector<std::string>> mining_withheld_;
   // lookup()'s context of an element: its model scope (nullptr: the
   // TransformationDictionary definitions) and whether it is inside an Output.
   struct ContextEntry {
@@ -3756,31 +3776,36 @@ class Binder {
     }
   }
 
-  // Why decoding the NeuralNetwork target `name` (a target MiningField after
-  // the first, `target` its binding) fails a check (check_neural_targets);
-  // empty: it does not. Texts are read as the engine reads them
-  // (target_class_text, load_scope.h target_category_text).
-  std::string neural_target_conflict(pugi::xml_node model, const std::string& name, const Binding* target,
-                                     const bool classification) const {
+  // Two class texts of the target `target` (its binding) written
+  // differently that read as one class, or one that reads as no class
+  // (neural_target_conflict, target_element_conflict); empty: none. Texts are
+  // read as the engine reads them (target_class_text, load_scope.h
+  // target_category_text).
+  static std::string merged_class_texts(const std::vector<std::string_view>& texts, const std::string& what,
+                                        const Binding* target) {
     const auto read = [target](std::string_view text) {
       return lexical::has_trailing_blank(text) ? target_class_text(target, std::string(text)) : std::string(text);
     };
-    // Two texts written differently, read as one class, or one read as none.
-    const auto merged = [&](const std::vector<std::string_view>& texts, const std::string& what) -> std::string {
-      for (std::size_t j = 0; j < texts.size(); j++) {
-        const std::string b = read(texts[j]);
-        if (b.empty() && !texts[j].empty())
-          return what + " " + detail::quoted_escaped(texts[j]) +
-                 " reads as the empty string, no class (DataDictionary.html: \"categorical values in PMML must not "
-                 "have trailing blanks\"; P6.28, D69)";
-        for (std::size_t i = 0; i < j; i++)
-          if (texts[i] != texts[j] && read(texts[i]) == b)
-            return what + " " + detail::quoted_escaped(texts[i]) + " and " + detail::quoted_escaped(texts[j]) +
-                   " are one class of it once read without their trailing blanks (DataDictionary.html: \"Trailing "
-                   "blanks in categorical input values are not significant\"; P6.28, D69)";
-      }
-      return {};
-    };
+    for (std::size_t j = 0; j < texts.size(); j++) {
+      const std::string b = read(texts[j]);
+      if (b.empty() && !texts[j].empty())
+        return what + " " + detail::quoted_escaped(texts[j]) +
+               " reads as the empty string, no class (DataDictionary.html: \"categorical values in PMML must not "
+               "have trailing blanks\"; P6.28, D69)";
+      for (std::size_t i = 0; i < j; i++)
+        if (texts[i] != texts[j] && read(texts[i]) == b)
+          return what + " " + detail::quoted_escaped(texts[i]) + " and " + detail::quoted_escaped(texts[j]) +
+                 " are one class of it once read without their trailing blanks (DataDictionary.html: \"Trailing "
+                 "blanks in categorical input values are not significant\"; P6.28, D69)";
+    }
+    return {};
+  }
+
+  // Why decoding the NeuralNetwork target `name` (a target MiningField after
+  // the first, `target` its binding) fails a check (check_neural_targets);
+  // empty: it does not.
+  std::string neural_target_conflict(pugi::xml_node model, const std::string& name, const Binding* target,
+                                     const bool classification) const {
     std::vector<std::string_view> values;
     for (pugi::xml_node no : model.child("NeuralOutputs").children("NeuralOutput")) {
       if (neural_output_field(no) != name) continue;
@@ -3795,16 +3820,28 @@ class Binder {
       }
       values.push_back(nd.attribute("value").value());
     }
-    if (std::string why = merged(values, "its NeuralOutputs NormDiscrete"); !why.empty()) return why;
+    if (std::string why = merged_class_texts(values, "its NeuralOutputs NormDiscrete", target); !why.empty())
+      return why;
     const pugi::xml_node t = neural_target_of(model, name);
     if (!t) return {};
-    // Its Target as the engine's Target constructor reads it (core/target.h:
-    // XmlNode::optional_double_attribute, get_double_attribute, CastInteger's
-    // read_enum, TargetValue's priorProbability and defaultValue), which
-    // throws on an attribute that is not of its XSD type: base never built
-    // a second target's Target, so a document whose Target of it is
-    // malformed loads there (P6.46 verification, probes t_badmin,
-    // t_badprior, t_badcast, t_badrescale).
+    return target_element_conflict(t, target);
+  }
+
+  // Why building the Target `t` of the target `target` (its binding), a
+  // target the engine did not apply a Target to before (a NeuralNetwork's
+  // target after the first, P6.46; a MiningModel's, P6.57), fails a load
+  // check; empty: it does not. Its Target as the engine's Target constructor
+  // reads it (core/target.h: XmlNode::optional_double_attribute,
+  // get_double_attribute, CastInteger's read_enum, TargetValue's
+  // priorProbability and defaultValue), which throws on an attribute that is
+  // not of its XSD type, and its TargetValues (P6.28 require_distinct_target_
+  // classes, P6.39 require_one_entry_per_class): such a document loaded when
+  // the Target was not applied (P6.46 verification, probes t_badmin,
+  // t_badprior, t_badcast, t_badrescale).
+  static std::string target_element_conflict(pugi::xml_node t, const Binding* target) {
+    const auto read = [target](std::string_view text) {
+      return lexical::has_trailing_blank(text) ? target_class_text(target, std::string(text)) : std::string(text);
+    };
     const auto not_double = [](pugi::xml_node n, const char* a) {
       const pugi::xml_attribute v = n.attribute(a);
       double d = 0;
@@ -3827,7 +3864,7 @@ class Binder {
     std::vector<std::string_view> classes;
     for (pugi::xml_node tv : t.children("TargetValue"))
       if (tv.attribute("value") && *tv.attribute("value").value()) classes.push_back(tv.attribute("value").value());
-    if (std::string why = merged(classes, "its Target's TargetValues"); !why.empty()) return why;
+    if (std::string why = merged_class_texts(classes, "its Target's TargetValues", target); !why.empty()) return why;
     const std::optional<TypeId> type = target ? target->type.type : std::nullopt;
     for (std::size_t j = 1; j < classes.size(); j++)
       for (std::size_t i = 0; i < j; i++)
@@ -3865,10 +3902,35 @@ class Binder {
       // to that target's prediction (neural_target_of).
       const bool neural_applied = attr(t, "field") && neural_predicts(m.element, *attr(t, "field")) &&
                                   neural_target_of(m.element, *attr(t, "field")) == t;
-      if (field && t != applied && !neural_applied) {
+      // P6.57 (decision (23c)): the Target of another target a MiningModel
+      // predicts applies to that target's prediction (neural_target_of: the
+      // first naming it), unless building it would fail a load check the
+      // document never met (target_element_conflict): it keeps
+      // W-TARGET-IGNORED, so the document still loads.
+      bool mining_applied = false;
+      std::string withheld;
+      if (const auto f = attr(t, "field");
+          f && std::string_view(m.element.name()) == "MiningModel" && neural_target_of(m.element, *f) == t) {
+        const std::vector<pugi::xml_node> targets = target_mining_fields(m.element.child("MiningSchema"));
+        for (std::size_t k = 1; k < targets.size(); k++)
+          if (*f == targets[k].attribute("name").value()) {
+            const auto it = m.mining.find(std::string(*f));
+            withheld = target_element_conflict(t, it == m.mining.end() ? nullptr : it->second);
+            if (withheld.empty())
+              mining_applied = true;
+            else
+              mining_withheld_[m.element.internal_object()].emplace_back(*f);
+            break;
+          }
+      }
+      if (field && t != applied && !neural_applied && !mining_applied) {
         const auto f = attr(t, "field");
         const std::string why =
-            m.target ? (!f ? "has no field, and an earlier Target describes the model's target " +
+            !withheld.empty()
+                ? "describes the MiningModel's target " + detail::quoted(*f) + ", one after its first, but " +
+                      withheld + "; before P6.57 such a Target was not applied, so the document loads (P6.57, "
+                      "decision (23c))"
+            : m.target ? (!f ? "has no field, and an earlier Target describes the model's target " +
                                  detail::quoted(m.target->name)
                         : *f == m.target->name
                             ? "names the model's target, which an earlier Target without field describes"
@@ -3882,6 +3944,28 @@ class Binder {
         warning(code::kTargetIgnored, tctx, t,
                 why + ": not applied to the prediction (Targets.html: min, max, rescaleFactor, rescaleConstant "
                       "and castInteger transform \"the predicted value\"; P6.42, D90)");
+      }
+      // P6.57 (B135): a selectAll MiningModel predicts each target as the
+      // collection of its selected segments' predictions, which its Target
+      // does not transform (core/target.h).
+      if ((t == applied || mining_applied) && std::string_view(m.element.name()) == "MiningModel" &&
+          std::string_view(m.element.child("Segmentation").attribute("multipleModelMethod").value()) == "selectAll") {
+        std::string transforms;
+        for (const char* a : {"min", "max", "rescaleFactor", "rescaleConstant", "castInteger"})
+          if (t.attribute(a)) transforms += std::string(transforms.empty() ? "" : ", ") + a;
+        for (pugi::xml_node tv : t.children("TargetValue"))
+          if (tv.attribute("displayValue")) {
+            transforms += std::string(transforms.empty() ? "" : ", ") + "TargetValue displayValue";
+            break;
+          }
+        if (!transforms.empty())
+          warning(code::kTargetCollection, tctx, t,
+                  "its " + transforms +
+                      ": not applied to the selectAll MiningModel's prediction, the collection of its selected "
+                      "segments' predictions (MultipleModels.html: \"The PMML standard does not specify a mechanism "
+                      "for returning more than one value per record scored\"; Targets.html: they transform \"the "
+                      "predicted value\"); they apply to its priors or defaultValue, which are the prediction when no "
+                      "selected segment predicts the target (P6.57, B135, decision (23d))");
       }
       declared_optype(tctx, t, false);
       enum_attr(tctx, t, "castInteger", {"round", "ceiling", "floor"});

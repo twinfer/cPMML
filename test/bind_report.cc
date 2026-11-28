@@ -1896,6 +1896,71 @@ void rule_cases() {
             "segment-targets-differ-message-average", rule + "\n    got: " + message);
     }
   }
+  // Design item P6.57 (decision (23c), B133): a MiningModel's own Target of
+  // one of its other targets applies to that target's prediction, so it is
+  // no longer W-TARGET-IGNORED (P6.50 choice (c)); a Target naming a field
+  // the MiningModel does not predict still is (P6.42 (16a)), and so is one
+  // the engine could not build (target_element_conflict), which stays
+  // unapplied so that the document loads. (B135, decision (23d)) a selectAll
+  // MiningModel's applied Target that transforms a predicted value gets
+  // W-TARGET-COLLECTION: its collections are not transformed.
+  {
+    const std::string dict = field("x", "double") + field("y", "double") + field("z", "double") + field("w", "double");
+    const auto seg = [](const std::string& target) {
+      return "<Segment><True/>" + regression(mf("x") + mf(target, "usageType=\"target\""), "", "s" + target) +
+             "</Segment>";
+    };
+    const auto mm = [&](const std::string& method, const std::string& targets) {
+      return pmml(dict, "<MiningModel functionName=\"regression\"><MiningSchema>" + mf("x") + mf("w") +
+                            mf("y", "usageType=\"target\"") + mf("z", "usageType=\"target\"") +
+                            "</MiningSchema>\n<Targets>" + targets +
+                            "</Targets>\n<Segmentation multipleModelMethod=\"" + method + "\">" + seg("y") + seg("z") +
+                            "</Segmentation></MiningModel>\n");
+    };
+    const std::string rule = "Targets.html: a Target describes the field it names (P6.57, decision (23c))";
+    for (const char* method : {"selectFirst", "modelChain"}) {
+      expect(std::string("mining-second-target-applied-") + method, rule,
+             mm(method, "<Target field=\"z\" rescaleFactor=\"2\"><TargetValue defaultValue=\"7\"/></Target>"), {});
+      expect(std::string("mining-both-targets-applied-") + method, rule,
+             mm(method, "<Target field=\"y\" rescaleFactor=\"2\"/><Target field=\"z\" rescaleConstant=\"1\"/>"), {});
+    }
+    expect("mining-target-of-input-ignored", rule, mm("selectFirst", "<Target field=\"w\" rescaleFactor=\"2\"/>"),
+           {"W-TARGET-IGNORED"});
+    expect("mining-second-target-malformed-ignored", rule,
+           mm("selectFirst", "<Target field=\"z\" castInteger=\"bogus\"/>"), {"E-ENUM", "W-TARGET-IGNORED"});
+    expect("mining-second-target-class-twice-ignored", rule,
+           mm("selectFirst",
+              "<Target field=\"z\"><TargetValue value=\"1\" priorProbability=\"0.5\"/>"
+              "<TargetValue value=\"1.0\" priorProbability=\"0.5\"/></Target>"),
+           {"W-TARGET-IGNORED"});
+    {
+      const Binder b(mm("selectFirst", "<Target field=\"z\" castInteger=\"bogus\"/>"));
+      std::string message;
+      for (const Diagnostic& d : b.diagnostics().all())
+        if (d.code == std::string_view("W-TARGET-IGNORED")) message = d.message;
+      check(message.find("describes the MiningModel's target \"z\", one after its first, but its Target's "
+                         "castInteger=\"bogus\" is not one of round, ceiling, floor") != std::string::npos,
+            "mining-second-target-ignored-message", rule + "\n    got: " + message);
+    }
+    const std::string crule = "MultipleModels.html selectAll: a collection is no predicted value (P6.57, B135)";
+    expect("target-collection-rescale", crule, mm("selectAll", "<Target field=\"y\" rescaleFactor=\"2\"/>"),
+           {"W-TARGET-COLLECTION"});
+    expect("target-collection-second-target", crule, mm("selectAll", "<Target field=\"z\" min=\"0\"/>"),
+           {"W-TARGET-COLLECTION"});
+    expect("target-collection-default-only", crule,
+           mm("selectAll", "<Target field=\"y\"><TargetValue defaultValue=\"7\"/></Target>"), {});
+    expect("target-collection-ignored-target", crule, mm("selectAll", "<Target field=\"w\" min=\"0\"/>"),
+           {"W-TARGET-IGNORED"});
+    expect(
+        "target-collection-display", crule,
+        pmml(field("x", "double") + field("c", "string", "categorical"),
+             "<MiningModel functionName=\"classification\"><MiningSchema>" + mf("x") + mf("c", "usageType=\"target\"") +
+                 "</MiningSchema>\n<Targets><Target field=\"c\"><TargetValue value=\"a\" displayValue=\"A\" "
+                 "priorProbability=\"1\"/></Target></Targets>\n<Segmentation multipleModelMethod=\"selectAll\">"
+                 "<Segment><True/>" +
+                 tree(mf("x"), "<True/>") + "</Segment></Segmentation></MiningModel>\n"),
+        {"W-TARGET-COLLECTION"});
+  }
 }
 
 // ---------------------------------------------------------------- Load mode (P2.1)

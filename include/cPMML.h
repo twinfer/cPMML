@@ -291,9 +291,13 @@ class CPMML_API Result {
    * segments whose target MiningField names it (selectAll: the collection
    * of their predictions, "[]" when no selected segment predicts it), so a
    * record whose deciding segment predicts another target gives the model's
-   * target no prediction from the segments: the MiningModel's own Target
-   * priors or TargetValue defaultValue then apply when present, otherwise
-   * it has none; every other model type predicts its first target only.
+   * target no prediction from the segments; the MiningModel's own Target of
+   * each target (the model's or another) applies to that target's
+   * prediction, and its priors or TargetValue defaultValue, when present,
+   * are the target's prediction when no segment predicts it (under
+   * selectAll the prior itself, "b" or "7.0", in place of "[]"), otherwise
+   * it has none ("[]" under selectAll); every other model type predicts its
+   * first target only.
    *
    * @code{.cpp}
    * cpmml::Result result = model.evaluate(sample);

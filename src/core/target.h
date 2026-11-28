@@ -338,6 +338,14 @@ class Target {
           if (default_value == nullptr) break;
           score.empty = false;
           score.double_score = transform(*default_value->default_value);
+        } else if (!score.double_score && InternalScore::is_collection(score.score)) [[unlikely]] {
+          // Design item P6.57 (B135): a selectAll MiningModel's prediction
+          // is the collection of its selected segments' predictions, no
+          // predicted value to transform (see InternalScore::is_collection);
+          // it read it as a number and failed every record with "the
+          // prediction "[-1.0]" is no number". The binder warns
+          // (W-TARGET-COLLECTION).
+          break;
         } else {
           score.double_score = transform(score.number());
         }
@@ -379,8 +387,10 @@ class Target {
         // score string representation must be updated accordingly
         {
           double value = 0;
-          if (!java::parse(predicted, value))
+          if (!java::parse(predicted, value)) {
+            if (InternalScore::is_collection(predicted)) return predicted;  // P6.57 (B135), as above
             throw cpmml::ParsingException("\"" + predicted + "\" is not a valid double");
+          }
           return java::double_text(transform(value));
         }
 
@@ -389,6 +399,22 @@ class Target {
     }
 
     return predicted;
+  }
+
+  // Whether this Target gives a prediction to a score that has none
+  // (operator()): a classification Target with a TargetValue priorProbability,
+  // a regression one with a TargetValue defaultValue (P6.36 rule, decision
+  // (20)). Design item P6.57: a selectAll MiningModel's empty collection is
+  // no prediction for such a Target (decision (23d)).
+  inline bool fills() const {
+    switch (mining_function.value) {
+      case MiningFunction::MiningFunctionType::CLASSIFICATION:
+        return top_prior() != nullptr;
+      case MiningFunction::MiningFunctionType::REGRESSION:
+        return find_default_value() != nullptr;
+      default:
+        return false;
+    }
   }
 
   // Whether `text`, a classification prediction after this Target, is a

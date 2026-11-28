@@ -12,6 +12,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/value.h"
@@ -121,6 +122,16 @@ class InternalScore {
     if (java::parse(text, parsed)) return parsed;
     return std::nullopt;
   }
+
+  // Design item P6.57 (B135): whether the prediction text `text` of a
+  // regression is a selectAll MiningModel's collection of its selected
+  // segments' predictions, "[" entries "]" (MultipleModelMethod::select_all,
+  // select_all_targets; MultipleModels.html: "The PMML standard does not
+  // specify a mechanism for returning more than one value per record
+  // scored"): every other regression prediction is a number, which Java
+  // never writes with a leading '['. Not meaningful for a class label (a
+  // class may be "[0,1)").
+  static bool is_collection(const std::string_view text) { return !text.empty() && text.front() == '['; }
 
   // The number of a prediction that is one (a regression's, a segment's in a
   // numeric ensemble). Where there is none the caller is wrong: no silent
