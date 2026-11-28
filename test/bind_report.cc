@@ -28,6 +28,7 @@
  *******************************************************************************/
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -1188,6 +1189,126 @@ void rule_cases() {
          pmml(kNum, regression(no_target, "<Targets><Target field=\"y\"/><Target rescaleFactor=\"2\"/></Targets>\n")),
          {"W-SCOPE-IMPLICIT", "W-TARGET-IGNORED"});
 
+  // Design item P6.60 (decision (25)): an applied Target whose TargetValues
+  // name one class twice is the engine's load error E-KEY-DUPLICATE (its
+  // Target constructor, core/target.h), and the report shows it, by the
+  // engine's rule (bind::target_classes_twice): the same text twice, two
+  // texts that read as one without their trailing blanks (DataDictionary.html:
+  // "Trailing blanks in categorical input values are not significant",
+  // decision (g); P6.28, D69), two texts of one value of a non-string target
+  // ("1" and "1.0", §3.4 K1; "-0" and "0", (12u); NaN twice, (7a); P6.39,
+  // D84). Targets.html: "The attribute priorProbability specifies a default
+  // probability for the corresponding target category". A Target the model
+  // does not apply (W-TARGET-IGNORED) is not built, and keeps that warning
+  // alone.
+  {
+    const std::string rule = "Targets.html: priorProbability \"specifies a default probability for the "
+                             "corresponding target category\" (P6.39, D84; P6.60, decision (25))";
+    const auto tv = [](const std::string& value, const std::string& extra = "priorProbability=\"0.5\"") {
+      return "<TargetValue" + (value.empty() ? std::string() : " value=\"" + value + "\"") + " " + extra + "/>";
+    };
+    const auto c_target = [&](const std::string& values, const std::string& field = " field=\"c\"") {
+      return tree(kTree, "<True/>", "<Targets><Target" + field + ">" + values + "</Target></Targets>\n");
+    };
+    const auto y_target = [&](const std::string& values, const std::string& dictionary = kNum) {
+      return pmml(dictionary, regression(kMining, "<Targets><Target field=\"y\">" + values + "</Target></Targets>\n"));
+    };
+    expect("target-class-twice-same-text", rule, pmml(kNum, c_target(tv("a") + tv("a"))), {"E-KEY-DUPLICATE"});
+    expect("target-class-twice-without-field", rule, pmml(kNum, c_target(tv("a") + tv("a"), "")),
+           {"E-KEY-DUPLICATE"});
+    expect("target-class-twice-merged-blanks", rule, pmml(kNum, c_target(tv("a") + tv("b") + tv("a "))),
+           {"W-CATEGORY-TRAILING-BLANKS", "E-KEY-DUPLICATE"});
+    // The target's own Values "a" and "a " keep two classes (P6.6b distinct
+    // guard), so the TargetValues "a" and "a " do not merge.
+    expect("target-class-blanks-kept-by-values", rule,
+           pmml(kNum + field("k", "string", "categorical", "<Value value=\"a\"/><Value value=\"a \"/>"),
+                "<TreeModel functionName=\"classification\"><MiningSchema>" + mf("x") +
+                    mf("k", "usageType=\"target\"") + "</MiningSchema><Targets><Target field=\"k\">" + tv("a") +
+                    tv("a ") + "</Target></Targets><Node score=\"a\"><True/></Node></TreeModel>\n"),
+           {"W-CATEGORY-TRAILING-BLANKS", "W-CATEGORY-TRAILING-BLANKS"});
+    expect("target-class-string-numeric-texts", rule, pmml(kNum, c_target(tv("1") + tv("1.0"))), {});
+    expect("target-class-twice-k1", rule, y_target(tv("1") + tv("1.0")), {"E-KEY-DUPLICATE"});
+    expect("target-class-twice-zero", rule, y_target(tv("-0") + tv("0")), {"E-KEY-DUPLICATE"});
+    expect("target-class-twice-nan", rule, y_target(tv("NaN") + tv("NaN")), {"E-KEY-DUPLICATE"});
+    expect("target-class-twice-float", rule,
+           y_target(tv("1") + tv("1.00000001"), field("x", "double") + field("i", "integer") +
+                                                     field("s", "string", "categorical") +
+                                                     field("b", "boolean", "categorical") + field("y", "float")),
+           {"E-KEY-DUPLICATE"});
+    expect("target-class-distinct-double", rule, y_target(tv("1") + tv("1.5")), {});
+    // TargetValues without a value name no class.
+    expect("target-defaults-without-value", rule,
+           y_target(tv("", "defaultValue=\"1\"") + tv("", "defaultValue=\"2\"")), {});
+    expect("target-class-twice-ignored", rule,
+           pmml(kNum, regression(kMining, "<Targets><Target field=\"x\">" + tv("1") + tv("1.0") +
+                                              "</Target></Targets>\n")),
+           {"W-TARGET-IGNORED"});
+    expect("target-class-twice-ignored-second", rule,
+           pmml(kNum, regression(kMining, "<Targets><Target field=\"y\">" + tv("1") + "</Target><Target field=\"x\">" +
+                                              tv("1") + tv("1.0") + "</Target></Targets>\n")),
+           {"W-TARGET-IGNORED"});
+    // A TimeSeriesModel, an AnomalyDetectionModel and a TextModel never read
+    // their Targets (the engine builds no Target for them: they are no
+    // InternalModel), so they load with a class listed twice and the report
+    // shows nothing for it; an AnomalyDetectionModel's inner model is an
+    // InternalModel, and its Target is checked.
+    const std::string twice = "<Targets><Target field=\"t\">" + tv("1") + tv("1") + "</Target></Targets>\n";
+    expect("target-class-twice-timeseries", rule,
+           pmml(field("t", "double"),
+                "<TimeSeriesModel functionName=\"timeSeries\" bestFit=\"ARIMA\"><MiningSchema>" +
+                    mf("t", "usageType=\"target\"") + "</MiningSchema>" + twice +
+                    "<TimeSeries usage=\"original\"><TimeValue index=\"0\" value=\"20.0\"/></TimeSeries>"
+                    "<ARIMA constantTerm=\"0\" predictionMethod=\"conditionalLeastSquares\"><NonseasonalComponent "
+                    "p=\"1\" d=\"0\" q=\"0\"><AR><Array n=\"1\" type=\"real\">0.5</Array></AR></NonseasonalComponent>"
+                    "</ARIMA></TimeSeriesModel>\n"),
+           {});
+    const auto anomaly = [&](const std::string& outer, const std::string& inner) {
+      return pmml(field("x", "double") + field("t", "double"),
+                  "<AnomalyDetectionModel algorithmType=\"iforest\" sampleDataSize=\"3\" functionName=\"regression\">"
+                  "<MiningSchema>" +
+                      mf("x") + mf("t", "usageType=\"predicted\"") + "</MiningSchema>" + outer +
+                      "<TreeModel functionName=\"regression\"><MiningSchema>" + mf("x") +
+                      mf("t", "usageType=\"predicted\"") + "</MiningSchema>" + inner +
+                      "<Node score=\"1\"><True/></Node></TreeModel></AnomalyDetectionModel>\n");
+    };
+    expect("target-class-twice-anomaly", rule, anomaly(twice, ""), {});
+    expect("target-class-twice-anomaly-inner", rule, anomaly("", twice), {"E-KEY-DUPLICATE"});
+    expect("target-class-twice-text", rule,
+           pmml(field("r", "string", "categorical") +
+                    field("t", "string", "categorical", "<Value value=\"p\"/><Value value=\"n\"/>"),
+                "<TextModel functionName=\"classification\" numberOfTerms=\"2\" numberOfDocuments=\"2\"><MiningSchema>" +
+                    mf("r") + mf("t", "usageType=\"predicted\"") + "</MiningSchema>" + twice +
+                    "<TextDictionary><Array n=\"2\" type=\"string\">good bad</Array></TextDictionary><TextCorpus>"
+                    "<TextDocument id=\"1\" name=\"p\"/><TextDocument id=\"2\" name=\"n\"/></TextCorpus>"
+                    "<DocumentTermMatrix><Matrix nbRows=\"2\" nbCols=\"2\"><MatCell row=\"1\" col=\"1\">1.0</MatCell>"
+                    "<MatCell row=\"2\" col=\"2\">1.0</MatCell></Matrix></DocumentTermMatrix>"
+                    "<TextModelNormalization localTermWeights=\"termFrequency\" documentNormalization=\"cosine\"/>"
+                    "<TextModelSimiliarity similarityType=\"cosine\"/><ClassLabels><Array n=\"2\" type=\"string\">p n"
+                    "</Array></ClassLabels></TextModel>\n"),
+           {"U-ELEMENT"});  // ClassLabels: no binder rule yet
+    // The engine's message, at the later TargetValue's line.
+    for (const auto& [doc, text, line] :
+         std::vector<std::tuple<std::string, std::string, std::uint32_t>>{
+             {pmml(kNum, c_target(tv("a") + "\n" + tv("b") + "\n" + tv("a"))),
+              "Targets: Target \"c\" TargetValues 1 and 3 name class \"a\" twice (Targets.html: \"The attribute "
+              "priorProbability specifies a default probability for the corresponding target category\"; one entry "
+              "per class: P6.39, D84)",
+              16},
+             {y_target(tv("4") + "\n" + tv("4.0")),
+              "Targets: Target \"y\" TargetValues 1 and 2 name class \"4\" twice (written \"4\" and \"4.0\")", 15},
+             {pmml(kNum, c_target(tv("a") + "\n" + tv("a "))),
+              "TargetValue \"a \" and \"a\" of the TargetValues of a Target are one class of the categorical string "
+              "target once read without their trailing blanks",
+              15}}) {
+      const Binder b(doc);
+      bool found = false;
+      for (const Diagnostic& d : b.diagnostics().all())
+        if (d.code == "E-KEY-DUPLICATE" && d.line == line && d.message.find(text) != std::string::npos) found = true;
+      check(found, "target-class-twice-message", rule + "\n    want line " + std::to_string(line) + ": " + text + "\n" +
+                                                     dump(b));
+    }
+  }
+
   // P6.48 (decision (19a), D94): the target an OutputField is about
   // (bind::output_field_target, the engine's too). Output.html: "If present,
   // the attribute targetField must refer either to a MiningField of usage
@@ -1995,11 +2116,25 @@ void rule_cases() {
     for (const char* f : {"y", "z"})
       expect(std::string("mining-target-min-malformed-") + f, frule,
              mm("selectFirst", std::string("<Target field=\"") + f + "\" min=\"abc\"/>"), {"E-ATTRIBUTE-MALFORMED"});
-    expect("mining-second-target-class-twice-applied", frule,
+    // P6.60 (decision (25)): the engine refuses it (E-KEY-DUPLICATE, (24c)),
+    // and the report shows it, as for the model target's Target; a Target of
+    // a field the MiningModel does not predict is not built.
+    for (const char* f : {"y", "z"})
+      expect(std::string("mining-target-class-twice-applied-") + f, frule,
+             mm("selectFirst",
+                std::string("<Target field=\"") + f + "\"><TargetValue value=\"1\" priorProbability=\"0.5\"/>"
+                "<TargetValue value=\"1.0\" priorProbability=\"0.5\"/></Target>"),
+             {"E-KEY-DUPLICATE"});
+    expect("mining-second-target-zero-twice-applied", frule,
+           mm("modelChain",
+              "<Target field=\"z\"><TargetValue value=\"0\" priorProbability=\"0.5\"/>"
+              "<TargetValue value=\"-0.0\" priorProbability=\"0.5\"/></Target>"),
+           {"E-KEY-DUPLICATE"});
+    expect("mining-ignored-target-class-twice", frule,
            mm("selectFirst",
-              "<Target field=\"z\"><TargetValue value=\"1\" priorProbability=\"0.5\"/>"
+              "<Target field=\"w\"><TargetValue value=\"1\" priorProbability=\"0.5\"/>"
               "<TargetValue value=\"1.0\" priorProbability=\"0.5\"/></Target>"),
-           {});
+           {"W-TARGET-IGNORED"});
     const std::string crule = "MultipleModels.html selectAll: a collection is no predicted value (P6.57, B135)";
     expect("target-collection-rescale", crule, mm("selectAll", "<Target field=\"y\" rescaleFactor=\"2\"/>"),
            {"W-TARGET-COLLECTION"});

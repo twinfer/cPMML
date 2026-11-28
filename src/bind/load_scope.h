@@ -663,13 +663,8 @@ inline std::string output_category_text(const XmlNode& output_field, std::string
 // require_one_entry_per_class's (P6.39, D84), which each table also calls.
 [[noreturn]] [[gnu::cold]] inline void throw_merged_target_classes(const XmlNode& node, std::string_view written,
                                                                    std::string_view other, std::string_view table) {
-  throw cpmml::ParsingException(std::string(code::kKeyDuplicate) + ": " + node.name() + " " +
-                                detail::quoted_escaped(written) + " and " + detail::quoted_escaped(other) + " of " +
-                                std::string(table) +
-                                " are one class of the categorical string target once read without their trailing "
-                                "blanks (DataDictionary.html: \"Trailing blanks in categorical input values are not "
-                                "significant\"; Transformations.html: \"it is an error if the table entries used for "
-                                "matching are not unique\"; P6.28, D69)");
+  throw cpmml::ParsingException(std::string(code::kKeyDuplicate) + ": " +
+                                merged_target_classes_message(node.name(), written, other, table));
 }
 
 // The check over `nodes`, the table's elements, whose `attribute` (absent:
@@ -739,13 +734,8 @@ inline bool same_target_class(std::string_view a, std::string_view b, const Data
                                                          std::string_view first, std::string_view second,
                                                          std::string_view of, std::string_view basis,
                                                          std::string_view rule) {
-  throw cpmml::ParsingException(
-      std::string(code::kKeyDuplicate) + ": " + entries + " name " + std::string(noun) + " " +
-      detail::quoted_escaped(first) + std::string(of) + " twice" +
-      (first == second
-           ? std::string()
-           : " (written " + detail::quoted_escaped(first) + " and " + detail::quoted_escaped(second) + ")") +
-      " (" + std::string(basis) + "; " + std::string(rule) + ")");
+  throw cpmml::ParsingException(std::string(code::kKeyDuplicate) + ": " +
+                                entry_twice_message(entries, noun, first, second, of, basis, rule));
 }
 
 [[noreturn]] [[gnu::cold]] inline void throw_class_twice(std::string_view model, const std::string& table,
@@ -763,6 +753,28 @@ inline void require_one_entry_per_class(const Entries& entries, TextOf text_of, 
       const std::string_view a = text_of(entries[i]), b = text_of(entries[j]);
       if (same_target_class(a, b, target)) throw_class_twice(model, table(), i, j, a, b, basis);
     }
+}
+
+// Design item P6.60 (decision (25)): the TargetValues of the Target `node`,
+// already read by the model as `read` (TargetValue::value, target_category_text),
+// name each class once, by binder.h target_classes_twice, the rule the
+// binder's report applies too (Binder::report_target_classes_twice); `type`
+// is the target's (MiningSchema::target), `target` the name the message gives
+// the Target. A load error, E-KEY-DUPLICATE. It replaces the two checks the
+// Target constructor made (require_distinct_target_classes over the
+// TargetValues, P6.28; require_one_entry_per_class, P6.39), whose order and
+// messages it keeps.
+template <typename TargetValues>
+inline void require_one_target_value_per_class(const XmlNode& node, const TargetValues& target_values,
+                                               const DataType& type, std::string_view target) {
+  std::vector<std::string_view> written, read;
+  written.reserve(target_values.size());
+  read.reserve(target_values.size());
+  for (pugi::xml_node tv : node.xml().children("TargetValue")) written.emplace_back(tv.attribute("value").value());
+  for (const auto& tv : target_values) read.emplace_back(tv.value);
+  if (written.size() != read.size()) throw std::logic_error("require_one_target_value_per_class: TargetValues differ");
+  if (const auto twice = target_classes_twice(written, read, type_id(type), target))
+    throw cpmml::ParsingException(std::string(code::kKeyDuplicate) + ": " + twice->message);
 }
 
 // ---------------------------------------------------------------- document text (P2.2)

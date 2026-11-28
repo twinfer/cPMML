@@ -198,12 +198,8 @@ class TargetValue {
   static std::vector<TargetValue> to_targetvalues(std::vector<XmlNode> nodes) {
     std::vector<TargetValue> result;
     for (const auto& node : nodes) result.push_back(TargetValue(node));
-    // P6.28: two TargetValues of a Target whose value reads as one class are
-    // a load error (bind/load_scope.h require_distinct_target_classes).
-    if (!nodes.empty())
-      cpmml::bind::require_distinct_target_classes(nodes, "value", "the TargetValues of a Target",
-                                                   nodes.front().xml().parent().attribute("field").value());
-
+    // Two TargetValues of one class are a load error, checked by the Target
+    // (bind/load_scope.h require_one_target_value_per_class; P6.28, P6.39, P6.60).
     return result;
   }
 };
@@ -248,20 +244,15 @@ class Target {
         target_values(TargetValue::to_targetvalues(node.get_childs("TargetValue"))),
         category(mining_schema.target.datatype),
         target_name(has_field_name ? field_name : mining_schema.target.name) {
-    // P6.39 (B106, D84): one TargetValue per class (bind/load_scope.h
-    // require_one_entry_per_class), by the identity `category` compares the
-    // classes with (the model's target type). A prior is one class's
-    // probability: two TargetValues of one class gave it the last prior while
-    // the others kept theirs, so the priors did not sum to 1. A TargetValue
-    // without a value (a continuous target's defaultValue) names no class.
-    std::vector<const TargetValue*> named;
-    for (const auto& tv : target_values)
-      if (!tv.value.empty()) named.push_back(&tv);
-    cpmml::bind::require_one_entry_per_class(
-        named, [](const TargetValue* tv) { return std::string_view(tv->value); }, mining_schema.target.datatype,
-        "Targets", [&] { return "Target " + cpmml::bind::detail::quoted_escaped(target_name) + " TargetValues"; },
-        "Targets.html: \"The attribute priorProbability specifies a default probability for the corresponding "
-        "target category\"");
+    // P6.39 (B106, D84): one TargetValue per class, by the identity
+    // `category` compares the classes with (the model's target type); P6.28
+    // (D69): two texts that read as one class without their trailing blanks
+    // too. A prior is one class's probability: two TargetValues of one class
+    // gave it the last prior while the others kept theirs, so the priors did
+    // not sum to 1. A TargetValue without a value (a continuous target's
+    // defaultValue) names no class. Design item P6.60 (decision (25)): one
+    // rule with the binder's report (bind/binder.h target_classes_twice).
+    cpmml::bind::require_one_target_value_per_class(node, target_values, mining_schema.target.datatype, target_name);
   }
 
   // When the model produced no prediction, Targets supply one: the class with

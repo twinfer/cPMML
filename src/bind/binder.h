@@ -645,6 +645,100 @@ inline bool same_class_value(std::string_view a, std::string_view b, const std::
   return x == y;
 }
 
+// The messages of two E-KEY-DUPLICATE load errors, one definition for the
+// engine (load_scope.h throw_merged_target_classes, throw_entry_twice) and
+// the binder's report (Binder::report_target_classes_twice, P6.60).
+//
+// Two class texts `written` and `other`, the first of the element `element`,
+// of the table `table` that are one class once read without their trailing
+// blanks (P6.28, D69).
+inline std::string merged_target_classes_message(std::string_view element, std::string_view written,
+                                                 std::string_view other, std::string_view table) {
+  return std::string(element) + " " + detail::quoted_escaped(written) + " and " + detail::quoted_escaped(other) +
+         " of " + std::string(table) +
+         " are one class of the categorical string target once read without their trailing blanks "
+         "(DataDictionary.html: \"Trailing blanks in categorical input values are not significant\"; "
+         "Transformations.html: \"it is an error if the table entries used for matching are not unique\"; P6.28, "
+         "D69)";
+}
+
+// Two entries `entries` ("RegressionModel: RegressionTables 1 and 2") that
+// name one `noun` ("class", "value"), written `first` and `second`; `of` the
+// field when the message names it, `basis` the spec text, `rule` the design
+// rule (P6.39, P6.40).
+inline std::string entry_twice_message(const std::string& entries, std::string_view noun, std::string_view first,
+                                       std::string_view second, std::string_view of, std::string_view basis,
+                                       std::string_view rule) {
+  return entries + " name " + std::string(noun) + " " + detail::quoted_escaped(first) + std::string(of) + " twice" +
+         (first == second
+              ? std::string()
+              : " (written " + detail::quoted_escaped(first) + " and " + detail::quoted_escaped(second) + ")") +
+         " (" + std::string(basis) + "; " + std::string(rule) + ")";
+}
+
+// Design item P6.60 (decision (25)): the one rule by which the TargetValues
+// of a Target the model applies name a class twice, called by the engine's
+// Target constructor (load_scope.h require_one_target_value_per_class,
+// core/target.h), which refuses the document, and by the binder's report
+// (Binder::report_target_classes_twice), which shows that load error. Before
+// P6.60 the report showed none: the engine had the rule alone.
+//
+// `written[k]` is the value attribute of the Target's k-th TargetValue as
+// the document writes it (absent: the empty text), `read[k]` that text as
+// the model reads it (target_category_text: without its trailing blanks for
+// a categorical string target, P6.28). `type` is the target type the
+// classes are compared by (same_class_value: decision (12u) one zero, §3.4
+// K1 "1" and "1.0", (7a) NaN is one class) and `target` the name the
+// message gives the Target. Two rules, in the order the engine always
+// applied them:
+//  1. two texts written differently that read as one text (`a` and `a `):
+//     DataDictionary.html "Trailing blanks in categorical input values are
+//     not significant", decision (g); P6.28's distinct guard (D69);
+//  2. two TargetValues with a value that name one class: Targets.html "The
+//     attribute priorProbability specifies a default probability for the
+//     corresponding target category" (P6.39, D84; (16d), (24c)).
+// Returns the load error's message (after "E-KEY-DUPLICATE: ") and the
+// index of the later TargetValue, or nullopt. No allocation unless a pair
+// is found.
+struct TargetClassesTwice {
+  std::size_t later = 0;
+  std::string message;
+};
+inline std::optional<TargetClassesTwice> target_classes_twice(const std::vector<std::string_view>& written,
+                                                              const std::vector<std::string_view>& read,
+                                                              const std::optional<TypeId> type,
+                                                              std::string_view target) {
+  // Rule 1 needs a text the model reads otherwise than written.
+  bool blanks = false;
+  for (std::size_t k = 0; k < written.size() && !blanks; k++) blanks = written[k].size() != read[k].size();
+  for (std::size_t i = 0; blanks && i < written.size(); i++)
+    for (std::size_t j = 0; j < i; j++)
+      if (read[i] == read[j] && written[i] != written[j])
+        return TargetClassesTwice{
+            i, merged_target_classes_message("TargetValue", written[i], written[j], "the TargetValues of a Target")};
+  // Rule 2 counts the TargetValues with a value (a continuous target's
+  // defaultValue names no class), numbered among themselves.
+  std::size_t nj = 0;
+  for (std::size_t j = 0; j < read.size(); j++) {
+    if (read[j].empty()) continue;
+    std::size_t ni = 0;
+    for (std::size_t i = 0; i < j; i++) {
+      if (read[i].empty()) continue;
+      if (same_class_value(read[i], read[j], type))
+        return TargetClassesTwice{
+            j, entry_twice_message("Targets: Target " + detail::quoted_escaped(target) + " TargetValues " +
+                                       std::to_string(ni + 1) + " and " + std::to_string(nj + 1),
+                                   "class", read[i], read[j], "",
+                                   "Targets.html: \"The attribute priorProbability specifies a default probability "
+                                   "for the corresponding target category\"",
+                                   "one entry per class: P6.39, D84")};
+      ni++;
+    }
+    nj++;
+  }
+  return std::nullopt;
+}
+
 // The Target element of the model element `model` that applies to its
 // prediction, or an empty node. Targets.html: "The attribute field must refer
 // to a name of a DataField or DerivedField. It can be absent when the model
@@ -4031,7 +4125,87 @@ class Binder {
           if (c.type() == pugi::node_element && std::string_view(c.name()) != "Extension")
             note_unsupported(tctx, c, "TargetValue content");
       }
+      // P6.60 (decision (25)): the engine refuses an applied Target that
+      // names a class twice; the report shows that load error (Load mode
+      // leaves it to the engine's Target constructor).
+      // Only a model the engine builds a Target for (builds_target): a
+      // TimeSeriesModel, AnomalyDetectionModel or TextModel never reads its
+      // Targets, so it loads whatever they list.
+      if (mode_ == Mode::Report && builds_target(m) && (t == applied || mining_applied))
+        report_target_classes_twice(tctx, m, t, t == applied);
     }
+  }
+
+  // Whether the engine builds the Target of the model element of `s`
+  // (InternalModel::get_target, core/internal_model.h, the base of every
+  // model the engine loads but these three): a TimeSeriesModel
+  // (timeseriesmodel.h), an AnomalyDetectionModel (anomalydetectionevaluator.h,
+  // whose inner model is a model element of its own, bound in its own scope)
+  // and a TextModel (textmodel.h) never read their Targets element (P6.60).
+  static bool builds_target(const Scope& s) {
+    return !detail::one_of(s.element.name(), {"TimeSeriesModel", "AnomalyDetectionModel", "TextModel"});
+  }
+
+  // Design item P6.60 (decision (25)): E-KEY-DUPLICATE in the report for the
+  // Target `t` of the model `m` that the engine applies (`model_target`: to
+  // the model's target, applied_target; else to the MiningModel's other
+  // target it names, other_target_applies) when its TargetValues name a class
+  // twice, by the engine's rule (target_classes_twice, called by the Target
+  // constructor through load_scope.h require_one_target_value_per_class) over
+  // the inputs the engine gives it:
+  //  - each value as TargetValue reads it (load_scope.h target_category_text:
+  //    target_class_text of target_of(the TargetValue, Target@field) for a
+  //    text with a trailing blank; a text that reads as the empty string is
+  //    the engine's E-VALUE-MALFORMED, raised before, so no check);
+  //  - the type the engine compares by: the model target's Target, the
+  //    DataField of the model's target MiningField (MiningSchema::target),
+  //    else string, the type of an empty MiningField; another target's, its
+  //    DataField's, else its MiningField's type (the slot,
+  //    MiningModel::bind_other_targets), else string for classification and
+  //    double for regression;
+  //  - the name: Target@field, else the model target's when it is a DataField
+  //    (MiningSchema::target's name), else empty.
+  // The message is the engine's, at the line of the later TargetValue.
+  void report_target_classes_twice(const Ctx& tctx, const Scope& m, pugi::xml_node t, const bool model_target) {
+    const auto field = attr(t, "field");
+    const std::string_view field_name = field ? *field : std::string_view();
+    std::vector<pugi::xml_node> nodes;
+    std::vector<std::string> texts;
+    for (pugi::xml_node tv : t.children("TargetValue")) {
+      const std::string_view w = tv.attribute("value").value();
+      std::string r(w);
+      if (lexical::has_trailing_blank(w)) {
+        r = target_class_text(target_of(tv, field_name), r);
+        if (r.empty()) return;  // the engine's E-VALUE-MALFORMED (throw_blank_target_class)
+      }
+      nodes.push_back(tv);
+      texts.push_back(std::move(r));
+    }
+    std::vector<std::string_view> written, read;
+    for (std::size_t k = 0; k < nodes.size(); k++) {
+      written.emplace_back(nodes[k].attribute("value").value());
+      read.emplace_back(texts[k]);
+    }
+    const auto data_field = [&](std::string_view name) -> const Binding* {
+      const auto it = document_->data_fields.find(name);
+      return it == document_->data_fields.end() ? nullptr : it->second;
+    };
+    std::optional<TypeId> type = TypeId::String;
+    std::string name(field_name);
+    if (model_target) {
+      const std::string_view target = target_mining_field(m.element.child("MiningSchema")).attribute("name").value();
+      const Binding* d = target.empty() ? nullptr : data_field(target);
+      if (d) type = d->type.type;
+      if (!field) name = d ? std::string(target) : std::string();
+    } else if (const Binding* d = data_field(field_name)) {
+      type = d->type.type;
+    } else if (const auto mf = m.mining.find(field_name); mf != m.mining.end() && mf->second) {
+      type = mf->second->type.type;
+    } else if (std::string_view(m.element.attribute("functionName").value()) != "classification") {
+      type = TypeId::Double;
+    }
+    if (const auto twice = target_classes_twice(written, read, type, name))
+      error(code::kKeyDuplicate, tctx, nodes[twice->later], twice->message);
   }
 
   void bind_segmentation(Ctx& ctx, pugi::xml_node seg, Scope& m, std::size_t model_index) {
