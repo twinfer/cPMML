@@ -244,6 +244,15 @@ inline constexpr std::string_view kTargetIgnored = "W-TARGET-IGNORED";
 // and defaultValue apply to an empty collection (decision (23d)). A warning:
 // such documents load.
 inline constexpr std::string_view kTargetCollection = "W-TARGET-COLLECTION";
+// An unprefixed attribute of a Target that pmml-4-4.xsd does not declare
+// there (design item P6.58, decision (23b), B131): the schema declares
+// field, optype, castInteger, min, max, rescaleConstant and rescaleFactor
+// only. The attribute is not read (JPMML 1.7.7 alike); defaultValue,
+// priorProbability and displayValue are TargetValue's, and the message says
+// so. A prefixed attribute is never a PMML attribute (P6.49 choice (f)) and
+// xmlns is a namespace declaration: neither is warned about. A warning: such
+// documents load.
+inline constexpr std::string_view kTargetAttributeUndeclared = "W-TARGET-ATTRIBUTE-UNDECLARED";
 // An OutputField reading a prediction (any feature but transformedValue and
 // decision) without targetField in a model with two or more target
 // MiningFields (design item P6.48, decision (19b)(4)). Output.html:

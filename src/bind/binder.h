@@ -3889,6 +3889,25 @@ class Binder {
       }
       Ctx tctx = ctx;
       tctx.set_where(t);
+      // P6.58 (decision (23b), B131): pmml-4-4.xsd declares on Target the
+      // attributes field, optype, castInteger, min, max, rescaleConstant and
+      // rescaleFactor; any other unprefixed one is not read. Namespaces in
+      // XML 1.0 §6.2: "The namespace name for an unprefixed attribute name
+      // always has no value", so a prefixed attribute is none of Target's
+      // (P6.49 choice (f)); xmlns declares a namespace (§3). Neither warns.
+      for (pugi::xml_attribute a : t.attributes()) {
+        const std::string_view n = a.name();
+        if (n == "xmlns" || n.find(':') != std::string_view::npos ||
+            detail::one_of(n, {"field", "optype", "castInteger", "min", "max", "rescaleConstant", "rescaleFactor"}))
+          continue;
+        const bool target_value = detail::one_of(n, {"defaultValue", "priorProbability", "displayValue"});
+        warning(code::kTargetAttributeUndeclared, tctx, t,
+                "its attribute " + std::string(n) + "=" + detail::quoted_escaped(a.value()) +
+                    " is not an attribute of Target (pmml-4-4.xsd declares field, optype, castInteger, min, max, "
+                    "rescaleConstant and rescaleFactor)" +
+                    (target_value ? "; " + std::string(n) + " is an attribute of TargetValue" : std::string()) +
+                    ": it is not read (P6.58, B131)");
+      }
       // Targets.html: Target@field names the target; absent, the model's
       // single target.
       const Binding* field = nullptr;

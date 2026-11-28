@@ -1,6 +1,6 @@
 # Binder report-mode baseline (test/bind_report.cc, docs/design/typed-core.md §3.7).
 # Regenerate with: bind_report.exe <source-dir> --update
-# documents: 743
+# documents: 748
 # E-REQUIRED: 1
 # E-SCOPE-UNRESOLVED: 1
 # E-TYPE-PARAM: 5
@@ -24,6 +24,7 @@
 # W-SCOPE-FLAT: 1
 # W-SCOPE-IMPLICIT: 10
 # W-SLOT-WIDENED: 7
+# W-TARGET-ATTRIBUTE-UNDECLARED: 3
 # W-TARGET-COLLECTION: 1
 # W-TARGET-IGNORED: 8
 # W-TEXT-WIDENED: 37
@@ -497,6 +498,9 @@ test/data/model/fix_string_normcontinuous.zip:10	E-TYPE-PARAM	1		NormContinuous 
 test/data/model/fix_string_numericpredictor.zip:16	E-TYPE-PARAM	1	RegressionModel	NumericPredictor "s": field "s" is string; NumericPredictor reads a number (Regression.html: "Defines a numeric independent variable")
 test/data/model/fix_string_predictorterm.zip:17	E-TYPE-PARAM	1	RegressionModel	FieldRef "s": field "s" is string; PredictorTerm multiplies numbers (Regression.html: "The type of all fields referenced within PredictorTerm must be continuous")
 test/data/model/fix_string_sum_avg.zip:10	W-CAST-LOSSY	1		DerivedField "ff": declares float over an expression of type double: the value is rounded to float (§2.6)
+test/data/model/fix_target_attribute_undeclared.zip:17	W-TARGET-ATTRIBUTE-UNDECLARED	1	RegressionModel	Target "y": its attribute defaultValue="99" is not an attribute of Target (pmml-4-4.xsd declares field, optype, castInteger, min, max, rescaleConstant and rescaleFactor); defaultValue is an attribute of TargetValue: it is not read (P6.58, B131)
+test/data/model/fix_target_attribute_undeclared.zip:17	W-TARGET-ATTRIBUTE-UNDECLARED	1	RegressionModel	Target "y": its attribute displayValue="q" is not an attribute of Target (pmml-4-4.xsd declares field, optype, castInteger, min, max, rescaleConstant and rescaleFactor); displayValue is an attribute of TargetValue: it is not read (P6.58, B131)
+test/data/model/fix_target_attribute_undeclared.zip:17	W-TARGET-ATTRIBUTE-UNDECLARED	1	RegressionModel	Target "y": its attribute priorProbability="0.5" is not an attribute of Target (pmml-4-4.xsd declares field, optype, castInteger, min, max, rescaleConstant and rescaleFactor); priorProbability is an attribute of TargetValue: it is not read (P6.58, B131)
 test/data/model/fix_target_castinteger_round_half_up.zip:16	W-CAST-NARROWING	1	RegressionModel	OutputField "pv": declares integer over the predicted value of type double: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_target_category_trailing_blanks_collision.zip:6	W-CATEGORY-TRAILING-BLANKS	1	RegressionModel	Value in DataField "y": Value@value="a " of categorical string field "y" has trailing blanks (DataDictionary.html: "categorical values in PMML must not have trailing blanks"); it is read as "a", as the input is, unless its table already has that key (P6.6b, D62)
 test/data/model/fix_target_category_trailing_blanks_collision.zip:13	W-CATEGORY-TRAILING-BLANKS	1	RegressionModel	OutputField "p2": OutputField@value="a " names a class of categorical string target "y" and has trailing blanks (DataDictionary.html: "categorical values in PMML must not have trailing blanks"); it is read as "a ", the target's Values having a class of its text without them (P6.28, D69)

@@ -1961,6 +1961,56 @@ void rule_cases() {
                  tree(mf("x"), "<True/>") + "</Segment></Segmentation></MiningModel>\n"),
         {"W-TARGET-COLLECTION"});
   }
+  // Design item P6.58 (decision (23b), B131): an unprefixed attribute that
+  // pmml-4-4.xsd does not declare on Target (it declares field, optype,
+  // castInteger, min, max, rescaleConstant, rescaleFactor) gets
+  // W-TARGET-ATTRIBUTE-UNDECLARED, one per attribute; a prefixed attribute
+  // (never a PMML attribute, P6.49 choice (f)) and xmlns do not. Limited to
+  // Target: TargetValue and Targets are not checked.
+  {
+    const auto doc = [](const std::string& target) {
+      return pmml(field("x", "double") + field("y", "double"),
+                  regression(mf("x") + mf("y", "usageType=\"target\""), "<Targets>" + target + "</Targets>\n"));
+    };
+    const std::string rule =
+        "pmml-4-4.xsd Target: field, optype, castInteger, min, max, rescaleConstant, "
+        "rescaleFactor (P6.58, B131)";
+    const std::string all = "W-TARGET-ATTRIBUTE-UNDECLARED";
+    expect("target-attribute-declared", rule,
+           doc("<Target field=\"y\" optype=\"continuous\" castInteger=\"round\" min=\"0\" max=\"9\" "
+               "rescaleConstant=\"1\" rescaleFactor=\"2\"/>"),
+           {});
+    expect("target-attribute-default-value", rule, doc("<Target field=\"y\" defaultValue=\"99\"/>"), {all});
+    expect("target-attribute-three", rule,
+           doc("<Target field=\"y\" defaultValue=\"99\" priorProbability=\"0.5\" displayValue=\"q\"/>"),
+           {all, all, all});
+    expect("target-attribute-other", rule, doc("<Target field=\"y\" scale=\"2\"/>"), {all});
+    expect("target-attribute-prefixed", rule,
+           doc("<Target xmlns:e=\"urn:e\" field=\"y\" e:defaultValue=\"99\" e:note=\"n\"/>"), {});
+    expect("target-attribute-xmlns", rule, doc("<Target xmlns=\"http://www.dmg.org/PMML-4_4\" field=\"y\"/>"), {});
+    expect("target-attribute-target-value-unchecked", rule,
+           doc("<Target field=\"y\"><TargetValue defaultValue=\"7\" note=\"n\"/></Target>"), {});
+    expect("target-attribute-targets-unchecked", rule,
+           pmml(field("x", "double") + field("y", "double"),
+                regression(mf("x") + mf("y", "usageType=\"target\""),
+                           "<Targets note=\"n\"><Target field=\"y\"/></Targets>\n")),
+           {});
+    expect("target-attribute-ignored-target", rule, doc("<Target field=\"x\" defaultValue=\"1\"/>"),
+           {"W-TARGET-IGNORED", all});
+    {
+      const Binder b(doc("<Target field=\"y\" defaultValue=\"99\" scale=\"2\"/>"));
+      std::vector<std::string> messages;
+      for (const Diagnostic& d : b.diagnostics().all())
+        if (d.code == std::string_view(all)) messages.push_back(d.message);
+      check(messages.size() == 2 &&
+                messages[0].find("its attribute defaultValue=\"99\" is not an attribute of Target (pmml-4-4.xsd "
+                                 "declares field, optype, castInteger, min, max, rescaleConstant and "
+                                 "rescaleFactor); defaultValue is an attribute of TargetValue") != std::string::npos &&
+                messages[1].find("its attribute scale=\"2\"") != std::string::npos &&
+                messages[1].find("TargetValue") == std::string::npos,
+            "target-attribute-message", rule + "\n    got: " + (messages.empty() ? std::string() : messages[0]));
+    }
+  }
 }
 
 // ---------------------------------------------------------------- Load mode (P2.1)
