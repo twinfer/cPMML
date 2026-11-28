@@ -217,10 +217,11 @@ takes the MiningModel's own Target priors or `TargetValue@defaultValue`, as
 a record no segment predicts does; the MiningModel's own Target of a second
 target is not applied (the segment's own Targets finish its prediction).
 The other methods (`sum`, `average`, `majorityVote`, ...) combine every
-segment's prediction as the MiningModel's target, as before; segments whose
-targets differ get the load warning W-SEGMENT-TARGETS-DIFFER there
-(MultipleModels.html: "For the first seven combination methods the models in
-all segments must have the same target variable").
+segment's prediction as the MiningModel's target, as before; a document
+whose segments' target MiningFields name different fields there does not
+load (E-SEGMENT-TARGETS-DIFFER; MultipleModels.html: "For the first seven
+combination methods the models in all segments must have the same target
+variable").
 
 ## Set-up
 
@@ -245,6 +246,33 @@ git clone https://github.com/AmadeusITGroup/cPMML.git && cd cPMML && install.bat
 
 ## Changelog
 
+### Changed: these documents no longer load
+
+Four kinds of document the PMML specification forbids loaded (the binder's
+report mode gave a warning for each) and now fail to load: the
+`cpmml::ParsingException` names the code, the element and the specification
+page, and the line for the three the load-time binder finds:
+
+- a MiningModel whose `multipleModelMethod` combines its segments'
+  predictions (`majorityVote`, `weightedMajorityVote`, `average`,
+  `weightedAverage`, `median`, `weightedMedian`, `max`, `sum`,
+  `weightedSum`) and whose segments' target MiningFields name different
+  fields (E-SEGMENT-TARGETS-DIFFER, was W-SEGMENT-TARGETS-DIFFER;
+  `selectFirst`, `selectAll` and `modelChain` give each target its
+  segments' predictions and still load);
+- an AssociationModel with two AssociationRules of one `id` (a rule
+  without `id` counts as its position among the rules, from 1)
+  (E-KEY-DUPLICATE, was W-RULE-ID-TWICE);
+- an AssociationModel whose AssociationRule `antecedent` or `consequent`
+  names no Itemset, or whose ItemRef names no Item (E-ASSOCIATION-REF-UNKNOWN,
+  was W-ASSOCIATION-REF-UNKNOWN; a record that needed such an itemset failed
+  with "unordered_map::at: key not found");
+- a classification RegressionModel with `normalizationMethod` `logit`,
+  `probit`, `cloglog`, `loglog` or `cauchit`, a target that is not ordinal
+  and more than two RegressionTables (E-NORMALIZATION-LINK-CATEGORICAL, was
+  W-NORMALIZATION-LINK-CATEGORICAL; Regression.html, Valid combinations:
+  "classification other any ERROR").
+
 ### Changed: a MiningModel predicts each of its targets
 
 A MiningModel with several target MiningFields whose method is
@@ -264,9 +292,10 @@ prediction (JPMML 1.7.7 gives no value there). A `defaultValue` written on
 residual OutputField of a second target, the MiningModel's or a segment's,
 reads that target's actual value through the MiningModel's MiningField, so
 an invalid one fails the record under `returnInvalid`. A MiningModel with one
-target MiningField, and every aggregating method, score as before; the
-aggregating methods give the load warning W-SEGMENT-TARGETS-DIFFER when the
-segments' target MiningFields name different fields.
+target MiningField, and every aggregating method, score as before; under
+an aggregating method, segments whose target MiningFields name different
+fields are a load error since the change "these documents no longer load"
+above.
 
 ### Changed: namespace-prefixed PMML documents load
 

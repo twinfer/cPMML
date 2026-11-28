@@ -86,9 +86,11 @@ class MultiNormalizationMethodBuilder {
   // lists them for "an ordinal target" (">1") and "a binary target" ("2",
   // "apply norm.method to y1, p2=1-p1", which the cumulative form gives).
   // On a categorical target with more than two tables the table says
-  // "classification other any ERROR"; such a document loads, scores the
-  // cumulative form as before and gets W-NORMALIZATION-LINK-CATEGORICAL in
-  // report mode (bind/binder.h check_regression_normalization; B127, D102).
+  // "classification other any ERROR": such a document is a load error,
+  // E-NORMALIZATION-LINK-CATEGORICAL (bind/binder.h
+  // check_regression_normalization; P6.56, decision (23a), D102; P6.54 had
+  // it load with a warning and score the cumulative form), so the link
+  // methods built here serve ordinal and binary targets only.
   static std::function<std::vector<double>(const std::vector<double>&)> build(
       const NormalizationMethodType& normalizationMethodType, bool is_ordinal = false) {
     switch (normalizationMethodType.value) {

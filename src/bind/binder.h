@@ -2961,20 +2961,25 @@ class Binder {
   }
 
   // Design item P6.51 (B125): the references and ids of an AssociationModel
-  // the spec constrains and the engine reads without merging, each a warning
-  // (report mode; an Item or Itemset id twice is the engine's load error,
-  // E-KEY-DUPLICATE, B123). AssociationRules.html:
+  // the spec constrains. AssociationRules.html:
   //  - "an AssocationModel must not have different instances of Item where
   //    the values of the value, field, and category attribute are all the
-  //    same" (W-ITEM-VALUE-TWICE; the attributes are xs:string and compared
-  //    as written, an absent one as absent);
+  //    same" (W-ITEM-VALUE-TWICE, report mode; the attributes are xs:string
+  //    and compared as written, an absent one as absent): both Items are
+  //    kept, nothing merges;
   //  - itemRef "Contains the identification of an item"; antecedent "The id
   //    value of the itemset which is the antecedent of the rule", consequent
-  //    alike (W-ASSOCIATION-REF-UNKNOWN);
+  //    alike: a reference naming nothing is a load error (design item P6.56,
+  //    decision (23a); E-ASSOCIATION-REF-UNKNOWN, in load mode too,
+  //    LoadScope::is_load_error; it was P6.51's W-ASSOCIATION-REF-UNKNOWN);
   //  - AssociationRule@id "An identification to uniquely identify an
-  //    association rule" (W-RULE-ID-TWICE): a rule without id is reported by
-  //    its position among the rules, from 1 (AssociationModel::parse_rules,
-  //    JPMML 1.7.7 alike), so that position counts as its id.
+  //    association rule": two rules of one id are E-KEY-DUPLICATE (P6.56,
+  //    decisions (23a) and (14w); it was P6.51's W-RULE-ID-TWICE). Report
+  //    mode reports it here; the engine raises it at load
+  //    (AssociationModel::parse_rules), as it raises an Item or Itemset id
+  //    twice (B123). A rule without id is reported by its position among the
+  //    rules, from 1 (AssociationModel::parse_rules, JPMML 1.7.7 alike), so
+  //    that position counts as its id.
   // One rule listed twice (the same antecedent and consequent) is not
   // constrained by the spec: both rules are evaluated, as before.
   void check_association_entries(const Ctx& ctx, pugi::xml_node model) {
@@ -2985,6 +2990,7 @@ class Binder {
     std::size_t position = 0;
     for (pugi::xml_node item = model.child("Item"); item; item = item.next_sibling("Item")) {
       items.insert(item.attribute("id").value());
+      if (mode_ != Mode::Report) continue;
       const auto key = std::make_tuple(std::string_view(item.attribute("value").value()), attr(item, "field"),
                                        attr(item, "category"));
       if (const auto [it, inserted] = values.emplace(key, ++position); !inserted)
@@ -2998,11 +3004,11 @@ class Binder {
       itemsets.insert(set.attribute("id").value());
       for (pugi::xml_node ref = set.child("ItemRef"); ref; ref = ref.next_sibling("ItemRef"))
         if (const auto id = attr(ref, "itemRef"); id && !items.contains(*id))
-          warning(code::kAssociationRefUnknown, ctx, ref,
-                  "itemRef " + detail::quoted_escaped(*id) +
-                      " names no Item of the model; a rule whose antecedent holds it never fires, and a record "
-                      "that needs it as a consequent's value fails (AssociationRules.html: itemRef \"Contains the "
-                      "identification of an item\")");
+          error(code::kAssociationRefUnknown, ctx, ref,
+                "itemRef " + detail::quoted_escaped(*id) + " of Itemset " +
+                    detail::quoted_escaped(set.attribute("id").value()) +
+                    " names no Item of the model (AssociationRules.html: itemRef \"Contains the identification "
+                    "of an item\"; P6.56)");
     }
     std::unordered_map<std::string, std::pair<std::size_t, bool>> rule_ids;  // id -> position, written
     position = 0;
@@ -3010,22 +3016,22 @@ class Binder {
       ++position;
       for (const char* a : {"antecedent", "consequent"})
         if (const auto id = attr(rule, a); id && !itemsets.contains(*id))
-          warning(code::kAssociationRefUnknown, ctx, rule,
-                  std::string(a) + " " + detail::quoted_escaped(*id) +
-                      " names no Itemset of the model; a record that evaluates the rule fails "
-                      "(AssociationRules.html: " +
-                      a + " \"The id value of the itemset which is the " + a + " of the rule\")");
+          error(code::kAssociationRefUnknown, ctx, rule,
+                std::string(a) + " " + detail::quoted_escaped(*id) + " of AssociationRule " + std::to_string(position) +
+                    " names no Itemset of the model (AssociationRules.html: " + a +
+                    " \"The id value of the itemset which is the " + a + " of the rule\"; P6.56)");
+      if (mode_ != Mode::Report) continue;
       const auto id = attr(rule, "id");
       const std::string key = id ? std::string(*id) : std::to_string(position);
       if (const auto [it, inserted] = rule_ids.emplace(key, std::make_pair(position, id.has_value())); !inserted) {
         const auto [first, written] = it->second;
         const std::size_t positional = !written ? first : !id ? position : 0;
-        warning(code::kRuleIdTwice, ctx, rule,
-                "AssociationRules " + std::to_string(first) + " and " + std::to_string(position) + " have the id " +
-                    detail::quoted_escaped(key) +
-                    (positional ? " (rule " + std::to_string(positional) + " has no id: its position)" : "") +
-                    "; both are evaluated and reported by it (AssociationRules.html: id \"An identification to "
-                    "uniquely identify an association rule\"; D99)");
+        error(code::kKeyDuplicate, ctx, rule,
+              "AssociationRules " + std::to_string(first) + " and " + std::to_string(position) + " name id " +
+                  detail::quoted_escaped(key) + " twice" +
+                  (positional ? " (rule " + std::to_string(positional) + " has no id: its position)" : "") +
+                  " (AssociationRules.html: id \"An identification to uniquely identify an association "
+                  "rule\"; one element per id: P6.56, decision (23a))");
       }
     }
   }
@@ -3039,8 +3045,11 @@ class Binder {
   // The target is ordinal by its optype in the model's scope (the
   // MiningField's, else the DataField's), as the engine's is_ordinal; the
   // categories are the RegressionTables ("Let there be N target categories
-  // with N RegressionTable elements"). The engine scores the ordinal row's
-  // cumulative form, as before: a warning, the document loads.
+  // with N RegressionTable elements"). Design item P6.56, decision (23a): a
+  // load error, E-NORMALIZATION-LINK-CATEGORICAL, in load mode as in report
+  // mode (LoadScope::is_load_error; it was P6.54's warning
+  // W-NORMALIZATION-LINK-CATEGORICAL, under which the engine scored the
+  // ordinal row's cumulative form).
   void check_regression_normalization(Ctx& ctx, pugi::xml_node model, const Scope& m) {
     if (std::string_view(model.attribute("functionName").value()) != "classification") return;
     const std::string_view method = model.attribute("normalizationMethod").value();
@@ -3049,12 +3058,12 @@ class Binder {
     std::size_t tables = 0;
     for (pugi::xml_node t = model.child("RegressionTable"); t; t = t.next_sibling("RegressionTable")) ++tables;
     if (tables <= 2) return;
-    warning(code::kNormalizationLinkCategorical, ctx, model,
-            "normalizationMethod=\"" + std::string(method) + "\" with " + std::to_string(tables) +
-                " RegressionTables and a target that is not ordinal; scored as the cumulative probabilities of an "
-                "ordinal target (Regression.html, Valid combinations: \"classification with an ordinal target "
-                "logit, probit, cauchit, cloglog, loglog, none >1\", \"classification with a binary target logit, "
-                "probit, cauchit, cloglog, loglog 2\", \"classification other any ERROR\"; D102)");
+    error(code::kNormalizationLinkCategorical, ctx, model,
+          "normalizationMethod=\"" + std::string(method) + "\" with " + std::to_string(tables) +
+              " RegressionTables and a target that is not ordinal is no valid combination (Regression.html, Valid "
+              "combinations: \"classification with an ordinal target logit, probit, cauchit, cloglog, loglog, none "
+              ">1\", \"classification with a binary target logit, probit, cauchit, cloglog, loglog 2\", "
+              "\"classification other any ERROR\"; P6.56, D102)");
   }
 
   // Returns the index of the ModelBinding.
@@ -3105,10 +3114,9 @@ class Binder {
     // P6.46: which targets a NeuralNetwork predicts, before its Targets
     // (bind_targets: the Target of another predicted target applies).
     if (std::string_view(node.name()) == "NeuralNetwork") check_neural_targets(ctx, node, m);
-    if (mode_ == Mode::Report && std::string_view(node.name()) == "AssociationModel")
-      check_association_entries(ctx, node);
-    if (mode_ == Mode::Report && std::string_view(node.name()) == "RegressionModel")
-      check_regression_normalization(ctx, node, m);
+    // P6.56: both raise load errors, so they run in load mode too.
+    if (std::string_view(node.name()) == "AssociationModel") check_association_entries(ctx, node);
+    if (std::string_view(node.name()) == "RegressionModel") check_regression_normalization(ctx, node, m);
     if (const pugi::xml_node targets = node.child("Targets")) bind_targets(ctx, targets, m);
     // P6.28: a predictedValue OutputField's value is a class of its target.
     for (Binding* o : outputs)
@@ -3919,7 +3927,14 @@ class Binder {
     // selectFirst, selectAll and modelChain return a segment's own result, so
     // only they map a segment's prediction to the MiningModel's target it
     // names (segment_target_positions); every other method combines every
-    // segment's prediction as the MiningModel's target, as before P6.50.
+    // segment's prediction as the MiningModel's target. Design item P6.56,
+    // decision (23a): segments of such a method whose target MiningFields name
+    // different fields are a load error, E-SEGMENT-TARGETS-DIFFER (P6.50's
+    // warning W-SEGMENT-TARGETS-DIFFER; LoadScope::is_load_error), in load
+    // mode as in report mode; nested MiningModels are checked each in its own
+    // Segmentation. The three methods that return a segment's own result
+    // never had the diagnostic and keep loading (P6.50: each target gets the
+    // predictions of the segments that name it).
     const bool aggregates = method && *method != "selectFirst" && *method != "selectAll" && *method != "modelChain";
     std::optional<std::string> first_target;  // the first segment target MiningField's name, and its segment
     std::string first_segment;
@@ -3963,18 +3978,18 @@ class Binder {
             first_segment = segment;
           } else if (name != *first_target) {
             targets_differ = true;
-            warning(code::kSegmentTargetsDiffer, sctx, t,
-                    "the segments predict different target fields, " + detail::quoted(*first_target) + " (" +
-                        first_segment + ") and " + detail::quoted(name) + " (" + segment +
-                        "), under multipleModelMethod=" + detail::quoted(*method) +
-                        ", which combines every segment's prediction as the MiningModel's target " +
-                        (*method == "sum" || *method == "weightedSum"
-                             ? std::string("(MultipleModels.html: \"The first six methods are applied to the "
-                                           "predicted values of all models for which the predicate evaluates "
-                                           "to true\", sum and weightedSum among them)")
-                             : std::string("(MultipleModels.html: \"For the first seven combination methods "
-                                           "the models in all segments must have the same target "
-                                           "variable\")")));
+            error(code::kSegmentTargetsDiffer, sctx, t,
+                  "the segments predict different target fields, " + detail::quoted(*first_target) + " (" +
+                      first_segment + ") and " + detail::quoted(name) + " (" + segment +
+                      "), under multipleModelMethod=" + detail::quoted(*method) +
+                      ", which combines every segment's prediction into one target's " +
+                      (*method == "sum" || *method == "weightedSum"
+                           ? std::string("(MultipleModels.html: \"The first six methods are applied to the "
+                                         "predicted values of all models for which the predicate evaluates "
+                                         "to true\", sum and weightedSum among them)")
+                           : std::string("(MultipleModels.html: \"For the first seven combination methods "
+                                         "the models in all segments must have the same target "
+                                         "variable\")")));
           }
         }
       const std::size_t c =

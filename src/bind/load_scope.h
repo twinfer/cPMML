@@ -121,8 +121,13 @@ class LoadScope {
   }
 
   static bool is_load_error(const Diagnostic& d) {
-    return d.severity == Severity::Error && (d.code == code::kScopeUnresolved || d.code == code::kScopeTopLevel ||
-                                             d.code == code::kNameDuplicate || d.code == code::kCycle);
+    // P6.56, decision (23a): three of the four approved load errors are the
+    // binder's; the fourth, two AssociationRules of one id (E-KEY-DUPLICATE),
+    // the engine raises (AssociationModel::parse_rules).
+    return d.severity == Severity::Error &&
+           (d.code == code::kScopeUnresolved || d.code == code::kScopeTopLevel || d.code == code::kNameDuplicate ||
+            d.code == code::kCycle || d.code == code::kSegmentTargetsDiffer || d.code == code::kAssociationRefUnknown ||
+            d.code == code::kNormalizationLinkCategorical);
   }
 
   // §3.6: "The binder collects every error before failing and throws one

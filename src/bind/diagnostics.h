@@ -116,6 +116,42 @@ inline constexpr std::string_view kKeyNaN = "E-KEY-NAN";
 // Transformations.html NormContinuous: "LinearNorm must be strictly sorted by
 // ascending value of orig".
 inline constexpr std::string_view kNormOrder = "E-NORM-ORDER";
+// Design item P6.56, decision (23a): the load errors the user approved after
+// the P6.50 and P6.53 redos. Each was a warning before (P6.50, P6.51, P6.54);
+// the binder raises them in load mode too (LoadScope::is_load_error).
+//
+// Two segments of a MiningModel whose multipleModelMethod combines their
+// predictions (every method but selectFirst, selectAll and modelChain) have
+// target MiningFields naming different fields (P6.50's W-SEGMENT-TARGETS-
+// DIFFER). MultipleModels.html: "For the first seven combination methods the
+// models in all segments must have the same target variable"; sum and
+// weightedSum, not among the seven, combine into one prediction too ("The
+// first six methods are applied to the predicted values of all models for
+// which the predicate evaluates to true"), and their message quotes that
+// sentence. JPMML 1.7.7 scores such a document as the MiningModel's target
+// with one target MiningField and refuses it with two (D107).
+inline constexpr std::string_view kSegmentTargetsDiffer = "E-SEGMENT-TARGETS-DIFFER";
+// An ItemRef naming no Item, or an AssociationRule antecedent or consequent
+// naming no Itemset, of its AssociationModel (P6.51's W-ASSOCIATION-REF-
+// UNKNOWN). AssociationRules.html: itemRef "Contains the identification of an
+// item"; antecedent "The id value of the itemset which is the antecedent of
+// the rule" (consequent alike). Before P6.56 a record that needed such an
+// itemset failed with "unordered_map::at: key not found" and a rule whose
+// antecedent held an unknown item never fired. JPMML 1.7.7 fails every record
+// for an unknown antecedent or consequent and ignores an unknown ItemRef
+// (D108). Two AssociationRules of one id (P6.51's W-RULE-ID-TWICE) are
+// E-KEY-DUPLICATE (decision (14w)).
+inline constexpr std::string_view kAssociationRefUnknown = "E-ASSOCIATION-REF-UNKNOWN";
+// A classification RegressionModel with normalizationMethod logit, probit,
+// cloglog, loglog or cauchit, a target that is not ordinal and more than two
+// RegressionTables (P6.54's W-NORMALIZATION-LINK-CATEGORICAL). Regression
+// .html, Valid combinations: the link methods are listed for "classification
+// with an ordinal target" (">1" tables) and "classification with a binary
+// target" ("2"); "a categorical target with 2 or more categories" lists only
+// "softmax,simplemax" and one with ">2 categories" only "none";
+// "classification other any ERROR". JPMML 1.7.7 scores logit as each
+// table's logistic over their sum and refuses the other four (D102).
+inline constexpr std::string_view kNormalizationLinkCategorical = "E-NORMALIZATION-LINK-CATEGORICAL";
 
 // Q3: a name not in the model's scope, resolved in an enclosing one.
 inline constexpr std::string_view kScopeImplicit = "W-SCOPE-IMPLICIT";
@@ -232,18 +268,6 @@ inline constexpr std::string_view kNeuralTargetUnexposed = "W-NEURAL-TARGET-UNEX
 // message says which. A warning: such documents load (JPMML 1.7.7 refuses
 // them).
 inline constexpr std::string_view kNeuralTargetNoOutput = "W-NEURAL-TARGET-NO-OUTPUT";
-// Two segments of a MiningModel whose multipleModelMethod combines their
-// predictions (every method but selectFirst, selectAll and modelChain) have
-// target MiningFields naming different fields (design item P6.50).
-// MultipleModels.html: "For the first seven combination methods the models in
-// all segments must have the same target variable"; sum and weightedSum,
-// not among the seven, combine into one prediction too ("The first six
-// methods are applied to the predicted values of all models for which the
-// predicate evaluates to true"), and their message quotes that sentence.
-// Every segment's prediction is combined as the MiningModel's target, as
-// before P6.50. A warning: such documents load (JPMML 1.7.7 scores them so
-// with one target MiningField, refuses them with two).
-inline constexpr std::string_view kSegmentTargetsDiffer = "W-SEGMENT-TARGETS-DIFFER";
 // A prefixed element outside an Extension whose namespace is not a PMML
 // namespace, or whose prefix is not declared (design item P6.49,
 // utils/xml_namespace.h). Namespaces in XML 1.0 §1: an element's name is its
@@ -276,22 +300,6 @@ inline constexpr std::string_view kNumericPredictorTwice = "W-NUMERIC-PREDICTOR-
 // read for it (JPMML 1.7.7 alike). A warning: the spec says "should", and
 // such documents load.
 inline constexpr std::string_view kPredictorTermNamesField = "W-PREDICTOR-TERM-NAMES-FIELD";
-// Two AssociationRules of one id (P6.51, B125, D99): an explicit id, or the
-// position the engine reports for a rule without one ("1" for the first
-// rule). AssociationRules.html: id "An identification to uniquely identify an
-// association rule"; ELEMENT-ID "a value must be unique in a set of elements
-// ... of the same type". Both rules are evaluated and reported (entityId), as
-// before: nothing is keyed by a rule id. A warning: such documents load
-// (JPMML 1.7.7 refuses them, D99).
-inline constexpr std::string_view kRuleIdTwice = "W-RULE-ID-TWICE";
-// An ItemRef naming no Item, or an AssociationRule antecedent or consequent
-// naming no Itemset, of its AssociationModel (P6.51, B125). AssociationRules
-// .html: itemRef "Contains the identification of an item"; antecedent "The id
-// value of the itemset which is the antecedent of the rule" (consequent
-// alike). Scoring is unchanged: a rule whose antecedent holds an unknown
-// item never fires; a record that needs an unknown itemset, or the value of
-// an unknown item of a consequent, fails. A warning: such documents load.
-inline constexpr std::string_view kAssociationRefUnknown = "W-ASSOCIATION-REF-UNKNOWN";
 // Two Items of an AssociationModel with the same value, field and category
 // (P6.51, B125). AssociationRules.html: "an AssocationModel must not have
 // different instances of Item where the values of the value, field, and
@@ -299,17 +307,6 @@ inline constexpr std::string_view kAssociationRefUnknown = "W-ASSOCIATION-REF-UN
 // own item, both present in the same records), as before; JPMML 1.7.7 alike.
 // A warning: such documents load.
 inline constexpr std::string_view kItemValueTwice = "W-ITEM-VALUE-TWICE";
-// A classification RegressionModel with normalizationMethod logit, probit,
-// cloglog, loglog or cauchit, a target that is not ordinal and more than two
-// RegressionTables (P6.54). Regression.html, Valid combinations: the link
-// methods are listed for "classification with an ordinal target" (">1"
-// tables) and "classification with a binary target" ("2"), "a categorical
-// target with 2 or more categories" lists only "softmax,simplemax" and one
-// with ">2 categories" only "none"; "classification other any ERROR". The
-// model scores the cumulative form of the ordinal row, as before (JPMML
-// 1.7.7 scores logit as each table's logistic over their sum and refuses the
-// other four, D102). A warning: such documents load.
-inline constexpr std::string_view kNormalizationLinkCategorical = "W-NORMALIZATION-LINK-CATEGORICAL";
 
 // The binder does not type this element yet.
 inline constexpr std::string_view kUnsupportedElement = "U-ELEMENT";

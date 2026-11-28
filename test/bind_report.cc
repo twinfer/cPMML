@@ -1571,6 +1571,9 @@ void rule_cases() {
 
   // ---- P6.51 (B125): entries the spec constrains that the engine reads
   // without merging: a warning each; the documents load and score as before.
+  // P6.56, decision (23a): an AssociationRule id twice (E-KEY-DUPLICATE) and
+  // an unknown Item or Itemset reference (E-ASSOCIATION-REF-UNKNOWN) are
+  // load errors (test/strict_parse.cc approved_load_errors).
   {
     const std::string np_rule =
         "Regression.html: \"a RegressionTable must not have multiple NumericPredictors with the same name\"";
@@ -1677,12 +1680,12 @@ void rule_cases() {
         "the same\"";
     expect("association-clean", id_rule, association(items + sets + r1 + r2), {});
     expect("association-rule-id-twice", id_rule,
-           association(items + sets + r1 + rule("id=\"R1\" antecedent=\"B\" consequent=\"C\"")), {"W-RULE-ID-TWICE"});
+           association(items + sets + r1 + rule("id=\"R1\" antecedent=\"B\" consequent=\"C\"")), {"E-KEY-DUPLICATE"});
     // A rule without id is reported by its position: "1" for the first.
     expect("association-rule-id-position", id_rule,
            association(items + sets + rule("antecedent=\"A\" consequent=\"C\"") +
                        rule("id=\"1\" antecedent=\"B\" consequent=\"C\"")),
-           {"W-RULE-ID-TWICE"});
+           {"E-KEY-DUPLICATE"});
     expect("association-rule-id-absent", id_rule,
            association(items + sets + rule("antecedent=\"A\" consequent=\"C\"") +
                        rule("antecedent=\"B\" consequent=\"C\"")),
@@ -1696,7 +1699,7 @@ void rule_cases() {
                        "<Itemset id=\"A\"><ItemRef itemRef=\"1\"/><ItemRef itemRef=\"9\"/></Itemset>"
                        "<Itemset id=\"C\"><ItemRef itemRef=\"3\"/></Itemset>" +
                        r1),
-           {"W-ASSOCIATION-REF-UNKNOWN"});
+           {"E-ASSOCIATION-REF-UNKNOWN"});
     // An Item listed after the Itemsets is not a forward reference (the
     // schema lists every Item first); an ItemRef naming an Itemset id is no
     // Item.
@@ -1705,13 +1708,13 @@ void rule_cases() {
                        "<Itemset id=\"A\"><ItemRef itemRef=\"C\"/></Itemset><Itemset id=\"C\"><ItemRef "
                        "itemRef=\"3\"/></Itemset>" +
                        r1),
-           {"W-ASSOCIATION-REF-UNKNOWN"});
+           {"E-ASSOCIATION-REF-UNKNOWN"});
     expect("association-antecedent-unknown", ref_rule,
            association(items + sets + rule("id=\"R1\" antecedent=\"Z\" consequent=\"C\"") + r2),
-           {"W-ASSOCIATION-REF-UNKNOWN"});
+           {"E-ASSOCIATION-REF-UNKNOWN"});
     expect("association-both-unknown", ref_rule,
            association(items + sets + rule("id=\"R1\" antecedent=\"Z\" consequent=\"1\"") + r2),
-           {"W-ASSOCIATION-REF-UNKNOWN", "W-ASSOCIATION-REF-UNKNOWN"});
+           {"E-ASSOCIATION-REF-UNKNOWN", "E-ASSOCIATION-REF-UNKNOWN"});
     // One ItemRef twice in an Itemset: a set member written twice (P6.40).
     expect("association-itemref-twice", ref_rule,
            association(items +
@@ -1739,9 +1742,9 @@ void rule_cases() {
       const Binder b(association(items + sets + r1 + rule("antecedent=\"A\" consequent=\"Z\"") +
                                  rule("id=\"2\" antecedent=\"B\" consequent=\"C\"")));
       const std::string d = dump(b);
-      check(codes_of(b) == std::vector<std::string>{"W-ASSOCIATION-REF-UNKNOWN", "W-RULE-ID-TWICE"} &&
-                d.find("consequent \"Z\" names no Itemset of the model") != std::string::npos &&
-                d.find("AssociationRules 2 and 3 have the id \"2\" (rule 2 has no id: its position)") !=
+      check(codes_of(b) == std::vector<std::string>{"E-ASSOCIATION-REF-UNKNOWN", "E-KEY-DUPLICATE"} &&
+                d.find("consequent \"Z\" of AssociationRule 2 names no Itemset of the model") != std::string::npos &&
+                d.find("AssociationRules 2 and 3 name id \"2\" twice (rule 2 has no id: its position)") !=
                     std::string::npos,
             "association-messages", id_rule + "\n" + d);
     }
@@ -1749,7 +1752,7 @@ void rule_cases() {
 
   // ---- P6.54 (B127, D102): a link normalizationMethod on a categorical
   // target with more than two RegressionTables is "classification other any
-  // ERROR"; it loads and scores as before, with a warning.
+  // ERROR": a load error since P6.56, decision (23a) (it was a warning).
   {
     const std::string link_rule =
         "Regression.html, Valid combinations: \"classification with an ordinal target logit, probit, cauchit, "
@@ -1774,7 +1777,7 @@ void rule_cases() {
     const std::vector<std::string> three{"a", "b", "c"}, two{"a", "b"};
     for (const char* m : {"logit", "probit", "cloglog", "loglog", "cauchit"}) {
       expect(std::string("link-categorical-3-") + m, link_rule, model(m, "categorical", "", three),
-             {"W-NORMALIZATION-LINK-CATEGORICAL"});
+             {"E-NORMALIZATION-LINK-CATEGORICAL"});
       expect(std::string("link-ordinal-3-") + m, link_rule, model(m, "ordinal", "", three), {});
       expect(std::string("link-categorical-2-") + m, link_rule, model(m, "categorical", "", two), {});
     }
@@ -1782,7 +1785,7 @@ void rule_cases() {
     // overrides the DataField's (MiningSchema.html).
     expect("link-miningfield-ordinal", link_rule, model("logit", "categorical", "ordinal", three), {});
     expect("link-miningfield-categorical", link_rule, model("logit", "ordinal", "categorical", three),
-           {"W-NORMALIZATION-LINK-CATEGORICAL"});
+           {"E-NORMALIZATION-LINK-CATEGORICAL"});
     // The methods the table gives a categorical target: no warning.
     for (const char* m : {"softmax", "simplemax", "none"})
       expect(std::string("link-categorical-3-") + m, link_rule, model(m, "categorical", "", three), {});
@@ -1841,9 +1844,10 @@ void rule_cases() {
   // P6.50 (B129): the aggregating methods combine one target's predictions
   // (MultipleModels.html: "For the first seven combination methods the
   // models in all segments must have the same target variable"); segments
-  // whose target MiningFields name different fields get a warning there,
-  // nowhere else: selectFirst, selectAll and modelChain give each target the
-  // predictions of the segments that predict it.
+  // whose target MiningFields name different fields are a load error there
+  // (P6.56, decision (23a); it was a warning), nowhere else: selectFirst,
+  // selectAll and modelChain give each target the predictions of the
+  // segments that predict it.
   {
     const std::string dict = field("x", "double") + field("y", "double") + field("z", "double");
     const auto seg = [](const std::string& target) {
@@ -1863,9 +1867,9 @@ void rule_cases() {
     const std::string y_z = mf("y", "usageType=\"target\"") + mf("z", "usageType=\"target\"");
     for (const char* method : {"sum", "average", "majorityVote", "weightedMedian", "max"})
       expect(std::string("segment-targets-differ-") + method, rule, mm(method, y, seg("y") + seg("z")),
-             {"W-SEGMENT-TARGETS-DIFFER"});
+             {"E-SEGMENT-TARGETS-DIFFER"});
     expect("segment-targets-differ-two-targets", rule, mm("sum", y_z, seg("y") + seg("z") + seg("z")),
-           {"W-SEGMENT-TARGETS-DIFFER"});
+           {"E-SEGMENT-TARGETS-DIFFER"});
     expect("segment-targets-same", rule, mm("sum", y, seg("y") + seg("y")), {});
     // A segment without a target MiningField predicts the MiningModel's target.
     expect("segment-targets-one-undeclared", rule, mm("sum", y, seg("") + seg("z")), {});

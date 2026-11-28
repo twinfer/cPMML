@@ -258,12 +258,30 @@ class AssociationModel : public InternalModel {
     }
   }
 
+  // Design item P6.56, decision (23a) (with (14w)): one AssociationRule per
+  // id. AssociationRules.html: AssociationRule@id "An identification to
+  // uniquely identify an association rule"; ELEMENT-ID "a value must be
+  // unique in a set of elements (contained in the same XML document) of the
+  // same type". A rule without id is reported (entityId) by its position
+  // among the rules, from 1, so that position is its id here too ("1"
+  // beside a rule id="1"). Two rules of one id were both evaluated and
+  // reported by one id (P6.51's W-RULE-ID-TWICE, D99): E-KEY-DUPLICATE
+  // naming both rules, as JPMML 1.7.7 refuses the document ("Attribute with
+  // value AssociationRule@id=R1 is not valid").
   void parse_rules(const XmlNode& node) {
+    std::unordered_map<std::string, std::size_t> position;
     int rule_index = 0;
     for (const auto& n : node.get_childs("AssociationRule")) {
       ++rule_index;
       AssociationRule rule;
       rule.id         = n.get_attribute("id", std::to_string(rule_index));
+      if (const auto [it, inserted] = position.emplace(rule.id, position.size()); !inserted)
+        cpmml::bind::throw_entry_twice(
+            "AssociationModel: AssociationRules " + std::to_string(it->second + 1) + " and " +
+                std::to_string(rule_index),
+            "id", rule.id, rule.id, "",
+            "AssociationRules.html: id \"An identification to uniquely identify an association rule\"",
+            "one element per id: P6.56, decision (23a)");
       rule.antecedent = n.required_attribute("antecedent");
       rule.consequent = n.required_attribute("consequent");
       rule.support    = n.required_double_attribute("support");

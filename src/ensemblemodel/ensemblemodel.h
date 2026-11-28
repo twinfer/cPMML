@@ -130,8 +130,9 @@ class EnsembleModel : public InternalModel {
   // segment's predictions go to the targets they count as
   // (bind::segment_target_positions; MultipleModelMethod::with_targets);
   // the aggregating methods combine every segment's prediction as the
-  // MiningModel's target, as before (binder W-SEGMENT-TARGETS-DIFFER when
-  // the segments' targets differ). Before P6.50 every segment's prediction
+  // MiningModel's target, and segments of theirs whose targets differ are a
+  // load error (binder E-SEGMENT-TARGETS-DIFFER, P6.56, decision (23a); it
+  // was P6.50's warning). Before P6.50 every segment's prediction
   // was the MiningModel's target's: a selectFirst segment predicting z gave
   // the prediction of y, and z, Result::target("z") and every OutputField
   // whose targetField is z had none.

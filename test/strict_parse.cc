@@ -6152,8 +6152,11 @@ static void regression_normalizations() {
     CHECK(load_error(reg(method)).empty());
   CHECK(contains(load_error(reg("simplemax")), "normalizationMethod=\"simplemax\" does not apply to functionName=\"regression\""));
   for (const char* optype : {"categorical", "ordinal"}) {
-    for (const char* method : {"none", "simplemax", "softmax", "logit", "probit", "cloglog", "loglog", "cauchit"})
-      CHECK(load_error(cls(method, optype)).empty());
+    for (const char* method : {"none", "simplemax", "softmax"}) CHECK(load_error(cls(method, optype)).empty());
+    // P6.56, decision (23a): a link method on a categorical target with
+    // three tables is "classification other any ERROR" (approved_load_errors).
+    for (const char* method : {"logit", "probit", "cloglog", "loglog", "cauchit"})
+      CHECK(load_error(cls(method, optype)).empty() == (std::string_view(optype) == "ordinal"));
     CHECK(contains(load_error(cls("exp", optype)), "normalizationMethod=\"exp\" does not apply to functionName=\"classification\""));
   }
   const auto predicts = [](const std::string& document, const std::string& x) {
@@ -6505,11 +6508,14 @@ static void duplicate_entries() {
            contains(error, "one element per id: P6.51, B123");
   };
   for (const bool basket : {false, true}) {
-    // item_dup: the Items 1 and 2 of id "1".
-    CHECK(error_is(load_error(association(R"(<Item id="1" value="a"/><Item id="1" value="b"/><Item id="3" value="c"/>)",
-                                          itemsets, r1, basket)),
-                   "Items 1 and 2 name id \"1\" twice (AssociationRules.html: \"Obviously the id of an Item must be "
-                   "unique\""));
+    // item_dup: the Items 1 and 2 of id "1" (and an Item "2" for the
+    // Itemset B, whose unknown reference is a load error since P6.56).
+    CHECK(error_is(
+        load_error(association(
+            R"(<Item id="1" value="a"/><Item id="1" value="b"/><Item id="2" value="d"/><Item id="3" value="c"/>)",
+            itemsets, r1, basket)),
+        "Items 1 and 2 name id \"1\" twice (AssociationRules.html: \"Obviously the id of an Item must be "
+        "unique\""));
     CHECK(error_is(load_error(association(items + R"(<Item id="2" value="d"/>)", itemsets, r1, basket)),
                    "Items 2 and 4 name id \"2\" twice"));
     // itemset_dup.
@@ -6529,38 +6535,15 @@ static void duplicate_entries() {
         R"(<Itemset id="A"><ItemRef itemRef="A"/></Itemset><Itemset id="C"><ItemRef itemRef="a"/></Itemset>)", r1,
         basket)));
     // Loads as before: one ItemRef twice in an Itemset (a set; P6.40's
-    // rule for set members), an unknown ItemRef, two rules of one id, one
-    // rule twice, two Items of one value (W- rule cases in bind_report).
+    // rule for set members), two Items of one value (W- rule case in
+    // bind_report). An unknown ItemRef and two rules of one id are load
+    // errors since P6.56 (approved_load_errors).
     CHECK(loads(association(
         items,
         R"(<Itemset id="A"><ItemRef itemRef="1"/><ItemRef itemRef="1"/></Itemset><Itemset id="C"><ItemRef itemRef="3"/></Itemset>)",
         r1, basket)));
-    CHECK(loads(association(
-        items,
-        R"(<Itemset id="A"><ItemRef itemRef="1"/><ItemRef itemRef="9"/></Itemset><Itemset id="C"><ItemRef itemRef="3"/></Itemset>)",
-        r1, basket)));
-    CHECK(loads(association(
-        items, itemsets,
-        r1 + R"(<AssociationRule id="R1" antecedent="B" consequent="C" support="0.5" confidence="0.6"/>)", basket)));
-    CHECK(loads(association(items, itemsets, r1 + r1, basket)));
     CHECK(loads(association(R"(<Item id="1" value="a"/><Item id="2" value="a"/><Item id="3" value="c"/>)", itemsets,
                             r1 + r2, basket)));
-  }
-  {
-    // The rules of one id are both evaluated (rule_id_dup: R1 0.5 at a = 1,
-    // R1 0.6 at b = 1, as on base; JPMML refuses the document, D99).
-    cpmml::Model model = load(association(
-        items, itemsets,
-        r1 + R"(<AssociationRule id="R1" antecedent="B" consequent="C" support="0.5" confidence="0.6"/>)", false));
-    CHECK(model.evaluate({{"a", "1"}, {"b", "0"}, {"c", "0"}}).as_string() == "c");
-    CHECK(model.evaluate({{"a", "0"}, {"b", "1"}, {"c", "0"}}).as_string() == "c");
-    // An ItemRef naming no Item in an antecedent: the rule never fires
-    // (itemref_unknown_ant; JPMML alike).
-    cpmml::Model unknown = load(association(
-        items,
-        R"(<Itemset id="A"><ItemRef itemRef="1"/><ItemRef itemRef="9"/></Itemset><Itemset id="C"><ItemRef itemRef="3"/></Itemset>)",
-        r1, false));
-    CHECK(unknown.evaluate({{"a", "1"}, {"b", "0"}, {"c", "0"}}).as_string().empty());
   }
 
   // TextModel (B124): terms good, bad, good; documents A (column 1), B
@@ -6589,6 +6572,312 @@ static void duplicate_entries() {
     cpmml::Model once = load(text_model("good bad fine"));
     CHECK(once.evaluate({{"review", "good"}}).as_string() == "A");
     CHECK(once.evaluate({{"review", "fine"}}).as_string() == "B");
+  }
+}
+
+// Design item P6.56, decision (23a) (decided 2026-11-28 after the P6.50/P6.53
+// redos): four documents the spec forbids, which loaded with a report-mode
+// warning (P6.50, P6.51, P6.54), are load errors. Probes
+// p6u/p6_56_approved_load_errors/probe (JPMML 1.7.7 through java/Fields.java).
+// The line `line_of(document, needle)` is the 1-based line of the first
+// `needle` in the document, as the binder's errors give it.
+static std::size_t line_of(const std::string& document, const std::string& needle) {
+  const std::size_t at = document.find(needle);
+  if (at == std::string::npos) throw std::logic_error("line_of: \"" + needle + "\" not found");
+  return 1 + static_cast<std::size_t>(std::count(document.begin(), document.begin() + at, '\n'));
+}
+
+// The document's prediction at x, "N/A" for none, "LOAD-ERROR: ..." when it
+// does not load.
+static std::string at_x(const std::string& document, const std::string& x) {
+  try {
+    const cpmml::Model model = load(document);
+    const auto result = model.evaluate(cpmml::Input{{"x", x}});
+    return result.empty() ? std::string("N/A") : result.as_string();
+  } catch (const cpmml::ParsingException& e) {
+    return std::string("LOAD-ERROR: ") + e.what();
+  }
+}
+
+static void approved_load_errors() {
+  // (1) MultipleModels.html: "For the first seven combination methods the
+  // models in all segments must have the same target variable"; sum and
+  // weightedSum, "The first six methods are applied to the predicted values
+  // of all models for which the predicate evaluates to true". JPMML 1.7.7
+  // scores the y-target documents below (average of 3.0 and 12.0 at x = 2:
+  // 7.5) and refuses the y,z ones ("Expected 1 target field, got 2 target
+  // fields"); D107.
+  const auto seg = [](const std::string& target, const std::string& intercept = "0") {
+    return R"(<Segment><True/><RegressionModel functionName="regression"><MiningSchema><MiningField name="x"/>)" +
+           (target.empty() ? std::string() : R"(<MiningField name=")" + target + R"(" usageType="target"/>)") +
+           R"(</MiningSchema><RegressionTable intercept=")" + intercept +
+           R"("><NumericPredictor name="x" coefficient="1"/></RegressionTable></RegressionModel></Segment>)" + "\n";
+  };
+  const std::string y =
+      R"(<MiningField name="y" usageType="target"/><MiningField name="z" usageType="supplementary"/>)";
+  const std::string y_z = R"(<MiningField name="y" usageType="target"/><MiningField name="z" usageType="target"/>)";
+  const auto mining = [](const std::string& method, const std::string& targets, const std::string& segments) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+<DataDictionary><DataField name="x" optype="continuous" dataType="double"/><DataField name="y" optype="continuous" dataType="double"/><DataField name="z" optype="continuous" dataType="double"/></DataDictionary>
+<MiningModel functionName="regression"><MiningSchema><MiningField name="x"/>)" +
+           targets + R"(</MiningSchema>
+<Segmentation multipleModelMethod=")" +
+           method + "\">\n" + segments + "</Segmentation></MiningModel></PMML>";
+  };
+  const auto nested = [](const std::string& method, const std::string& targets, const std::string& segments) {
+    return R"(<Segment><True/><MiningModel functionName="regression"><MiningSchema><MiningField name="x"/>)" + targets +
+           R"(</MiningSchema><Segmentation multipleModelMethod=")" + method + "\">\n" + segments +
+           "</Segmentation></MiningModel></Segment>\n";
+  };
+  const auto segments_differ = [](const std::string& error, const std::string& method) {
+    return contains(error, "E-SEGMENT-TARGETS-DIFFER") &&
+           contains(error,
+                    "the segments predict different target fields, \"y\" (Segment #1) and \"z\" (Segment "
+                    "#2), under multipleModelMethod=\"" +
+                        method + "\"") &&
+           contains(error, "MultipleModels.html: ");
+  };
+  for (const char* method : {"average", "weightedAverage", "median", "weightedMedian", "sum", "weightedSum"}) {
+    const std::string doc = mining(method, y, seg("y", "1") + seg("z", "10"));
+    const std::string error = load_error(doc);
+    CHECK(segments_differ(error, method));
+    // The line is the second segment's target MiningField's.
+    CHECK(contains(error, "line " + std::to_string(line_of(doc, "<MiningField name=\"z\" usageType=\"target\"")) +
+                              ": E-SEGMENT-TARGETS-DIFFER"));
+    CHECK(segments_differ(load_error(mining(method, y_z, seg("y") + seg("z"))), method));
+  }
+  CHECK(contains(load_error(mining("sum", y, seg("y") + seg("z"))),
+                 "\"The first six methods are applied to the predicted values of all models for which the "
+                 "predicate evaluates to true\""));
+  CHECK(contains(load_error(mining("average", y, seg("y") + seg("z"))),
+                 "\"For the first seven combination methods the models in all segments must have the same target "
+                 "variable\""));
+  // The classification methods (majorityVote, weightedMajorityVote, max).
+  {
+    const auto cseg = [](const std::string& target) {
+      return R"(<Segment><True/><RegressionModel functionName="classification" normalizationMethod="softmax"><MiningSchema><MiningField name="x"/><MiningField name=")" +
+             target +
+             R"(" usageType="target"/></MiningSchema><RegressionTable intercept="0" targetCategory="a"><NumericPredictor name="x" coefficient="1"/></RegressionTable><RegressionTable intercept="0" targetCategory="b"/></RegressionModel></Segment>)";
+    };
+    const auto cmining = [&](const std::string& method, const std::string& segments) {
+      return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+<DataDictionary><DataField name="x" optype="continuous" dataType="double"/><DataField name="y" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/></DataField><DataField name="z" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/></DataField></DataDictionary>
+<MiningModel functionName="classification"><MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/><MiningField name="z" usageType="supplementary"/></MiningSchema>
+<Segmentation multipleModelMethod=")" +
+             method + "\">" + segments + "</Segmentation></MiningModel></PMML>";
+    };
+    for (const char* method : {"majorityVote", "weightedMajorityVote", "max", "average"}) {
+      CHECK(segments_differ(load_error(cmining(method, cseg("y") + cseg("z"))), method));
+      CHECK(load_error(cmining(method, cseg("y") + cseg("y"))).empty());
+    }
+  }
+  // Load as before: one target in every segment, a segment without a target
+  // MiningField (it predicts the MiningModel's target, D105), and the
+  // methods that return a segment's own result (P6.50).
+  CHECK(at_x(mining("average", y, seg("y", "1") + seg("y", "10")), "2") == "7.5");
+  CHECK(load_error(mining("sum", y, seg("") + seg("z"))).empty());
+  CHECK(at_x(mining("selectFirst", y, seg("y", "1") + seg("z", "10")), "2") == "3.0");
+  CHECK(at_x(mining("modelChain", y_z, seg("y", "1") + seg("z", "10")), "2") == "N/A");
+  CHECK(load_error(mining("selectAll", y_z, seg("y") + seg("z"))).empty());
+  // Nested MiningModels: each Segmentation is checked by its own method.
+  // An aggregating MiningModel inside a selectFirst one: an error.
+  CHECK(segments_differ(load_error(mining("selectFirst", y, nested("average", y, seg("y") + seg("z")))), "average"));
+  // A selectFirst MiningModel predicting z inside an average beside a
+  // segment predicting y: its target MiningField names z, an error.
+  CHECK(segments_differ(
+      load_error(mining("average", y,
+                        seg("y") + nested("selectFirst", R"(<MiningField name="z" usageType="target"/>)", seg("z")))),
+      "average"));
+  // A selectFirst MiningModel inside a sum, its segments predicting y and
+  // z, its own target y like the sum's other segment: loads.
+  CHECK(load_error(mining("sum", y, seg("y") + nested("selectFirst", y, seg("y") + seg("z")))).empty());
+
+  // (2) and (3): AssociationModel.
+  const auto association = [](const std::string& items, const std::string& itemsets, const std::string& rules,
+                              bool basket) {
+    const std::string dd = basket ? R"(<DataField name="tid" optype="categorical" dataType="string"/>
+<DataField name="item" optype="categorical" dataType="string"/>)"
+                                  : R"(<DataField name="a" optype="continuous" dataType="integer"/>
+<DataField name="b" optype="continuous" dataType="integer"/>
+<DataField name="c" optype="continuous" dataType="integer"/>)";
+    const std::string mining_schema = basket
+                                          ? R"(<MiningField name="tid" usageType="group"/><MiningField name="item"/>)"
+                                          : R"(<MiningField name="a"/><MiningField name="b"/><MiningField name="c"/>)";
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML version="4.4" xmlns="http://www.dmg.org/PMML-4_4"><Header/>
+<DataDictionary>)" +
+           dd + R"(</DataDictionary>
+<AssociationModel functionName="associationRules" numberOfTransactions="10" minimumSupport="0.1" minimumConfidence="0.1" numberOfItems="3" numberOfItemsets="3" numberOfRules="2">
+<MiningSchema>)" +
+           mining_schema + R"(</MiningSchema>
+<Output><OutputField name="rid" feature="entityId" rank="1" dataType="string" optype="categorical" algorithm="recommendation"/></Output>
+)" + items +
+           "\n" + itemsets + "\n" + rules + "\n</AssociationModel></PMML>";
+  };
+  const std::string items = R"(<Item id="1" value="a"/><Item id="2" value="b"/><Item id="3" value="c"/>)";
+  const std::string itemsets =
+      R"(<Itemset id="A"><ItemRef itemRef="1"/></Itemset><Itemset id="B"><ItemRef itemRef="2"/></Itemset><Itemset id="C"><ItemRef itemRef="3"/></Itemset>)";
+  const auto rule = [](const std::string& attributes, const std::string& confidence = "0.5") {
+    return "<AssociationRule " + attributes + " support=\"0.5\" confidence=\"" + confidence + "\"/>";
+  };
+  const std::string r1 = rule(R"(id="R1" antecedent="A" consequent="C")");
+  // AssociationRules.html: id "An identification to uniquely identify an
+  // association rule". JPMML 1.7.7 refuses the document ("Attribute with
+  // value AssociationRule@id=R1 is not valid"; "AssociationRule@id=1").
+  const auto rule_id_twice = [](const std::string& error, const std::string& what) {
+    return contains(error, "E-KEY-DUPLICATE: AssociationModel: " + what) &&
+           contains(error,
+                    "(AssociationRules.html: id \"An identification to uniquely identify an association "
+                    "rule\"; one element per id: P6.56, decision (23a))");
+  };
+  // AssociationRules.html: itemRef "Contains the identification of an
+  // item"; antecedent "The id value of the itemset which is the antecedent
+  // of the rule" (consequent alike). Base: a record needing the itemset
+  // failed ("unordered_map::at: key not found"). JPMML 1.7.7 fails every
+  // record for an unknown antecedent or consequent ("Attribute with value
+  // AssociationRule@antecedent=Z is not valid") and ignores an unknown
+  // ItemRef (D108).
+  const auto ref_unknown = [](const std::string& error, const std::string& what, std::size_t line) {
+    return contains(error, "line " + std::to_string(line) + ": E-ASSOCIATION-REF-UNKNOWN AssociationModel: ") &&
+           contains(error, what);
+  };
+  for (const bool basket : {false, true}) {
+    CHECK(rule_id_twice(
+        load_error(association(items, itemsets, r1 + rule(R"(id="R1" antecedent="B" consequent="C")", "0.6"), basket)),
+        "AssociationRules 1 and 2 name id \"R1\" twice"));
+    // One rule written twice: one id twice.
+    CHECK(rule_id_twice(load_error(association(items, itemsets, r1 + r1, basket)),
+                        "AssociationRules 1 and 2 name id \"R1\" twice"));
+    // A rule without id has its position as its id (entityId).
+    CHECK(rule_id_twice(
+        load_error(association(
+            items, itemsets, rule(R"(antecedent="A" consequent="C")") + rule(R"(id="1" antecedent="B" consequent="C")"),
+            basket)),
+        "AssociationRules 1 and 2 name id \"1\" twice"));
+    CHECK(rule_id_twice(
+        load_error(association(
+            items, itemsets,
+            r1 + rule(R"(id="3" antecedent="A" consequent="C")") + rule(R"(antecedent="B" consequent="C")"), basket)),
+        "AssociationRules 2 and 3 name id \"3\" twice"));
+    // Ids are xs:string: "R1" and "R1 " are two ids; two rules without id
+    // are rules 1 and 2; one antecedent and consequent under two ids is two
+    // rules (the spec does not constrain it).
+    CHECK(load_error(association(items, itemsets, r1 + rule(R"(id="R1 " antecedent="B" consequent="C")"), basket))
+              .empty());
+    CHECK(load_error(association(items, itemsets,
+                                 rule(R"(antecedent="A" consequent="C")") + rule(R"(antecedent="B" consequent="C")"),
+                                 basket))
+              .empty());
+    CHECK(load_error(association(items, itemsets, r1 + rule(R"(id="R2" antecedent="A" consequent="C")"), basket))
+              .empty());
+
+    {
+      const std::string doc = association(items, itemsets, rule(R"(id="R1" antecedent="Z" consequent="C")"), basket);
+      CHECK(ref_unknown(load_error(doc),
+                        "antecedent \"Z\" of AssociationRule 1 names no Itemset of the model (AssociationRules.html: "
+                        "antecedent \"The id value of the itemset which is the antecedent of the rule\"",
+                        line_of(doc, "<AssociationRule")));
+    }
+    {
+      const std::string doc =
+          association(items, itemsets, r1 + rule(R"(id="R2" antecedent="B" consequent="1")"), basket);
+      CHECK(ref_unknown(load_error(doc), "consequent \"1\" of AssociationRule 2 names no Itemset of the model",
+                        line_of(doc, "<AssociationRule")));
+    }
+    // An ItemRef naming no Item: in an antecedent, a consequent, or an
+    // Itemset no rule uses; an Itemset id is no Item id.
+    for (
+        const std::string& sets :
+        {std::string(
+             R"(<Itemset id="A"><ItemRef itemRef="1"/><ItemRef itemRef="9"/></Itemset><Itemset id="C"><ItemRef itemRef="3"/></Itemset>)"),
+         std::string(
+             R"(<Itemset id="A"><ItemRef itemRef="1"/></Itemset><Itemset id="C"><ItemRef itemRef="9"/></Itemset>)"),
+         itemsets + R"(<Itemset id="U"><ItemRef itemRef="9"/></Itemset>)"}) {
+      const std::string doc = association(items, sets, r1, basket);
+      CHECK(ref_unknown(load_error(doc), "itemRef \"9\" of Itemset ", line_of(doc, "<Itemset")));
+      CHECK(contains(load_error(doc),
+                     "names no Item of the model (AssociationRules.html: itemRef \"Contains the "
+                     "identification of an item\""));
+    }
+    {
+      const std::string doc =
+          association(items, itemsets + R"(<Itemset id="D"><ItemRef itemRef="A"/></Itemset>)", r1, basket);
+      CHECK(ref_unknown(load_error(doc), "itemRef \"A\" of Itemset \"D\" names no Item", line_of(doc, "<Itemset")));
+    }
+    CHECK(contains(
+        load_error(association(
+            items,
+            R"(<Itemset id="A"><ItemRef itemRef="1 "/></Itemset><Itemset id="C"><ItemRef itemRef="3"/></Itemset>)", r1,
+            basket)),
+        "E-ASSOCIATION-REF-UNKNOWN"));
+    // Every reference known: loads and scores.
+    CHECK(load_error(association(items, itemsets, r1, basket)).empty());
+  }
+  if (load_error(association(items, itemsets, r1, false)).empty()) {
+    cpmml::Model model = load(association(items, itemsets, r1, false));
+    CHECK(model.evaluate({{"a", "1"}, {"b", "0"}, {"c", "0"}}).as_string() == "c");
+  }
+
+  // (4) Regression.html, Valid combinations: "classification with an
+  // ordinal target logit, probit, cauchit, cloglog, loglog, none >1";
+  // "classification with a binary target logit, probit, cauchit, cloglog,
+  // loglog 2"; "classification other any ERROR". JPMML 1.7.7 scores logit
+  // (x = 0: b with 0.2888, 0.4223) and refuses the other four (D102).
+  const auto cls = [](const std::string& method, const std::string& optype, const std::string& mining_optype,
+                      bool three) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+<DataDictionary><DataField name="x" optype="continuous" dataType="double"/><DataField name="y" optype=")" +
+           optype +
+           R"(" dataType="string"><Value value="a"/><Value value="b"/><Value value="c"/></DataField></DataDictionary>
+<RegressionModel functionName="classification" normalizationMethod=")" +
+           method + R"("><MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target")" +
+           (mining_optype.empty() ? std::string() : " optype=\"" + mining_optype + "\"") + R"(/></MiningSchema>
+<RegressionTable targetCategory="a" intercept="0"><NumericPredictor name="x" coefficient="1"/></RegressionTable>)" +
+           (three
+                ? R"(<RegressionTable targetCategory="b" intercept="1"><NumericPredictor name="x" coefficient="1"/></RegressionTable><RegressionTable targetCategory="c" intercept="0"/>)"
+                : R"(<RegressionTable targetCategory="b" intercept="0"/>)") +
+           "</RegressionModel></PMML>";
+  };
+  const auto link_error = [](const std::string& error, const std::string& method) {
+    return contains(error, "line 4: E-NORMALIZATION-LINK-CATEGORICAL RegressionModel: ") &&
+           contains(error, "normalizationMethod=\"" + method +
+                               "\" with 3 RegressionTables and a target that is not ordinal is no valid "
+                               "combination (Regression.html, Valid combinations: ") &&
+           contains(error, "\"classification other any ERROR\"");
+  };
+  for (const char* method : {"logit", "probit", "cloglog", "loglog", "cauchit"}) {
+    CHECK(link_error(load_error(cls(method, "categorical", "", true)), method));
+    // The MiningField's optype decides (MiningSchema.html: it "overrides the
+    // corresponding value in the DataField").
+    CHECK(link_error(load_error(cls(method, "ordinal", "categorical", true)), method));
+    CHECK(load_error(cls(method, "categorical", "ordinal", true)).empty());
+    CHECK(load_error(cls(method, "ordinal", "", true)).empty());
+    CHECK(load_error(cls(method, "categorical", "", false)).empty());
+  }
+  for (const char* method : {"softmax", "simplemax", "none"})
+    CHECK(load_error(cls(method, "categorical", "", true)).empty());
+  // An ordinal target scores the cumulative form, as before: y = (x, x + 1,
+  // 0) at x = 0, P(a) = F(0) = 0.5 (JPMML 1.7.7 alike).
+  if (load_error(cls("logit", "ordinal", "", true)).empty()) {
+    cpmml::Model model = load(cls("logit", "ordinal", "", true));
+    const auto result = model.evaluate(cpmml::Input{{"x", "0"}});
+    CHECK(result.as_string() == "a");
+  }
+  // In a segment: the segment's RegressionModel is checked in its own scope.
+  {
+    std::string inner = cls("probit", "categorical", "", true);
+    inner = inner.substr(inner.find("<RegressionModel"));
+    inner = inner.substr(0, inner.find("</PMML>"));
+    const std::string doc = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+<DataDictionary><DataField name="x" optype="continuous" dataType="double"/><DataField name="y" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/><Value value="c"/></DataField></DataDictionary>
+<MiningModel functionName="classification"><MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+<Segmentation multipleModelMethod="selectFirst"><Segment><True/>)" +
+                            inner + "</Segment></Segmentation></MiningModel></PMML>";
+    CHECK(contains(load_error(doc), "E-NORMALIZATION-LINK-CATEGORICAL"));
   }
 }
 
@@ -6644,6 +6933,7 @@ int main() {
   classification_residual_no_distribution();
   neural_network_targets();
   duplicate_entries();
+  approved_load_errors();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;

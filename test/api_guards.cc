@@ -1244,11 +1244,18 @@ static void mining_model_target_results() {
   CHECK(at(chain_z, "2").empty() && at(chain_z, "2").target("z").as_double() == 55.0);
   CHECK(at(chain_z, "-1").as_double() == -1.0 && at(chain_z, "-1").target("z").empty());
 
-  // An aggregating method combines every segment's prediction as the
-  // MiningModel's target, as before (binder W-SEGMENT-TARGETS-DIFFER).
-  const cpmml::Model sum = load(mm_model(
-      "sum", yz, mm_segment(all, mm_regression({"y"}, "1", "2")) + mm_segment(all, mm_regression({"z"}, "5", "10"))));
-  CHECK(at(sum, "2").as_double() == 30.0 && at(sum, "2").target("z").empty());
+  // An aggregating method combines every segment's prediction as one
+  // target's: segments predicting different targets are a load error
+  // (P6.56, decision (23a): binder E-SEGMENT-TARGETS-DIFFER; it was P6.50's
+  // warning, and the sum gave y 30.0 and z no value).
+  bool refused = false;
+  try {
+    (void)load(mm_model(
+        "sum", yz, mm_segment(all, mm_regression({"y"}, "1", "2")) + mm_segment(all, mm_regression({"z"}, "5", "10"))));
+  } catch (const cpmml::ParsingException& e) {
+    refused = std::string(e.what()).find("E-SEGMENT-TARGETS-DIFFER") != std::string::npos;
+  }
+  CHECK(refused);
 
   // One target MiningField: every segment's prediction is the model's, as before.
   const cpmml::Model single = load(mm_model("selectFirst", {"y"}, y_then_z));
