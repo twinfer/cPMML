@@ -62,6 +62,7 @@
  */
 
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
@@ -258,7 +259,11 @@ inline bool modulo_domain(Double a, Double b) {
   if (std::isnan(a.v) || std::isnan(b.v)) return true;
   return b.v != 0.0 && !std::isinf(a.v) && !std::isinf(b.v);
 }
-inline Double modulo(Double a, Double b) { return {a.v - std::floor(a.v / b.v) * b.v}; }
+// a - floor(a/b)*b is one fused multiply-add, rounded once, on every
+// platform: written as two operations its result depends on whether the
+// compiler contracts them (arm64 does, x86-64 without FMA cannot), e.g.
+// modulo(2^60, 7) is 64 fused and 0 or 128 rounded twice.
+inline Double modulo(Double a, Double b) { return {std::fma(-std::floor(a.v / b.v), b.v, a.v)}; }
 
 // Further mathematical functions (dataType="double").
 inline Double expm1(Double x) { return {std::expm1(x.v)}; }
@@ -552,6 +557,42 @@ inline std::string to_chars(double a, std::chars_format format, int precision) {
   buffer.resize(static_cast<std::size_t>(r.ptr - buffer.data()));
   return buffer;
 }
+// %a of a subnormal |a|, written "0.h...p-1022" on every platform: the C
+// standard leaves the leading digit of a subnormal unspecified, and
+// std::to_chars differs (libc++ "0.0000000000001p-1022", libstdc++
+// "1p-1074"); "0.h...p-1022" is what glibc's and macOS's printf write. With a
+// precision the 52 fraction bits are rounded to nearest, ties to even, as
+// std::to_chars rounds; a carry gives "1.0...p-1022".
+inline std::string subnormal_hex(double a, int precision) {
+  const std::uint64_t m = std::bit_cast<std::uint64_t>(std::fabs(a)) & ((std::uint64_t{1} << 52) - 1);
+  static constexpr char kHex[] = "0123456789abcdef";
+  auto digits = [](std::uint64_t q, int n) {
+    std::string s(static_cast<std::size_t>(n), '0');
+    for (int k = n - 1; k >= 0; k--, q >>= 4) s[static_cast<std::size_t>(k)] = kHex[q & 15];
+    return s;
+  };
+  if (precision < 0) {  // shortest: the 13 fraction digits without trailing zeros
+    std::string f = digits(m, 13);
+    while (f.back() == '0') f.pop_back();
+    return "0." + f + "p-1022";
+  }
+  char lead = '0';
+  std::string f;
+  if (precision >= 13) {
+    f = digits(m, 13) + std::string(static_cast<std::size_t>(precision - 13), '0');
+  } else {
+    const int shift = 52 - 4 * precision;
+    std::uint64_t q = m >> shift;
+    const std::uint64_t rem = m & ((std::uint64_t{1} << shift) - 1), half = std::uint64_t{1} << (shift - 1);
+    if (rem > half || (rem == half && (q & 1))) q++;
+    if (q >> (4 * precision)) {
+      lead = '1';
+      q = 0;
+    }
+    f = digits(q, precision);
+  }
+  return std::string(1, lead) + (precision > 0 ? "." + f : "") + "p-1022";
+}
 inline void upper(std::string& s) {
   for (char& ch : s)
     if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
@@ -626,7 +667,8 @@ inline void format_double(std::string& out, const NumberConversion& c, double v)
       body.insert(end, 1, '.');
     }
   } else {  // a, A
-    body = to_chars(a, std::chars_format::hex, c.precision);
+    body = std::fpclassify(a) == FP_SUBNORMAL ? subnormal_hex(a, c.precision)
+                                              : to_chars(a, std::chars_format::hex, c.precision);
     if (c.alternate && body.find('.') == std::string::npos) body.insert(body.find('p'), 1, '.');
     base = uppercase ? "0X" : "0x";
   }

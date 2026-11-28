@@ -108,7 +108,7 @@ endif()
 foreach(_case_expect
         "missing_alternative|Incomplete, const cpmml::types::String"
         "uncategorised|every Value alternative is in exactly one category"
-        "cold_path|private constructor of class 'cpmml::types::cold::ColdPath'|ColdPath::ColdPath\\(\\)' is private")
+        "cold_path|private constructor of class 'cpmml::types::cold::ColdPath'|ColdPath::ColdPath\\(\\)[^ ]* is private")
     string(FIND "${_case_expect}" "|" _bar)
     string(SUBSTRING "${_case_expect}" 0 ${_bar} _case)
     math(EXPR _bar "${_bar} + 1")

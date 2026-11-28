@@ -433,6 +433,10 @@ static std::string apply_output(const std::string& apply, const std::string& i, 
     const cpmml::Result result = model.evaluate(input);
     const auto num = result.num_outputs();
     if (const auto it = num.find("o"); it != num.end()) {
+      // A NaN has no sign in PMML, but x86-64 hardware returns its default
+      // NaN with the sign bit set (ln(-1)), which glibc's stream writes
+      // "-nan": write every NaN "nan", as macOS does.
+      if (std::isnan(it->second)) return "nan";
       std::ostringstream text;
       text << it->second;
       return text.str();
@@ -1090,6 +1094,16 @@ static void format_number_kernel(Indexer& indexer) {
             format_one("%A", 0.5) == std::optional<std::string>("0X1P-1") &&
             format_one("%a", 4.9406564584124654e-324) == std::optional<std::string>("0x0.0000000000001p-1022"),
         "%a: the subnormal's leading digit is 0 (\"otherwise unspecified\"; std::to_chars)");
+  // The subnormal form is the same on every platform (libstdc++'s
+  // std::to_chars writes 4.94e-324 "1p-1074"); with a precision the fraction
+  // rounds to nearest, ties to even, and a carry gives 1.0...p-1022.
+  CHECK(format_one("%.2a", 4.9406564584124654e-324) == std::optional<std::string>("0x0.00p-1022") &&
+            format_one("%.2a", 1.1125369292536007e-308) == std::optional<std::string>("0x0.80p-1022") &&
+            format_one("%.0a", 2.2250738585072009e-308) == std::optional<std::string>("0x1p-1022") &&
+            format_one("%.1a", 2.2250738585072009e-308) == std::optional<std::string>("0x1.0p-1022") &&
+            format_one("%#.0a", 4.9406564584124654e-324) == std::optional<std::string>("0x0.p-1022") &&
+            format_one("%A", 4.9406564584124654e-324) == std::optional<std::string>("0X0.0000000000001P-1022"),
+        "%a: one subnormal form on every platform; precision rounds, a carry gives 1.0p-1022");
   CHECK(format_one("[%5f]", inf) == std::optional<std::string>("[  inf]") &&
             format_one("[%05F]", -inf) == std::optional<std::string>("[ -INF]") &&
             format_one("%E", std::numeric_limits<double>::quiet_NaN()) == std::optional<std::string>("NAN") &&
