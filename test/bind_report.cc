@@ -1798,6 +1798,60 @@ void rule_cases() {
               b.diagnostics().all()[0].model == "TreeModel \"t\"",
           "a diagnostic carries the element's line and the enclosing model", "§3.6: code, message, line");
   }
+  // P6.50 (B129): the aggregating methods combine one target's predictions
+  // (MultipleModels.html: "For the first seven combination methods the
+  // models in all segments must have the same target variable"); segments
+  // whose target MiningFields name different fields get a warning there,
+  // nowhere else: selectFirst, selectAll and modelChain give each target the
+  // predictions of the segments that predict it.
+  {
+    const std::string dict = field("x", "double") + field("y", "double") + field("z", "double");
+    const auto seg = [](const std::string& target) {
+      return "<Segment><True/>" +
+             regression(mf("x") + (target.empty() ? std::string() : mf(target, "usageType=\"target\"")), "",
+                        "s" + target) +
+             "</Segment>";
+    };
+    const auto mm = [&](const std::string& method, const std::string& targets, const std::string& segments) {
+      return pmml(dict, "<MiningModel functionName=\"regression\"><MiningSchema>" + mf("x") + targets +
+                            "</MiningSchema>\n<Segmentation multipleModelMethod=\"" + method + "\">" + segments +
+                            "</Segmentation></MiningModel>\n");
+    };
+    const std::string rule = "MultipleModels.html: the first seven methods need \"the same target variable\" (P6.50)";
+    // z listed, not as a target, where the MiningModel has the one target y.
+    const std::string y = mf("y", "usageType=\"target\"") + mf("z", "usageType=\"supplementary\"");
+    const std::string y_z = mf("y", "usageType=\"target\"") + mf("z", "usageType=\"target\"");
+    for (const char* method : {"sum", "average", "majorityVote", "weightedMedian", "max"})
+      expect(std::string("segment-targets-differ-") + method, rule, mm(method, y, seg("y") + seg("z")),
+             {"W-SEGMENT-TARGETS-DIFFER"});
+    expect("segment-targets-differ-two-targets", rule, mm("sum", y_z, seg("y") + seg("z") + seg("z")),
+           {"W-SEGMENT-TARGETS-DIFFER"});
+    expect("segment-targets-same", rule, mm("sum", y, seg("y") + seg("y")), {});
+    // A segment without a target MiningField predicts the MiningModel's target.
+    expect("segment-targets-one-undeclared", rule, mm("sum", y, seg("") + seg("z")), {});
+    for (const char* method : {"selectFirst", "selectAll", "modelChain"})
+      expect(std::string("segment-targets-several-") + method, rule, mm(method, y_z, seg("y") + seg("z")), {});
+    {
+      const Binder b(mm("weightedSum", y, seg("y") + seg("z")));
+      const std::string message = b.diagnostics().all().empty() ? "" : b.diagnostics().all()[0].message;
+      check(message.find("\"y\" (Segment #1) and \"z\" (Segment #2), under multipleModelMethod=\"weightedSum\"") !=
+                std::string::npos,
+            "segment-targets-differ-message", rule + "\n    got: " + message);
+      // sum and weightedSum are not among "the first seven": the message
+      // quotes the sentence that covers them.
+      check(message.find("The first six methods are applied to the predicted values of all models") !=
+                    std::string::npos &&
+                message.find("first seven") == std::string::npos,
+            "segment-targets-differ-message-sum", rule + "\n    got: " + message);
+    }
+    {
+      const Binder b(mm("average", y, seg("y") + seg("z")));
+      const std::string message = b.diagnostics().all().empty() ? "" : b.diagnostics().all()[0].message;
+      check(message.find("For the first seven combination methods the models in all segments must have the same "
+                         "target variable") != std::string::npos,
+            "segment-targets-differ-message-average", rule + "\n    got: " + message);
+    }
+  }
 }
 
 // ---------------------------------------------------------------- Load mode (P2.1)

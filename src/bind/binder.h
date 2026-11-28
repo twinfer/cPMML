@@ -690,6 +690,55 @@ inline std::vector<std::string> target_field_names(pugi::xml_node model) {
   return names;
 }
 
+// Design item P6.50: the targets of the MiningModel `mining_model` that the
+// segment model `segment_model` predicts, ONE definition, read by the engine
+// (EnsembleModel::bind_segment_targets, MultipleModelMethod::as_targets).
+// Entry j is the position, among the MiningModel's
+// target MiningFields (target_field_names), of the segment's j-th target
+// MiningField (entry 0 the segment's model target, also for a segment
+// without one), or -1 when it is none of them:
+//  - each target of the segment (its model target, a NeuralNetwork's or a
+//    nested MiningModel's later ones) counts as the MiningModel's target it
+//    names; a name match always wins;
+//  - the segment's model target, when it names no target of the MiningModel
+//    (a segment without a target MiningField, a field the MiningModel does
+//    not list as a target), counts as the MiningModel's target, position 0,
+//    as every segment's prediction did before P6.50 (MultipleModels.html
+//    selectFirst: "Simply use the first model for which the predicate in the
+//    Segment evaluates to true"; modelChain: "The results provided from a
+//    modelChain MiningModel are the results from the last Segment
+//    executed"), but only when no target of the segment names the
+//    MiningModel's target: a segment with targets w, y under a MiningModel
+//    with targets y, z gives y its y prediction, and w none (-1);
+//  - every other target of the segment is -1, not exposed.
+// The MiningModel's targets are its own target MiningFields (P6.48:
+// Model::target_names()): FieldScope.html, "Within a model element, all data
+// must flow in through its MiningSchema"; a segment's target the
+// MiningModel's MiningSchema does not list as a target is not one of its
+// targets (JPMML 1.7.7 reports every segment's target field as a field of
+// the result, D105).
+inline std::vector<std::ptrdiff_t> segment_target_positions(pugi::xml_node mining_model,
+                                                            pugi::xml_node segment_model) {
+  const std::vector<std::string> own = target_field_names(mining_model);
+  const std::vector<std::string> predicted = target_field_names(segment_model);
+  const auto position_of = [&own](const std::string& name) -> std::ptrdiff_t {
+    for (std::size_t k = 0; k < own.size(); k++)
+      if (own[k] == name) return static_cast<std::ptrdiff_t>(k);
+    return -1;
+  };
+  if (predicted.empty()) return {0};
+  std::vector<std::ptrdiff_t> positions(predicted.size(), -1);
+  bool names_own_target = false;  // a target of the segment names the MiningModel's target
+  for (std::size_t j = 0; j < predicted.size(); j++) {
+    const std::ptrdiff_t p = position_of(predicted[j]);
+    if (p < 0 || std::find(positions.begin(), positions.end(), p) != positions.end()) continue;
+    positions[j] = p;
+    names_own_target = names_own_target || p == 0;
+  }
+  if (positions[0] < 0 && !names_own_target) positions[0] = 0;
+  return positions;
+}
+
 // Whether an OutputField of feature `feature` reads a prediction, so that
 // its targetField decides whose: every feature but transformedValue and
 // decision, which compute their EXPRESSION (Output.html: "For this result
@@ -3858,6 +3907,22 @@ class Binder {
     enum_attr(ctx, seg, "missingPredictionTreatment", {"returnMissing", "skipSegment", "continue"});
     number_attr(ctx, seg, "missingThreshold");
     m.chain = method && *method == "modelChain";
+    // Design item P6.50: MultipleModels.html, "For the first seven
+    // combination methods the models in all segments must have the same
+    // target variable" (majorityVote, weightedMajorityVote, average,
+    // weightedAverage, median, weightedMedian, max); sum and weightedSum
+    // (for regression models, "The first six methods are applied to the
+    // predicted values of all models for which the predicate evaluates to
+    // true", sum and weightedSum among the six) combine them into one
+    // prediction as well, and the warning quotes that sentence for them. Only
+    // selectFirst, selectAll and modelChain return a segment's own result, so
+    // only they map a segment's prediction to the MiningModel's target it
+    // names (segment_target_positions); every other method combines every
+    // segment's prediction as the MiningModel's target, as before P6.50.
+    const bool aggregates = method && *method != "selectFirst" && *method != "selectAll" && *method != "modelChain";
+    std::optional<std::string> first_target;  // the first segment target MiningField's name, and its segment
+    std::string first_segment;
+    bool targets_differ = false;
     std::size_t k = 0;
     for (pugi::xml_node s : seg.children()) {
       if (s.type() != pugi::node_element || std::string_view(s.name()) == "Extension") continue;
@@ -3888,6 +3953,29 @@ class Binder {
         error(code::kRequired, sctx, s, "a model element is required (pmml-4-4.xsd)");
         continue;
       }
+      if (aggregates && !targets_differ)
+        if (const pugi::xml_node t = target_mining_field(child.child("MiningSchema"))) {
+          const std::string name = t.attribute("name").value();
+          const std::string segment = "Segment " + (id ? detail::quoted(*id) : "#" + std::to_string(k));
+          if (!first_target) {
+            first_target = name;
+            first_segment = segment;
+          } else if (name != *first_target) {
+            targets_differ = true;
+            warning(code::kSegmentTargetsDiffer, sctx, t,
+                    "the segments predict different target fields, " + detail::quoted(*first_target) + " (" +
+                        first_segment + ") and " + detail::quoted(name) + " (" + segment +
+                        "), under multipleModelMethod=" + detail::quoted(*method) +
+                        ", which combines every segment's prediction as the MiningModel's target " +
+                        (*method == "sum" || *method == "weightedSum"
+                             ? std::string("(MultipleModels.html: \"The first six methods are applied to the "
+                                           "predicted values of all models for which the predicate evaluates "
+                                           "to true\", sum and weightedSum among them)")
+                             : std::string("(MultipleModels.html: \"For the first seven combination methods "
+                                           "the models in all segments must have the same target "
+                                           "variable\")")));
+          }
+        }
       const std::size_t c =
           bind_model(child, m, &m, mode_ == Mode::Report ? m.label + " > " + sctx.where_text : std::string());
       models_[model_index].children.push_back(c);

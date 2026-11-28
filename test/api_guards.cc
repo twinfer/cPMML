@@ -1094,6 +1094,167 @@ static void neural_network_target_results() {
         "cpmml::Result::target: \"x\" is not a target of the model (its targets: \"y1\", \"y2\")");
 }
 
+// Design item P6.50 (B129, D105): a MiningModel with several target
+// MiningFields whose selectFirst, selectAll or modelChain segments predict
+// different ones gives each target the predictions of the segments that
+// predict it (bind::segment_target_positions). MultipleModels.html:
+// selectFirst "Simply use the first model for which the predicate in the
+// Segment evaluates to true"; modelChain "The results provided from a
+// modelChain MiningModel are the results from the last Segment executed";
+// "For the first seven combination methods the models in all segments must
+// have the same target variable".
+static std::string mm_segment(const std::string& predicate, const std::string& model) {
+  return "<Segment>" + predicate + model + "</Segment>";
+}
+
+// A RegressionModel over x (or `input`) with the target MiningFields
+// `targets`: intercept + coefficient * input, and `output`.
+static std::string mm_regression(const std::vector<std::string>& targets, const std::string& intercept,
+                                 const std::string& coefficient, const std::string& output = "",
+                                 const std::string& input = "x") {
+  std::string mining = "<MiningField name=\"" + input + "\"/>";
+  for (const auto& t : targets) mining += "<MiningField name=\"" + t + "\" usageType=\"target\"/>";
+  return "<RegressionModel functionName=\"regression\"><MiningSchema>" + mining + "</MiningSchema>" + output +
+         "<RegressionTable intercept=\"" + intercept + "\"><NumericPredictor name=\"" + input +
+         "\" coefficient=\"" + coefficient + "\"/></RegressionTable></RegressionModel>";
+}
+
+static std::string mm_model(const std::string& method, const std::vector<std::string>& targets,
+                            const std::string& segments, const std::string& segmentation_attributes = "") {
+  std::string mining = "<MiningField name=\"x\"/><MiningField name=\"w\"/>";
+  for (const auto& t : targets) mining += "<MiningField name=\"" + t + "\" usageType=\"target\"/>";
+  return "<MiningModel functionName=\"regression\"><MiningSchema>" + mining +
+         "</MiningSchema><Segmentation multipleModelMethod=\"" + method + "\"" + segmentation_attributes + ">" +
+         segments + "</Segmentation></MiningModel>";
+}
+
+static std::string mm_document(const std::string& model) {
+  return "<?xml version=\"1.0\" encoding=\"UTF-8\"?><PMML xmlns=\"http://www.dmg.org/PMML-4_4\" version=\"4.4\">"
+         "<Header/><DataDictionary><DataField name=\"x\" optype=\"continuous\" dataType=\"double\"/>"
+         "<DataField name=\"y\" optype=\"continuous\" dataType=\"double\"/>"
+         "<DataField name=\"z\" optype=\"continuous\" dataType=\"double\"/>"
+         "<DataField name=\"w\" optype=\"continuous\" dataType=\"double\"/></DataDictionary>" +
+         model + "</PMML>";
+}
+
+static void mining_model_target_results() {
+  const std::string neg = "<SimplePredicate field=\"x\" operator=\"lessThan\" value=\"0\"/>";
+  const std::string pos = "<SimplePredicate field=\"x\" operator=\"greaterOrEqual\" value=\"0\"/>";
+  const std::string all = "<True/>";
+  const std::vector<std::string> yz{"y", "z"};
+  const auto load = [](const std::string& model) { return cpmml::Model::from_buffer(mm_document(model)); };
+  const auto at = [](const cpmml::Model& model, const std::string& x) {
+    return model.evaluate(cpmml::Input{{"x", x}});
+  };
+  // y = 2x + 1 for x < 0; z = 10x + 5 for x >= 0.
+  const std::string y_then_z =
+      mm_segment(neg, mm_regression({"y"}, "1", "2")) + mm_segment(pos, mm_regression({"z"}, "5", "10"));
+
+  // selectFirst: the selected segment predicts the target it names.
+  const cpmml::Model first = load(mm_model("selectFirst", yz, y_then_z));
+  CHECK(first.target_names() == yz);
+  const cpmml::Result f1 = at(first, "-1");
+  CHECK(f1.targets() == yz && f1.as_double() == -1.0 && f1.target("y").as_double() == -1.0 && f1.target("z").empty());
+  const cpmml::Result f2 = at(first, "2");
+  CHECK(f2.empty() && f2.target("y").empty());
+  CHECK(!f2.target("z").empty() && f2.target("z").as_double() == 25.0 && f2.target("z").as_string() == "25.0");
+  CHECK(f2.target("z").targets().empty() && f2.target("z").num_outputs().empty());
+  CHECK(out_of_range_message([&] { return f2.target("w"); }) ==
+        "cpmml::Result::target: \"w\" is not a target of the model (its targets: \"y\", \"z\")");
+
+  // The same MiningModel with z its first target: z is the model's target.
+  const cpmml::Model first_z = load(mm_model("selectFirst", {"z", "y"}, y_then_z));
+  CHECK(at(first_z, "-1").empty() && at(first_z, "-1").target("y").as_double() == -1.0);
+  CHECK(at(first_z, "2").as_double() == 25.0 && at(first_z, "2").target("y").empty());
+
+  // A segment without a target MiningField, or whose target the MiningModel
+  // does not list as one, predicts the MiningModel's target, as before.
+  const cpmml::Model undeclared = load(mm_model(
+      "selectFirst", yz, mm_segment(neg, mm_regression({}, "1", "2")) + mm_segment(pos, mm_regression({"w"}, "5", "10"))));
+  CHECK(at(undeclared, "-1").as_double() == -1.0 && at(undeclared, "-1").target("z").empty());
+  CHECK(at(undeclared, "2").as_double() == 25.0 && at(undeclared, "2").target("z").empty());
+
+  // A segment with the targets z then y predicts z (a RegressionModel
+  // predicts its first target only): y has none.
+  const cpmml::Model two = load(mm_model("selectFirst", yz, mm_segment(all, mm_regression({"z", "y"}, "5", "10"))));
+  CHECK(at(two, "2").empty() && at(two, "2").target("z").as_double() == 25.0);
+
+  // A nested MiningModel with the targets z then y: each of its predictions
+  // goes to the target it names.
+  const cpmml::Model nested = load(mm_model("selectFirst", yz, mm_segment(all, mm_model("selectFirst", {"z", "y"}, y_then_z))));
+  CHECK(at(nested, "-1").as_double() == -1.0 && at(nested, "-1").target("z").empty());
+  CHECK(at(nested, "2").empty() && at(nested, "2").target("z").as_double() == 25.0);
+
+  // A name match wins over the "counts as the MiningModel's target" rule: a
+  // nested MiningModel with the targets w, y (w = 2x + 1 for x < 0, else
+  // y = 10x + 5) under a MiningModel with the targets y, z gives y its y
+  // prediction and w none (JPMML 1.7.7: x = 2, y 25.0; x = -1, w -1.0 and y
+  // N/A), not its w prediction relabelled as y.
+  const std::string w_then_y =
+      "<MiningModel functionName=\"regression\"><MiningSchema><MiningField name=\"x\"/>"
+      "<MiningField name=\"w\" usageType=\"target\"/><MiningField name=\"y\" usageType=\"target\"/>"
+      "</MiningSchema><Segmentation multipleModelMethod=\"selectFirst\">" +
+      mm_segment(neg, mm_regression({"w"}, "1", "2")) + mm_segment(all, mm_regression({"y"}, "5", "10")) +
+      "</Segmentation></MiningModel>";
+  const cpmml::Model by_name = load(mm_model(
+      "selectFirst", yz,
+      mm_segment("<SimplePredicate field=\"x\" operator=\"lessThan\" value=\"10\"/>", w_then_y) +
+          mm_segment(all, mm_regression({"z"}, "0", "3"))));
+  CHECK(at(by_name, "2").as_double() == 25.0 && at(by_name, "2").target("y").as_double() == 25.0 &&
+        at(by_name, "2").target("z").empty());
+  CHECK(at(by_name, "-1").empty() && at(by_name, "-1").target("y").empty() && at(by_name, "-1").target("z").empty());
+  CHECK(at(by_name, "20").empty() && at(by_name, "20").target("z").as_double() == 60.0);
+
+  // selectAll: each target is the collection of the predictions of the
+  // selected segments that predict it; "[]" when none does.
+  const cpmml::Model every = load(mm_model(
+      "selectAll", yz,
+      mm_segment(all, mm_regression({"y"}, "1", "2")) +
+          mm_segment("<SimplePredicate field=\"x\" operator=\"lessThan\" value=\"5\"/>", mm_regression({"z"}, "5", "10")) +
+          mm_segment(all, mm_regression({"y"}, "0", "3"))));
+  CHECK(at(every, "2").as_string() == "[5.0, 6.0]" && at(every, "2").target("z").as_string() == "[25.0]");
+  CHECK(at(every, "7").as_string() == "[15.0, 21.0]" && at(every, "7").target("z").as_string() == "[]");
+  // returnMissing: one selected segment without a prediction voids every target.
+  const cpmml::Model every_or_none = load(mm_model(
+      "selectAll", yz,
+      mm_segment(all, mm_regression({"y"}, "1", "2")) + mm_segment(all, mm_regression({"z"}, "5", "10", "", "w")),
+      " missingPredictionTreatment=\"returnMissing\""));
+  CHECK(at(every_or_none, "2").empty() && at(every_or_none, "2").target("z").empty());
+  CHECK(every_or_none.evaluate(cpmml::Input{{"x", "2"}, {"w", "1"}}).target("z").as_string() == "[15.0]");
+
+  // modelChain: the last executed segment predicts the target it names; an
+  // earlier step's prediction reaches the next steps through its OutputField.
+  const std::string oz = "<Output><OutputField name=\"oz\" optype=\"continuous\" dataType=\"double\" "
+                         "feature=\"predictedValue\"/></Output>";
+  const cpmml::Model chain = load(mm_model(
+      "modelChain", yz,
+      mm_segment(all, mm_regression({"z"}, "5", "10", oz)) +
+          mm_segment("<SimplePredicate field=\"x\" operator=\"greaterThan\" value=\"0\"/>",
+                     mm_regression({"y"}, "0", "0.2", "", "oz"))));
+  CHECK(at(chain, "2").as_double() == 5.0 && at(chain, "2").target("z").empty());
+  CHECK(at(chain, "-1").empty() && at(chain, "-1").target("z").as_double() == -5.0);
+  // The segment last in the document deciding: z = 10 oy + 5, oy = 2x + 1.
+  const std::string oy = "<Output><OutputField name=\"oy\" optype=\"continuous\" dataType=\"double\" "
+                         "feature=\"predictedValue\"/></Output>";
+  const cpmml::Model chain_z = load(mm_model(
+      "modelChain", yz,
+      mm_segment(all, mm_regression({"y"}, "1", "2", oy)) +
+          mm_segment("<SimplePredicate field=\"x\" operator=\"greaterThan\" value=\"0\"/>",
+                     mm_regression({"z"}, "5", "10", "", "oy"))));
+  CHECK(at(chain_z, "2").empty() && at(chain_z, "2").target("z").as_double() == 55.0);
+  CHECK(at(chain_z, "-1").as_double() == -1.0 && at(chain_z, "-1").target("z").empty());
+
+  // An aggregating method combines every segment's prediction as the
+  // MiningModel's target, as before (binder W-SEGMENT-TARGETS-DIFFER).
+  const cpmml::Model sum = load(mm_model(
+      "sum", yz, mm_segment(all, mm_regression({"y"}, "1", "2")) + mm_segment(all, mm_regression({"z"}, "5", "10"))));
+  CHECK(at(sum, "2").as_double() == 30.0 && at(sum, "2").target("z").empty());
+
+  // One target MiningField: every segment's prediction is the model's, as before.
+  const cpmml::Model single = load(mm_model("selectFirst", {"y"}, y_then_z));
+  CHECK(single.target_names() == std::vector<std::string>{"y"} && at(single, "2").as_double() == 25.0);
+}
+
 // Design item P6.49: PMML elements by namespace, not by prefix
 // (utils/xml_namespace.h). Namespaces in XML 1.0 §1: an element's name is "a
 // pair consisting of a namespace name and a local name"; §6.2: "A default
@@ -1315,6 +1476,13 @@ int main() {
     neural_network_target_results();
   } catch (const std::exception& e) {
     std::cerr << "FAIL neural_network_target_results: " << e.what() << "\n";
+    ++failures;
+  }
+
+  try {
+    mining_model_target_results();
+  } catch (const std::exception& e) {
+    std::cerr << "FAIL mining_model_target_results: " << e.what() << "\n";
     ++failures;
   }
 

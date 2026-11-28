@@ -88,6 +88,9 @@ class EnsembleModel : public InternalModel {
           throw cpmml::ParsingException("Segment@weight is negative under " + multiplemodelmethod.to_string());
 
     bind_segment_actuals();
+    // P6.50: a MiningModel with several target MiningFields.
+    if (const std::vector<std::string> targets = cpmml::bind::target_field_names(node.xml()); targets.size() > 1)
+      bind_segment_targets(node, targets);
     ensemble.parallel = parallel_worth_it(node.get_child("Segmentation"));
     score_ensemble = std::bind(multiplemodelmethod.function, std::placeholders::_1, ensemble);
     base_sample = create_basesample(indexer);
@@ -119,6 +122,49 @@ class EnsembleModel : public InternalModel {
       if (own) reads_actual_target = actual_read_inside = true;
       model.read_actual_as_segment(own ? actual_slot() : indexer->get_index(model.target_field.name));
     }
+  }
+
+  // Design item P6.50 (B129, D105): a MiningModel with two or more target
+  // MiningFields `targets` (P6.48: Model::target_names()) whose segments
+  // predict different ones. Under selectFirst, selectAll and modelChain each
+  // segment's predictions go to the targets they count as
+  // (bind::segment_target_positions; MultipleModelMethod::with_targets);
+  // the aggregating methods combine every segment's prediction as the
+  // MiningModel's target, as before (binder W-SEGMENT-TARGETS-DIFFER when
+  // the segments' targets differ). Before P6.50 every segment's prediction
+  // was the MiningModel's target's: a selectFirst segment predicting z gave
+  // the prediction of y, and z, Result::target("z") and every OutputField
+  // whose targetField is z had none.
+  //
+  // The actual value of another target is read through its target
+  // MiningField, as InternalModel::score reads the model target's
+  // (other_actuals, P6.46), when a residual reads it: one of this model's
+  // OutputFields, or a segment whose own residual reads it from this
+  // model's scope (bind_segment_actuals: the field's slot). A MiningModel
+  // that is itself a segment does not read it (other_actuals is read at the
+  // top only, as a NeuralNetwork's).
+  void bind_segment_targets(const XmlNode& node, const std::vector<std::string>& targets) {
+    auto map = std::make_shared<MultipleModelMethod::TargetMap>();
+    map->count = targets.size();
+    for (const auto& child : node.get_child("Segmentation").get_childs("Segment"))
+      map->positions.push_back(cpmml::bind::segment_target_positions(node.xml(), segment_model_element(child).xml()));
+    multiplemodelmethod.function = MultipleModelMethod::with_targets(
+        multiplemodelmethod.value, multiplemodelmethod.missing_prediction, map, multiplemodelmethod.function);
+    const auto read_actual_of = [this](const std::string& name) {
+      const auto field = mining_schema.raw_miningfields.find(name);
+      if (field == mining_schema.raw_miningfields.end()) return;
+      for (const MiningField& known : other_actuals)
+        if (known.name == name) return;
+      other_actuals.push_back(field->second);
+    };
+    for (const OutputField& of : output.raw_outputfields)
+      if (of.target_position > 0 &&
+          of.expression_type.value == OutputExpressionType::OutputExpressionTypeValue::RESIDUAL)
+        read_actual_of(targets[of.target_position]);
+    for (const auto& segment : ensemble)
+      if (segment.model->segment_actual)
+        for (std::size_t k = 1; k < targets.size(); k++)
+          if (segment.model->target_field.name == targets[k]) read_actual_of(targets[k]);
   }
 
   // ---- MULTITHREADING ---------------------------------------------------------

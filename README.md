@@ -183,8 +183,10 @@ result.target("x");  // throws std::out_of_range: not a target of the model
 `target(name)` of another target holds that target's prediction and
 distribution, or is empty when the model does not predict it: in this
 release a NeuralNetwork predicts every target, each from the NeuralOutputs
-that decode it and after its own Target, and every other model type predicts
-its first target only. A model without a
+that decode it and after its own Target; a MiningModel under `selectFirst`,
+`selectAll` or `modelChain` predicts each of its targets from the segments
+that predict it (below); every other model type predicts its first target
+only. A model without a
 target MiningField (clustering, association) has no targets: `targets()` is
 empty and `target()` throws. Every OutputField value is in the Result
 `evaluate()` returns, whichever target it reads: an OutputField reads the
@@ -198,6 +200,27 @@ with several target MiningFields such an OutputField gets a load warning
 (Output.html: "targetField is a required attribute in case the model has
 multiple target fields"). `output_name()` names an OutputField of the
 model's target only.
+
+A MiningModel's targets are its own target MiningFields. A segment predicts
+the MiningModel's target its own first target MiningField names (a
+NeuralNetwork or MiningModel segment each of its targets the same way); a
+segment without a target MiningField, or whose target the MiningModel does
+not list as a target, predicts the MiningModel's target, as before. Under
+`selectFirst` the selected segment's predictions are those of the targets it
+predicts, and every other target has none for that record; under
+`modelChain` the last segment executed decides the same way (an earlier
+step's prediction reaches the later steps through its OutputFields only);
+under `selectAll` each target's prediction is the collection of the
+predictions of the selected segments that predict it, `[]` when none does.
+The model's target, when the deciding segment predicts another target,
+takes the MiningModel's own Target priors or `TargetValue@defaultValue`, as
+a record no segment predicts does; the MiningModel's own Target of a second
+target is not applied (the segment's own Targets finish its prediction).
+The other methods (`sum`, `average`, `majorityVote`, ...) combine every
+segment's prediction as the MiningModel's target, as before; segments whose
+targets differ get the load warning W-SEGMENT-TARGETS-DIFFER there
+(MultipleModels.html: "For the first seven combination methods the models in
+all segments must have the same target variable").
 
 ## Set-up
 
@@ -221,6 +244,29 @@ git clone https://github.com/AmadeusITGroup/cPMML.git && cd cPMML && install.bat
 - MinGW-W64 with C++20 support
 
 ## Changelog
+
+### Changed: a MiningModel predicts each of its targets
+
+A MiningModel with several target MiningFields whose method is
+`selectFirst`, `selectAll` or `modelChain` gives each target the predictions
+of the segments that predict it (see "Models with several targets" above):
+`Result::target(name)` and the OutputFields whose `targetField` names a
+second target give that target's prediction (they had no value), and the
+model's target (the first) no longer reports a segment's prediction of
+another target as its own: for a record whose deciding segment predicts
+another target it gets no prediction from the segments, so the MiningModel's
+own Target finishes it as a record no segment predicts, with its priors
+(`TargetValue@priorProbability`, classification) or its
+`TargetValue@defaultValue` (regression) when it has them, otherwise no
+prediction (JPMML 1.7.7 gives no value there). A `defaultValue` written on
+`Target` itself is not a PMML attribute (pmml-4-4.xsd declares it on
+`TargetValue` only) and is ignored. A
+residual OutputField of a second target, the MiningModel's or a segment's,
+reads that target's actual value through the MiningModel's MiningField, so
+an invalid one fails the record under `returnInvalid`. A MiningModel with one
+target MiningField, and every aggregating method, score as before; the
+aggregating methods give the load warning W-SEGMENT-TARGETS-DIFFER when the
+segments' target MiningFields name different fields.
 
 ### Changed: namespace-prefixed PMML documents load
 

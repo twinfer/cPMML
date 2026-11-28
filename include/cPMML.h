@@ -286,8 +286,14 @@ class CPMML_API Result {
    * whichever target its targetField names) and its targets() is empty. A
    * target the model does not predict gives an empty Result (empty() is
    * true): in this release a NeuralNetwork predicts every target, each from
-   * its own NeuralOutputs and after its own Target; every other model type
-   * predicts its first target only.
+   * its own NeuralOutputs and after its own Target; a MiningModel under
+   * selectFirst, selectAll or modelChain predicts each target from the
+   * segments whose target MiningField names it (selectAll: the collection
+   * of their predictions, "[]" when no selected segment predicts it), so a
+   * record whose deciding segment predicts another target gives the model's
+   * target no prediction from the segments: the MiningModel's own Target
+   * priors or TargetValue defaultValue then apply when present, otherwise
+   * it has none; every other model type predicts its first target only.
    *
    * @code{.cpp}
    * cpmml::Result result = model.evaluate(sample);

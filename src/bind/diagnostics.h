@@ -232,6 +232,18 @@ inline constexpr std::string_view kNeuralTargetUnexposed = "W-NEURAL-TARGET-UNEX
 // message says which. A warning: such documents load (JPMML 1.7.7 refuses
 // them).
 inline constexpr std::string_view kNeuralTargetNoOutput = "W-NEURAL-TARGET-NO-OUTPUT";
+// Two segments of a MiningModel whose multipleModelMethod combines their
+// predictions (every method but selectFirst, selectAll and modelChain) have
+// target MiningFields naming different fields (design item P6.50).
+// MultipleModels.html: "For the first seven combination methods the models in
+// all segments must have the same target variable"; sum and weightedSum,
+// not among the seven, combine into one prediction too ("The first six
+// methods are applied to the predicted values of all models for which the
+// predicate evaluates to true"), and their message quotes that sentence.
+// Every segment's prediction is combined as the MiningModel's target, as
+// before P6.50. A warning: such documents load (JPMML 1.7.7 scores them so
+// with one target MiningField, refuses them with two).
+inline constexpr std::string_view kSegmentTargetsDiffer = "W-SEGMENT-TARGETS-DIFFER";
 // A prefixed element outside an Extension whose namespace is not a PMML
 // namespace, or whose prefix is not declared (design item P6.49,
 // utils/xml_namespace.h). Namespaces in XML 1.0 §1: an element's name is its

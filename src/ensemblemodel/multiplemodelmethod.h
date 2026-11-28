@@ -806,23 +806,158 @@ class MultipleModelMethod {
     return std::make_unique<InternalScore>(score);
   }
 
+  // ---- several targets (design item P6.50) -----------------------------------
+  //
+  // A MiningModel with two or more target MiningFields (P6.48:
+  // Model::target_names()) whose method returns a segment's own result
+  // (selectFirst, selectAll, modelChain) gives each of its targets the
+  // prediction of the segments that predict it: entry j of a segment's
+  // positions (bind::segment_target_positions, one definition with the
+  // binder) is the MiningModel's target the segment's j-th target counts
+  // as, -1 for none. MultipleModels.html: selectFirst "Simply use the first
+  // model for which the predicate in the Segment evaluates to true";
+  // selectAll "All models for which the predicate in the Segment evaluates to
+  // true are evaluated"; modelChain "The results provided from a modelChain
+  // MiningModel are the results from the last Segment executed in the chain";
+  // only the aggregating methods require one target ("For the first seven
+  // combination methods the models in all segments must have the same target
+  // variable"). A MiningModel with one target takes none of this: its
+  // methods are the ones below with AsOwn, as before.
+  struct TargetMap {
+    std::size_t count = 0;                               // the MiningModel's target MiningFields
+    std::vector<std::vector<std::ptrdiff_t>> positions;  // per segment, in document order
+  };
+
+  // The result of a MiningModel with one target: the segment's, as it is (a
+  // type, not a function pointer, so that the methods inline it away).
+  struct AsOwn {
+    std::unique_ptr<InternalScore> operator()(const Segment&, std::unique_ptr<InternalScore> score) const {
+      return score;
+    }
+  };
+
+  // `score`, the result of the segment at `positions`, as the result of a
+  // MiningModel with `count` targets: the prediction of the segment's model
+  // target goes to the target it counts as (positions[0]; the MiningModel's
+  // target keeps none when that is another one), each of the segment's
+  // other predictions (InternalScore::Targets, in the segment's order) to
+  // the target it counts as, the rest to none. The segment's OutputField
+  // values stay with the MiningModel's result (the fields are one Output,
+  // P6.48 choice (b)); each other target's entry carries its prediction and
+  // distribution only.
+  static std::unique_ptr<InternalScore> as_targets(std::unique_ptr<InternalScore> score,
+                                                   const std::vector<std::ptrdiff_t>& positions,
+                                                   const std::size_t count) {
+    auto targets = std::make_shared<InternalScore::Targets>();
+    targets->others.resize(count - 1);
+    std::shared_ptr<InternalScore> own;  // a later prediction of the segment that is the MiningModel target's
+    for (std::size_t j = 0; j < positions.size(); j++) {
+      const std::ptrdiff_t k = positions[j];
+      if (k < 0 || (j == 0 && k == 0)) continue;
+      std::shared_ptr<InternalScore> prediction;
+      if (j == 0)
+        prediction = std::make_shared<InternalScore>(prediction_of(*score));
+      else if (score->targets && j <= score->targets->others.size())
+        prediction = score->targets->others[j - 1];
+      if (k == 0)
+        own = std::move(prediction);
+      else
+        targets->others[k - 1] = std::move(prediction);
+    }
+    if (positions[0] != 0) {
+      drop_prediction(*score);
+      if (own) take_prediction(*score, *own);
+    }
+    score->targets = std::move(targets);
+    return score;
+  }
+
+  // `score` with the prediction and distribution of `from`.
+  static void take_prediction(InternalScore& score, const InternalScore& from) {
+    score.empty = from.empty;
+    score.score = from.score;
+    score.raw_score = from.raw_score;
+    score.double_score = from.double_score;
+    score.probabilities = from.probabilities;
+    score.confidence = from.confidence;
+  }
+
+  // The prediction and distribution of `score`, without its OutputField values.
+  static InternalScore prediction_of(const InternalScore& score) {
+    InternalScore prediction(score);
+    prediction.num_outputs.clear();
+    prediction.str_outputs.clear();
+    prediction.targets.reset();
+    return prediction;
+  }
+
+  // `score` without a prediction of the MiningModel's target: its OutputField
+  // values (and their collection texts) stay.
+  static void drop_prediction(InternalScore& score) {
+    score.empty = true;
+    score.score.clear();
+    score.raw_score.clear();
+    score.double_score.reset();
+    score.probabilities.clear();
+    score.confidence.reset();
+  }
+
+  // The methods of a MiningModel with several targets (EnsembleModel builds
+  // them once its segments are built); the others are to_function's.
+  static Function with_targets(const MultipleModelMethodType method, const MissingPrediction& mp,
+                               std::shared_ptr<const TargetMap> map, Function aggregating) {
+    // A segment's place in its Segments, in document order.
+    const auto as_result_in = [map](const Segments& e) {
+      return [map, &e](const Segment& segment, std::unique_ptr<InternalScore> score) {
+        return as_targets(std::move(score), map->positions[static_cast<std::size_t>(&segment - e.data())],
+                          map->count);
+      };
+    };
+    switch (method) {
+      case MultipleModelMethodType::SELECT_FIRST:
+        return [mp, as_result_in](const Sample& s, const Segments& e) {
+          return select_first(s, e, mp, as_result_in(e));
+        };
+      case MultipleModelMethodType::MODEL_CHAIN:
+        return [mp, as_result_in](const Sample& s, const Segments& e) {
+          return model_chain(s, e, mp, as_result_in(e));
+        };
+      case MultipleModelMethodType::SELECT_ALL:
+        return [mp, map](const Sample& s, const Segments& e) { return select_all_targets(s, e, mp, *map); };
+      default:
+        return aggregating;
+    }
+  }
+
   // The first selected segment's result stands, even when it has none; only
   // skipSegment moves on to the next selected segment. Its OutputFields come
   // with it, also when it has no prediction (see "segment OutputFields").
+  //
+  // `as_result` makes the MiningModel's result of the selected segment's
+  // (AsOwn: as it is; as_targets: for a MiningModel with several targets,
+  // P6.50).
+  template <class AsResult = AsOwn>
   inline static std::unique_ptr<InternalScore> select_first(const Sample& sample, const Segments& ensemble,
-                                                            const MissingPrediction& mp) {
+                                                            const MissingPrediction& mp,
+                                                            AsResult as_result = {}) {
     for (const auto& segment : ensemble) {
       if (!segment.predicate(sample)) continue;
       std::unique_ptr<InternalScore> score = segment.result(sample);
-      if (!score->empty) return carrying(segment, std::move(score));
+      if (!score->empty) return as_result(segment, carrying(segment, std::move(score)));
       if (mp.treatment == MissingPredictionTreatment::SKIP_SEGMENT) continue;
-      if (!segment.has_outputs) break;
-      // No prediction, so a fresh empty score: only the fields carry over.
+      // No prediction, so a fresh empty score: only the fields carry over
+      // (and the predictions of the segment's other targets, P6.50).
+      if (!segment.has_outputs) {
+        auto none = std::make_unique<InternalScore>();
+        none->targets = std::move(score->targets);
+        return as_result(segment, std::move(none));
+      }
       auto none = std::make_unique<EnsembleScore>();
       none->fields = fields_of(*segment.model, *score);
       none->num_outputs = std::move(score->num_outputs);
       none->str_outputs = std::move(score->str_outputs);
-      return none;
+      none->targets = std::move(score->targets);
+      return as_result(segment, std::move(none));
     }
     return std::make_unique<InternalScore>();
   }
@@ -863,6 +998,61 @@ class MultipleModelMethod {
     return score;
   }
 
+  // selectAll for a MiningModel with several targets (P6.50): each target's
+  // prediction is the collection of the predictions of the selected
+  // segments that predict it (TargetMap), in document order, "[]" when no
+  // selected segment does (MultipleModels.html: "it should return an empty
+  // set of values when no predicates match"; JPMML 1.7.7 gives such a
+  // target no value, D105); a missing entry is null, and under returnMissing
+  // one voids the whole result ("if at least one model has a missing result,
+  // the whole MiningModel's result should be missing"). The segments'
+  // OutputFields are collected as for one target. Each segment is scored
+  // once, for its predictions and its OutputFields together.
+  inline static std::unique_ptr<InternalScore> select_all_targets(const Sample& sample, const Segments& ensemble,
+                                                                  const MissingPrediction& mp,
+                                                                  const TargetMap& map) {
+    std::vector<std::string> texts(map.count, "[");
+    std::vector<bool> started(map.count, false);
+    bool with_fields = false;
+    std::vector<std::vector<ResultField>> fields;
+    for (std::size_t i = 0; i < ensemble.size(); i++) {
+      const Segment& segment = ensemble[i];
+      if (!segment.predicate(sample)) continue;
+      const std::unique_ptr<InternalScore> score = segment.has_outputs ? segment.result(sample) : segment.score(sample);
+      const auto& positions = map.positions[i];
+      for (std::size_t j = 0; j < positions.size(); j++) {
+        if (positions[j] < 0) continue;
+        const auto k = static_cast<std::size_t>(positions[j]);
+        const InternalScore* own = score->target_score(j);
+        const bool missing = own == nullptr || own->empty;
+        if (missing && mp.treatment == MissingPredictionTreatment::RETURN_MISSING)
+          return std::make_unique<InternalScore>();
+        if (started[k]) texts[k] += ", ";
+        texts[k] += missing ? "null" : own->score;
+        started[k] = true;
+      }
+      if (segment.has_outputs) {
+        with_fields = true;
+        fields.push_back(fields_of(*segment.model, *score));
+      } else {
+        fields.emplace_back();
+      }
+    }
+    for (auto& text : texts) text += "]";
+    std::unique_ptr<InternalScore> result;
+    if (with_fields) {
+      auto collected = std::make_unique<EnsembleScore>(texts[0]);
+      add_collections(*collected, fields);
+      result = std::move(collected);
+    } else {
+      result = std::make_unique<InternalScore>(texts[0]);
+    }
+    result->targets = std::make_shared<InternalScore::Targets>();
+    for (std::size_t k = 1; k < map.count; k++)
+      result->targets->others.push_back(std::make_shared<InternalScore>(texts[k]));
+    return result;
+  }
+
   // modelChain: "Segments whose Predicates evaluate to TRUE are executed in the
   // order they appear", and the result is that of the last one executed. A
   // predicate may read the OutputFields of the segments before it, so segment
@@ -895,8 +1085,15 @@ class MultipleModelMethod {
   // skipSegment, which JPMML refuses here, acts as continue. JPMML also throws
   // when such a segment declares an OutputField; the spec's "processing should
   // continue normally" is followed instead.
+  //
+  // `as_result` as for selectFirst: the last executed segment's result is the
+  // MiningModel's (P6.50: for a MiningModel with several targets, of the
+  // targets that segment predicts; the earlier steps' predictions reach it
+  // only through their OutputFields).
+  template <class AsResult = AsOwn>
   inline static std::unique_ptr<InternalScore> model_chain(const Sample& sample, const Segments& ensemble,
-                                                           const MissingPrediction& mp) {
+                                                           const MissingPrediction& mp,
+                                                           AsResult as_result = {}) {
     Sample tmp_sample = sample;
     Sample before_last;                // tmp_sample as it was before `last` ran
     const Segment* last = nullptr;     // the last segment executed so far
@@ -904,7 +1101,8 @@ class MultipleModelMethod {
     for (size_t i = 0; i < ensemble.size(); i++) {
       const Segment& segment = ensemble[i];
       if (!segment.predicate(tmp_sample)) continue;
-      if (i + 1 == ensemble.size()) return carrying(segment, segment.model->augment_last(tmp_sample, sample));
+      if (i + 1 == ensemble.size())
+        return as_result(segment, carrying(segment, segment.model->augment_last(tmp_sample, sample)));
 
       before_last = tmp_sample;
       const bool predicted = segment.model->augment(tmp_sample, sample);
@@ -915,7 +1113,7 @@ class MultipleModelMethod {
 
     if (!last) return std::make_unique<InternalScore>();  // no segment selected
     tmp_sample = std::move(before_last);
-    return carrying(*last, last->model->augment_last(tmp_sample, sample));
+    return as_result(*last, carrying(*last, last->model->augment_last(tmp_sample, sample)));
   }
 };
 
