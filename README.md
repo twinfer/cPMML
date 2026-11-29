@@ -257,6 +257,24 @@ git clone https://github.com/AmadeusITGroup/cPMML.git && cd cPMML && install.bat
 
 ## Changelog
 
+### Changed: NeuralNetwork outputs invert descending normalizations; a normalization without an inverse no longer loads
+
+A NeuralOutput whose `NormContinuous` (its own, or that of a DerivedField the
+output reads its target through) has `LinearNorm` norm values that descend is
+now denormalized by the inverse of that normalization: the prediction is the
+`orig` of the segment whose norm interval holds the neuron's activation,
+interpolated, and extrapolated from the nearest segment outside the norm
+range. The previous release walked every normalization as if its norm values
+ascended, so with three or more descending points it took the wrong segment
+(over (0, 2), (20, 1), (30, 0) an activation of 1.5 gave 15 instead of 10).
+Normalizations with two points, or with ascending norm values, score exactly
+as before.
+
+A NeuralNetwork whose output is denormalized by a `NormContinuous` whose norm
+values rise and fall (or one of which is NaN) no longer loads
+(E-NEURAL-NORM-NOT-MONOTONE): two of its segments map onto one activation, so
+the inverse the specification asks for is not a function.
+
 ### Changed: NeuralNetwork outputs read their target through aliases and invert every normalization; linear neurons read their own connections only
 
 A NeuralOutput whose `NormContinuous` or `NormDiscrete` names a DerivedField

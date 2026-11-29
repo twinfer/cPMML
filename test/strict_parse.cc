@@ -7723,6 +7723,134 @@ static void neural_alias_norm_linear_cons() {
   }
 }
 
+// Design item P6.69 (decision (34b), B151): the inverse of a NeuralOutput's
+// NormContinuous takes the segment whose norm interval holds the activation
+// whether the norm values ascend or descend (Transformations.html sorts the
+// LinearNorms by orig only: "Within NormContinous the elements LinearNorm
+// must be strictly sorted by ascending value of orig"; NeuralNetwork.html:
+// "the scoring procedure must apply the inverse of the normalization in
+// order to map the neuron activation to a value in the original domain"),
+// extrapolated from the nearest segment outside the norm range (D119); norm
+// values that rise and fall (or hold a NaN) have no inverse:
+// E-NEURAL-NORM-NOT-MONOTONE. Before P6.69 three or more descending norm
+// values took the wrong segment. Scores hand-computed from the spec (JPMML
+// 1.7.7 throws NotImplementedException for every descending one, D119;
+// probes p6zf/p6_69_neural_invert_descending/probe).
+static void neural_invert_descending() {
+  // o1 = x1, the activation; y the target, d a TransformationDictionary field.
+  const auto doc = [](const std::string& output, const std::string& td = "", const char* function = "regression") {
+    const bool cls = std::string(function) == "classification";
+    return std::string(R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+<DataDictionary><DataField name="x1" optype="continuous" dataType="double"/>)") +
+           (cls ? R"(<DataField name="y" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/></DataField>)"
+                : R"(<DataField name="y" optype="continuous" dataType="double"/>)") +
+           "</DataDictionary>\n" +
+           (td.empty() ? std::string() : "<TransformationDictionary>" + td + "</TransformationDictionary>\n") +
+           R"(<NeuralNetwork functionName=")" + function + R"(" activationFunction="identity">
+<MiningSchema><MiningField name="x1"/><MiningField name="y" usageType="target"/></MiningSchema>
+<NeuralInputs><NeuralInput id="i1"><DerivedField optype="continuous" dataType="double"><FieldRef field="x1"/></DerivedField></NeuralInput></NeuralInputs>
+<NeuralLayer><Neuron id="o1" bias="0"><Con from="i1" weight="1"/></Neuron><Neuron id="o2" bias="0"><Con from="i1" weight="2"/></Neuron></NeuralLayer>
+<NeuralOutputs>)" + output + "</NeuralOutputs></NeuralNetwork></PMML>";
+  };
+  // A NormContinuous of `field` over the (orig, norm) points.
+  const auto nc = [](const char* field, const std::vector<std::pair<const char*, const char*>>& points) {
+    std::string s = std::string(R"(<NormContinuous field=")") + field + R"(">)";
+    for (const auto& [orig, norm] : points) s += std::string(R"(<LinearNorm orig=")") + orig + R"(" norm=")" + norm + R"("/>)";
+    return s + "</NormContinuous>";
+  };
+  const auto out = [](const char* neuron, const std::string& expression) {
+    return std::string(R"(<NeuralOutput outputNeuron=")") + neuron +
+           R"("><DerivedField optype="continuous" dataType="double">)" + expression + "</DerivedField></NeuralOutput>";
+  };
+  const auto at = [](const cpmml::Model& m, const char* x1) { return m.evaluate({{"x1", x1}}).as_double(); };
+  const std::vector<std::pair<const char*, const char*>> desc3{{"0", "2"}, {"20", "1"}, {"30", "0"}};
+
+  // The output's own NormContinuous, (0, 2), (20, 1), (30, 0): 20 (2 - a) up
+  // to a = 1, then 20 + 10 (1 - a) (before P6.69: 15 at 1.5, 30 at 0.5).
+  {
+    const cpmml::Model m = load(doc(out("o1", nc("y", desc3))));
+    CHECK(at(m, "3") == -20.0);  // extrapolated from (0, 2), (20, 1)
+    CHECK(at(m, "2") == 0.0);    // at the first norm point
+    CHECK(at(m, "1.5") == 10.0);
+    CHECK(at(m, "1") == 20.0);  // at an inner norm point: its orig
+    CHECK(at(m, "0.5") == 25.0);
+    CHECK(at(m, "0") == 30.0);    // at the last norm point
+    CHECK(at(m, "-1") == 40.0);   // extrapolated from (20, 1), (30, 0)
+    CHECK(at(m, "INF") == -std::numeric_limits<double>::infinity());
+    CHECK(at(m, "-INF") == std::numeric_limits<double>::infinity());
+  }
+  // Through a DerivedField d = NormContinuous of y (B149's path), four points.
+  {
+    const cpmml::Model m = load(doc(out("o1", R"(<FieldRef field="d"/>)"),
+                                    R"(<DerivedField name="d" optype="continuous" dataType="double">)" +
+                                        nc("y", {{"-10", "4"}, {"0", "2"}, {"5", "1"}, {"25", "-1"}}) + "</DerivedField>"));
+    CHECK(at(m, "5") == -15.0);
+    CHECK(at(m, "4") == -10.0);
+    CHECK(at(m, "3") == -5.0);
+    CHECK(at(m, "2") == 0.0);
+    CHECK(at(m, "1.5") == 2.5);
+    CHECK(at(m, "1") == 5.0);
+    CHECK(at(m, "0") == 15.0);
+    CHECK(at(m, "-1") == 25.0);
+    CHECK(at(m, "-2") == 35.0);
+  }
+  // The output's own over d's, both descending: d = 2 - a of o2 = 2 x1, then d's inverse.
+  {
+    const cpmml::Model m = load(doc(out("o2", nc("d", {{"0", "2"}, {"1", "1"}, {"2", "0"}})),
+                                    R"(<DerivedField name="d" optype="continuous" dataType="double">)" + nc("y", desc3) +
+                                        "</DerivedField>"));
+    CHECK(at(m, "0.75") == 25.0);  // o2 1.5: d = 0.5, y = 20 + 10 (1 - 0.5)
+    CHECK(at(m, "0.25") == 10.0);  // o2 0.5: d = 1.5, y = 20 (2 - 1.5)
+  }
+  // Two descending points (already right before P6.69): 10 (1 - a).
+  {
+    const cpmml::Model m = load(doc(out("o1", nc("y", {{"0", "1"}, {"10", "0"}}))));
+    CHECK(at(m, "2") == -10.0);
+    CHECK(at(m, "0.5") == 5.0);
+    CHECK(at(m, "-1") == 20.0);
+  }
+  // Ascending, unchanged: at a norm point its orig.
+  {
+    const cpmml::Model m = load(doc(out("o1", nc("y", {{"0", "0"}, {"20", "1"}, {"30", "2"}}))));
+    CHECK(at(m, "1") == 20.0);
+    CHECK(at(m, "1.5") == 25.0);
+    CHECK(at(m, "3") == 40.0);
+    CHECK(at(m, "-1") == -20.0);
+  }
+  // A flat piece (two equal norm values): the activation at it maps to the
+  // later point's orig, ascending as before P6.69 and descending alike.
+  CHECK(at(load(doc(out("o1", nc("y", {{"0", "0"}, {"10", "1"}, {"20", "1"}, {"30", "2"}})))), "1") == 20.0);
+  CHECK(at(load(doc(out("o1", nc("y", {{"0", "2"}, {"10", "1"}, {"20", "1"}, {"30", "0"}})))), "1") == 20.0);
+
+  // Norm values that rise and fall: a load error naming the NormContinuous's field.
+  const std::vector<std::pair<const char*, const char*>> rises{{"0", "0"}, {"20", "2"}, {"30", "1"}};
+  CHECK(load_error(doc(out("o1", nc("y", rises)))) ==
+        "E-NEURAL-NORM-NOT-MONOTONE: NeuralNetwork: outputNeuron \"o1\" is denormalized by the inverse of the "
+        "NormContinuous of field \"y\", whose LinearNorm norm values (0, 2, 1) neither ascend nor descend: two of its "
+        "segments map onto one activation, so its inverse is no function (NeuralNetwork.html: \"the scoring procedure "
+        "must apply the inverse of the normalization in order to map the neuron activation to a value in the "
+        "original domain\"; P6.69, B151)");
+  CHECK(load_error(doc(out("o1", R"(<FieldRef field="d"/>)"),
+                       R"(<DerivedField name="d" optype="continuous" dataType="double">)" + nc("y", rises) + "</DerivedField>"))
+            .rfind("E-NEURAL-NORM-NOT-MONOTONE: NeuralNetwork: outputNeuron \"o1\"", 0) == 0);
+  // The second inverse of a chain (the output's own ascending, d's rising and falling).
+  CHECK(load_error(doc(out("o1", nc("d", {{"0", "0"}, {"1", "1"}})),
+                       R"(<DerivedField name="d" optype="continuous" dataType="double">)" + nc("y", rises) + "</DerivedField>"))
+            .rfind("E-NEURAL-NORM-NOT-MONOTONE: NeuralNetwork: outputNeuron \"o1\" is denormalized by the inverse of the "
+                   "NormContinuous of field \"y\", whose LinearNorm norm values (0, 2, 1)", 0) == 0);
+  CHECK(contains(load_error(doc(out("o1", nc("y", {{"0", "0"}, {"10", "NaN"}, {"20", "2"}})))),
+                 "whose LinearNorm norm values (0, NaN, 2) hold a NaN, which has no order: its inverse is no function"));
+  // A NormContinuous output of a classification network (D95 (d)) alike.
+  CHECK(load_error(doc(out("o1", nc("y", rises)), "", "classification")).rfind("E-NEURAL-NORM-NOT-MONOTONE: ", 0) == 0);
+  // An output the network does not invert (its field is no target: W-NEURAL-OUTPUT-UNUSED) still loads.
+  CHECK(at(load(doc(out("o1", nc("x1", rises)) + out("o2", R"(<FieldRef field="y"/>)"))), "1") == 2.0);
+  // A NormContinuous no output inverts (an input's) is not this rule's.
+  CHECK(at(load(doc(out("o1", R"(<FieldRef field="y"/>)"),
+                    R"(<DerivedField name="d" optype="continuous" dataType="double">)" + nc("x1", rises) + "</DerivedField>")),
+           "1") == 1.0);
+}
+
 // Design item P6.65 (decision (30a)): one place per value in an ordinal
 // field's order. DataDictionary.html: "For ordinal fields, if a sequence of
 // Value elements is given, the sequence defines the ascending order on the
@@ -7894,6 +8022,7 @@ int main() {
   neural_network_layers();
   neural_regression_unused_rbf_cons();
   neural_alias_norm_linear_cons();
+  neural_invert_descending();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;

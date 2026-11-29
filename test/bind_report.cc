@@ -2611,6 +2611,51 @@ void rule_cases() {
       // A topology error comes first: the engine stops at it, before the
       // NeuralOutputs' classes (here y's class a twice).
       expect("p6.66-topology-first", unused_rule, cls(nd("1", "y", "a") + nd("9", "y", "a")), {"E-NEURON-REF-UNKNOWN"});
+      {
+        // P6.69 (decision (34b), B151): a NormContinuous an output is
+        // denormalized by whose norm values rise and fall (or hold a NaN) has
+        // no inverse, the engine's E-NEURAL-NORM-NOT-MONOTONE
+        // (neural_norm_not_monotone); descending ones load.
+        const auto reg = [](const std::string& output, const std::string& transformations = "") {
+          return pmml(field("x", "double") + field("y", "double"),
+                      transformations + "<NeuralNetwork functionName=\"regression\" activationFunction=\"identity\">\n<MiningSchema>" +
+                          mf("x") + mf("y", "usageType=\"target\"") +
+                          "</MiningSchema>\n<NeuralInputs><NeuralInput id=\"0\"><DerivedField optype=\"continuous\" "
+                          "dataType=\"double\"><FieldRef field=\"x\"/></DerivedField></NeuralInput></NeuralInputs>\n"
+                          "<NeuralLayer><Neuron id=\"1\" bias=\"0\"><Con from=\"0\" weight=\"1\"/></Neuron></NeuralLayer>\n"
+                          "<NeuralOutputs>\n<NeuralOutput outputNeuron=\"1\"><DerivedField optype=\"continuous\" "
+                          "dataType=\"double\">" + output + "</DerivedField></NeuralOutput>\n</NeuralOutputs>\n</NeuralNetwork>\n");
+        };
+        const auto nc = [](const char* f, const char* n1, const char* n2, const char* n3) {
+          return std::string("<NormContinuous field=\"") + f + "\"><LinearNorm orig=\"0\" norm=\"" + n1 +
+                 "\"/><LinearNorm orig=\"20\" norm=\"" + n2 + "\"/><LinearNorm orig=\"30\" norm=\"" + n3 +
+                 "\"/></NormContinuous>";
+        };
+        const std::string p69 = "NeuralNetwork.html: \"apply the inverse of the normalization\" (P6.69, B151)";
+        expect("p6.69-norm-descending", p69, reg(nc("y", "2", "1", "0")), {});
+        expect("p6.69-norm-descending-chain", p69,
+               reg("<FieldRef field=\"d\"/>", td(derived("d", "double", nc("y", "2", "1", "0")))), {});
+        const std::string rises = reg(nc("y", "0", "2", "1"));
+        expect("p6.69-norm-not-monotone", p69, rises, {"E-NEURAL-NORM-NOT-MONOTONE"});
+        engine_message("p6.69-norm-not-monotone-message", rises, line_of(rises, "<NormContinuous"),
+                       "NeuralNetwork: outputNeuron \"1\" is denormalized by the inverse of the NormContinuous of "
+                       "field \"y\", whose LinearNorm norm values (0, 2, 1) neither ascend nor descend: two of its "
+                       "segments map onto one activation, so its inverse is no function (NeuralNetwork.html: \"the "
+                       "scoring procedure must apply the inverse of the normalization in order to map the neuron "
+                       "activation to a value in the original domain\"; P6.69, B151)",
+                       "E-NEURAL-NORM-NOT-MONOTONE");
+        const std::string chain = reg("<FieldRef field=\"d\"/>", td(derived("d", "double", nc("y", "0", "2", "1"))));
+        expect("p6.69-norm-not-monotone-chain", p69, chain, {"E-NEURAL-NORM-NOT-MONOTONE"});
+        expect("p6.69-norm-not-monotone-second", p69,
+               reg("<NormContinuous field=\"d\"><LinearNorm orig=\"0\" norm=\"0\"/><LinearNorm orig=\"1\" "
+                   "norm=\"1\"/></NormContinuous>",
+                   td(derived("d", "double", nc("y", "0", "2", "1")))),
+               {"E-NEURAL-NORM-NOT-MONOTONE"});
+        expect("p6.69-norm-nan", p69, reg(nc("y", "0", "NaN", "2")), {"E-NEURAL-NORM-NOT-MONOTONE"});
+        // Of an input: the output is left out, no inverse is taken.
+        expect("p6.69-norm-not-monotone-unused", p69, reg(nc("x", "0", "2", "1")),
+               {"W-NEURAL-OUTPUT-UNUSED", "W-NEURAL-TARGET-NO-OUTPUT"});
+      }
     }
     {
       const std::string doc = pmml(R"P(<DataField name="x" optype="categorical" dataType="string"></DataField>

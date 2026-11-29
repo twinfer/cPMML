@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -94,7 +95,8 @@ class NeuralNetworkModel : public InternalModel {
     // previous level whose activations are all finite keeps the matrix
     // product, bit for bit; one with an infinite or NaN activation gave 0 *
     // inf = NaN there, so a partial neuron then sums its own `cons`
-    // (forward_pass). Before P6.68 it did so for every record.
+    // (forward_pass). Before P6.68 every neuron took the matrix product for
+    // every record, so such a partial neuron gave NaN there.
     std::vector<Skip> cons;
   };
 
@@ -512,6 +514,9 @@ class NeuralNetworkModel : public InternalModel {
             linear.orig.push_back(linear_norm.required_double_attribute("orig"));
             linear.norm.push_back(linear_norm.required_double_attribute("norm"));
           }
+          // P6.69 (B151): an inverse that is a function (bind::neural_norm_not_monotone).
+          if (const auto why = cpmml::bind::neural_norm_not_monotone(no.xml(), reads.norms[i], linear.norm))
+            throw cpmml::ParsingException(std::string(cpmml::bind::code::kNeuralNormNotMonotone) + ": " + *why);
           if (i == 0) {
             output.orig = std::move(linear.orig);
             output.norm = std::move(linear.norm);
@@ -752,13 +757,27 @@ class NeuralNetworkModel : public InternalModel {
     return v;
   }
 
+  // P6.69 (decision (34b), B151): the norm values are monotone (refused at
+  // load otherwise, bind::neural_norm_not_monotone), ascending or descending
+  // (Transformations.html sorts the LinearNorms by orig only). The segment is
+  // the first whose far end lies beyond the value in the norm values'
+  // direction, else the last: the one whose norm interval holds it, the
+  // nearest outside [norm_1, norm_n] (extrapolated, D119); a value exactly at
+  // an inner norm point takes the segment starting there, so it maps to that
+  // point's orig. Descending, this is the ascending walk over the negated
+  // norm values and value (negation is exact, so bit for bit that inverse).
+  // Before P6.69 every NormContinuous was walked as ascending: three or more
+  // descending norm values took the wrong segment (two take segment 0
+  // either way). Ascending (or all equal) norm values take the same
+  // comparisons as before, bit for bit.
   static double invert(const std::vector<double>& norm, const std::vector<double>& orig, const double value) {
     if (norm.size() < 2) return value;
 
+    const bool descending = norm.back() < norm.front();
     size_t segment = 0;
     for (size_t i = 0; i + 1 < norm.size(); i++) {
       segment = i;
-      if (value < norm[i + 1]) break;
+      if (descending ? value > norm[i + 1] : value < norm[i + 1]) break;
     }
 
     const double span = norm[segment + 1] - norm[segment];

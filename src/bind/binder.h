@@ -692,6 +692,55 @@ inline NeuralOutputReads neural_output_reads(pugi::xml_node model, pugi::xml_nod
   return r;
 }
 
+// Design item P6.69 (decision (34b), B151): whether a NormContinuous of a
+// NeuralOutput's field chain (NeuralOutputReads::norms) can be inverted, ONE
+// rule read by the engine (NeuralNetworkModel::parse_neural_outputs, which
+// throws "E-NEURAL-NORM-NOT-MONOTONE: <message>") and the binder's report
+// (Binder::report_neural_outputs, the same code and message at the
+// NormContinuous's line). `norm` holds its LinearNorm@norm values in document
+// order. NeuralNetwork.html: "Note that the scoring procedure must apply the
+// inverse of the normalization in order to map the neuron activation to a
+// value in the original domain"; Transformations.html: "The sequence of
+// LinearNorm elements defines a sequence of points for a stepwise linear
+// interpolation function", "Within NormContinous the elements LinearNorm must
+// be strictly sorted by ascending value of orig", "the normalized value is
+// b1+ ( x-a1)/(a2-a1)*(b2-b1) for a1 <= x <= a2": the spec orders the points
+// by orig only, so the norm values may ascend or descend. The map has an
+// inverse when they are monotone (each never above, or each never below, the
+// previous one; NeuralNetworkModel::invert takes the segment whose norm
+// interval holds the activation, either way). When they rise and fall (or one
+// is NaN, which has no order) two segments map onto one activation: the
+// inverse is no function and the spec does not say which preimage is the
+// prediction, so the network is refused at load. Before P6.69 the inverse
+// assumed ascending norm values: three or more descending ones took the
+// wrong segment, silently (B151). No corpus document has a NeuralNetwork
+// NormContinuous whose norm values are not ascending (P6.69's scan).
+// JPMML 1.7.7 inverts only within [norm_1, norm_n] read as ascending: it
+// throws NotImplementedException for every activation of a descending one
+// and scores a rising-and-falling one by its own segment walk (D119).
+inline std::optional<std::string> neural_norm_not_monotone(pugi::xml_node neural_output,
+                                                          pugi::xml_node norm_continuous,
+                                                          const std::vector<double>& norm) {
+  bool ascending = true, descending = true;
+  for (std::size_t i = 0; i + 1 < norm.size(); i++) {
+    if (!(norm[i] <= norm[i + 1])) ascending = false;
+    if (!(norm[i] >= norm[i + 1])) descending = false;
+  }
+  if (ascending || descending) return std::nullopt;
+  std::string values;
+  for (pugi::xml_node ln : norm_continuous.children("LinearNorm"))
+    values += (values.empty() ? "" : ", ") + std::string(ln.attribute("norm").value());
+  return "NeuralNetwork: outputNeuron " + detail::quoted_escaped(neural_output.attribute("outputNeuron").value()) +
+         " is denormalized by the inverse of the NormContinuous of field " +
+         detail::quoted_escaped(norm_continuous.attribute("field").value()) + ", whose LinearNorm norm values (" +
+         values +
+         (std::any_of(norm.begin(), norm.end(), [](double v) { return std::isnan(v); })
+              ? ") hold a NaN, which has no order: its inverse is no "
+              : ") neither ascend nor descend: two of its segments map onto one activation, so its inverse is no ") +
+         "function (NeuralNetwork.html: \"the scoring procedure must apply the inverse of the normalization in "
+         "order to map the neuron activation to a value in the original domain\"; P6.69, B151)";
+}
+
 // The position, among the NeuralNetwork `model`'s target MiningFields
 // (target_mining_fields, P6.48), of the target a NeuralOutput decodes: the
 // target the field it reads names (neural_output_reads); 0, the model's
@@ -5705,7 +5754,27 @@ class Binder {
       if (k == kNeuralOutputUnused) continue;  // P6.66: no class of any target (B121)
       if (k > 0 && !neural_predicts(model, names[k])) continue;
       const pugi::xml_node nd = no.child("DerivedField").child("NormDiscrete");
-      if (!nd) continue;
+      if (!nd) {
+        // P6.69 (B151): each NormContinuous the output is denormalized by,
+        // in the engine's order (neural_norm_not_monotone).
+        if (!no.attribute("outputNeuron")) return;  // required: the engine refuses it first
+        for (pugi::xml_node nc : neural_output_reads(model, no, targets).norms) {
+          std::vector<double> norm;
+          for (pugi::xml_node ln : nc.children("LinearNorm")) {
+            double o = 0.0, v = 0.0;
+            // required doubles: the engine refuses a missing or malformed one first
+            if (!lexical::parse_double(ln.attribute("orig").value(), o) ||
+                !lexical::parse_double(ln.attribute("norm").value(), v))
+              return;
+            norm.push_back(v);
+          }
+          if (const auto why = neural_norm_not_monotone(no, nc, norm)) {
+            error(code::kNeuralNormNotMonotone, ctx, nc, *why);
+            return;
+          }
+        }
+        continue;
+      }
       if (!nd.attribute("value")) return;  // required: the engine refuses it first
       auto r = engine_class_text(nd, nd.attribute("value").value(), k == 0 ? std::string_view() : names[k]);
       if (!r) return;

@@ -170,6 +170,12 @@ inline constexpr std::string_view kNeuronRefUnknown = "E-NEURON-REF-UNKNOWN";
 // NeuralOutput@outputNeuron naming a NeuralInput ("an output neuron is
 // defined by a Neuron"). Engine and report alike (bind::neural_topology).
 inline constexpr std::string_view kNeuronRefInvalid = "E-NEURON-REF-INVALID";
+// Design item P6.69 (decision (34b), B151): a NormContinuous a NeuralOutput
+// is denormalized by whose LinearNorm norm values neither ascend nor descend
+// (or hold a NaN): its inverse is no function (NeuralNetwork.html: "the
+// scoring procedure must apply the inverse of the normalization"). Engine and
+// report alike (binder.h neural_norm_not_monotone).
+inline constexpr std::string_view kNeuralNormNotMonotone = "E-NEURAL-NORM-NOT-MONOTONE";
 
 // Q3: a name not in the model's scope, resolved in an enclosing one.
 inline constexpr std::string_view kScopeImplicit = "W-SCOPE-IMPLICIT";
