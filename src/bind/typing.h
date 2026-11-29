@@ -453,10 +453,9 @@ inline ApplyType apply_result_type(const fn::Signature& sig, const std::vector<S
 // representation for boolean is the set of literals {true, false}"). Any
 // other position (a number or boolean declaration, an untyped OutputField, an
 // operand of arithmetic or of a comparison, a condition) declares no string,
-// and the `if` keeps no type (nullopt), as before: the binder reports
-// E-TYPE-BOOLEAN-MIXED and the engine reads the branch as it did (smallest
-// choice; a boolean or number declaration would need the string branch
-// read strictly, which no kernel of `if` does). `enclosing` is the dataType
+// and the `if` keeps no type (nullopt): since P6.70 (B75, decision (35b))
+// that is a load error, E-TYPE-BOOLEAN-MIXED, in the binder's report and the
+// engine's load alike (binder.h boolean_mixed_if_refused). `enclosing` is the dataType
 // of the DerivedField or OutputField whose expression holds the `if`
 // (enclosing_datatype).
 // The dataType of the DerivedField or OutputField whose expression holds

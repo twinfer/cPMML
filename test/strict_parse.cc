@@ -7962,6 +7962,131 @@ static void ordinal_value_places() {
   CHECK(ordered.evaluate({{"o", "b"}}).as_string() == "no");
 }
 
+// Design item P6.70 (B75, decision (35b), decided 2026-11-29 after P6.69):
+// an `if` whose THEN and ELSE are a boolean and a string or a number has no
+// common type unless its position takes its value as a string (P6.21, B73):
+// Functions.html, "boolean dataTypes can not be mixed with other types in a
+// defined function without explicitly defining the expected output
+// dataType". Everywhere else it is a load error, E-TYPE-BOOLEAN-MIXED, in
+// the engine and the binder's report by one rule and one message
+// (bind::boolean_mixed_if_refused). Each refused document loads on base
+// f4eac1c, which cast the mix as a double: an untyped OutputField over
+// if(b, s, bb) wrote -1.0 (the pool code of the input q), 1.0 and 0.0
+// (JPMML 1.7.7: q, true, false; D120).
+static void boolean_mixed_if() {
+  const auto doc = [](const std::string& outputs, const std::string& td = "") {
+    return std::string(R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="b" optype="categorical" dataType="boolean"/>
+    <DataField name="c" optype="categorical" dataType="boolean"/>
+    <DataField name="bb" optype="categorical" dataType="boolean"/>
+    <DataField name="s" optype="categorical" dataType="string"/>
+    <DataField name="x" optype="continuous" dataType="double"/>
+    <DataField name="i" optype="continuous" dataType="integer"/>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>)") +
+           (td.empty() ? std::string() : "<TransformationDictionary>" + td + "</TransformationDictionary>") + R"(
+  <RegressionModel functionName="regression">
+    <MiningSchema><MiningField name="b"/><MiningField name="c"/><MiningField name="bb"/><MiningField name="s"/>
+      <MiningField name="x"/><MiningField name="i"/><MiningField name="y" usageType="target"/></MiningSchema>
+    <Output>)" + outputs + R"(</Output>
+    <RegressionTable intercept="0"><NumericPredictor name="x" coefficient="1"/></RegressionTable>
+  </RegressionModel>
+</PMML>)";
+  };
+  const auto of = [](const std::string& expression, const std::string& type = "") {
+    return R"(<OutputField name="o" feature="transformedValue")" +
+           (type.empty() ? std::string() : " dataType=\"" + type + "\"") + ">" + expression + "</OutputField>";
+  };
+  const auto df = [](const std::string& expression, const std::string& type) {
+    return R"(<DerivedField name="d" optype="categorical" dataType=")" + type + R"(">)" + expression +
+           "</DerivedField>";
+  };
+  const auto call = [](const std::string& function, const std::string& arguments) {
+    return R"(<Apply function=")" + function + R"(">)" + arguments + "</Apply>";
+  };
+  const std::string b = R"(<FieldRef field="b"/>)", c = R"(<FieldRef field="c"/>)", bb = R"(<FieldRef field="bb"/>)",
+                    s = R"(<FieldRef field="s"/>)", x = R"(<FieldRef field="x"/>)", i = R"(<FieldRef field="i"/>)";
+  const std::string sb = call("if", b + s + bb), xb = call("if", b + x + bb), bi = call("if", b + bb + i);
+  // The engine's load error and the binder's diagnostics, which must carry
+  // the engine's message after the location.
+  const auto refused = [](const std::string& document, const std::string& where, const std::string& then_else) {
+    const std::string error = load_error(document);
+    const std::string head = "E-TYPE-BOOLEAN-MIXED: Apply \"if\" in " + where + ": " + then_else +
+                             ": no common type (Functions.html: boolean \"can not be mixed with other types\" "
+                             "\"without explicitly defining the expected output dataType\", and no string position "
+                             "defines it here; Q7; D7, P6.21, P6.70)";
+    if (error != head) {
+      std::cerr << "  engine: " << error << "\n  wanted: " << head << "\n";
+      return false;
+    }
+    const std::string detail = head.substr(head.find(then_else));
+    const cpmml::bind::Binder binder(document);
+    std::size_t mixed = 0;
+    for (const auto& d : binder.diagnostics().all()) {
+      if (d.code != "E-TYPE-BOOLEAN-MIXED") continue;
+      mixed++;
+      if (d.message.size() < detail.size() ||
+          d.message.compare(d.message.size() - detail.size(), detail.size(), detail) != 0) {
+        std::cerr << "  binder: " << d.message << "\n";
+        return false;
+      }
+    }
+    if (mixed != 1) std::cerr << "  binder: " << mixed << " E-TYPE-BOOLEAN-MIXED\n";
+    return mixed == 1;
+  };
+  const auto clean = [](const std::string& document) {
+    if (!load_error(document).empty()) return false;
+    const cpmml::bind::Binder binder(document);
+    for (const auto& d : binder.diagnostics().all())
+      if (d.code == "E-TYPE-BOOLEAN-MIXED") return false;
+    return true;
+  };
+
+  // An OutputField without dataType (B75): base wrote -1.0, 1.0, 0.0.
+  CHECK(refused(doc(of(sb)), "RegressionModel", "THEN is string and ELSE is boolean"));
+  CHECK(refused(doc(of(xb)), "RegressionModel", "THEN is double and ELSE is boolean"));
+  CHECK(refused(doc(of(bi)), "RegressionModel", "THEN is boolean and ELSE is integer"));
+  CHECK(refused(doc(of(call("if", b + R"(<Constant dataType="boolean">true</Constant><Constant>z</Constant>)"))),
+                "RegressionModel", "THEN is boolean and ELSE is string"));
+  // A number or boolean OutputField or DerivedField.
+  CHECK(refused(doc(of(xb, "double")), "RegressionModel", "THEN is double and ELSE is boolean"));
+  CHECK(refused(doc(of(bi, "integer")), "RegressionModel", "THEN is boolean and ELSE is integer"));
+  CHECK(refused(doc(of(sb, "boolean")), "RegressionModel", "THEN is string and ELSE is boolean"));
+  CHECK(refused(doc(of(R"(<FieldRef field="d"/>)", "double"), df(xb, "double")), "the TransformationDictionary",
+                "THEN is double and ELSE is boolean"));
+  CHECK(refused(doc(of(R"(<FieldRef field="d"/>)", "boolean"), df(sb, "boolean")), "the TransformationDictionary",
+                "THEN is string and ELSE is boolean"));
+  // An unreferenced TransformationDictionary field too.
+  CHECK(refused(doc(of(s, "string"), df(sb, "double")), "the TransformationDictionary",
+                "THEN is string and ELSE is boolean"));
+  // An argument of a function whose parameter is not a string.
+  CHECK(refused(doc(of(call("+", xb + x), "double")), "RegressionModel", "THEN is double and ELSE is boolean"));
+  CHECK(refused(doc(of(call("equal", sb + s), "boolean")), "RegressionModel", "THEN is string and ELSE is boolean"));
+  CHECK(refused(doc(of(call("not", sb), "boolean")), "RegressionModel", "THEN is string and ELSE is boolean"));
+  CHECK(refused(doc(of(call("if", sb + s + s), "string")), "RegressionModel", "THEN is string and ELSE is boolean"));
+  // The branch of an outer if that is not taken as a string.
+  CHECK(refused(doc(of(call("if", c + xb + x), "double")), "RegressionModel", "THEN is double and ELSE is boolean"));
+  CHECK(refused(doc(of(call("if", c + sb + s))), "RegressionModel", "THEN is string and ELSE is boolean"));
+
+  // Controls: a string position defines the output dataType (P6.21), and an
+  // if without a boolean branch, or of two booleans, is no mix.
+  CHECK(clean(doc(of(sb, "string"))));
+  CHECK(clean(doc(of(call("if", c + sb + s), "string"))));
+  CHECK(clean(doc(of(call("concat", xb + s), "string"))));
+  CHECK(clean(doc(of(call("stringLength", sb), "integer"))));
+  CHECK(clean(doc(of(R"(<FieldRef field="d"/>)", "string"), df(sb, "string"))));
+  CHECK(clean(doc(of(call("if", b + s + x)))));
+  CHECK(clean(doc(of(call("if", b + bb + c)))));
+  CHECK(clean(doc(of(call("if", b + bb)))));
+  {
+    const cpmml::Model m = load(doc(of(sb, "string")));
+    CHECK(m.evaluate({{"b", "false"}, {"c", "true"}, {"bb", "true"}, {"s", "q"}, {"x", "1"}, {"i", "1"}})
+              .str_outputs()["o"] == "true");
+  }
+}
+
 int main() {
   segment_scope_fields();
   bound_predicates();
@@ -8023,6 +8148,7 @@ int main() {
   neural_regression_unused_rbf_cons();
   neural_alias_norm_linear_cons();
   neural_invert_descending();
+  boolean_mixed_if();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;

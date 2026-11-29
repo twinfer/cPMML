@@ -1296,6 +1296,40 @@ inline constexpr std::string_view kItemIdBasis = "AssociationRules.html: \"Obvio
 inline constexpr std::string_view kItemsetIdBasis =
     "AssociationRules.html: Itemset@id \"An identification to uniquely identify an Itemset\"";
 
+// ---------------------------------------------------------------- a boolean-mixed if (P6.70)
+//
+// Design item P6.70 (B75, decision (35b), decided 2026-11-29 after P6.69):
+// an `if` whose THEN and ELSE are a boolean and a string or a number
+// (typing.h apply_result_type: boolean_mixed) has no common type unless its
+// position takes its value as a string (typing.h boolean_mixed_if_type,
+// P6.21, B73). Functions.html: "The various date, time and dateTime as well
+// as boolean dataTypes can not be mixed with other types in a defined
+// function without explicitly defining the expected output dataType"; and
+// BuiltinFunctions.html declares if's THEN and ELSE untyped
+// (`<ParameterField name="A"/>`, `<ParameterField name="B"/>`), so its type
+// is the one Functions.html says is "inherited by default", which a boolean
+// and another type do not have. Such an `if` is refused at every other
+// position: an OutputField without dataType, a number or boolean
+// DerivedField or OutputField, an argument of a function whose parameter is
+// not a string (arithmetic, a comparison, not, and, or, if's condition), and
+// the branch of an outer `if` that is not taken as a string. One rule for the
+// binder's report (Binder::bind_apply) and the engine's load
+// (fn::ApplyNode::instantiate_checked), which before P6.70 cast the mix as a
+// double, writing a string branch as its pool code (`-1.0`) and the boolean
+// as `1.0` / `0.0`. `applied` is apply_result_type over the arguments'
+// static types `then_type` and `else_type`; the result is the message after
+// the location (the engine prefixes 'E-TYPE-BOOLEAN-MIXED: Apply "if" in
+// <model>: ', the binder its own location), or nullopt when the `if` is
+// typed.
+inline std::optional<std::string> boolean_mixed_if_refused(pugi::xml_node apply, const ApplyType& applied,
+                                                           StaticType then_type, StaticType else_type) {
+  if (!applied.boolean_mixed || boolean_mixed_if_type(apply, enclosing_datatype(apply))) return std::nullopt;
+  return "THEN is " + type_name(then_type) + " and ELSE is " + type_name(else_type) +
+         ": no common type (Functions.html: boolean \"can not be mixed with other types\" \"without "
+         "explicitly defining the expected output dataType\", and no string position defines it here; Q7; D7, "
+         "P6.21, P6.70)";
+}
+
 // ---------------------------------------------------------------- one rule, one message (P6.62)
 //
 // Design item P6.62 (decision (27a), decided 2026-11-28 after P6.61): the two
@@ -4099,12 +4133,13 @@ class Binder {
     // P6.21 (B73): a boolean and another branch are a string where the value
     // is taken as one, the expected output dataType being explicitly defined
     // (typing.h boolean_mixed_if_type); elsewhere no common type.
-    if (applied.boolean_mixed) result = boolean_mixed_if_type(node, enclosing_datatype(node));
-    if (applied.boolean_mixed && !result)
-      error(code::kTypeBooleanMixed, ctx, node,
-            "THEN is " + type_name(types[1].type) + " and ELSE is " + type_name(types[2].type) +
-                ": no common type (Functions.html: boolean \"can not be mixed with other types\" \"without "
-                "explicitly defining the expected output dataType\", Q7; D7, P6.21)");
+    // Elsewhere it is a load error, the engine's too (P6.70, B75,
+    // boolean_mixed_if_refused).
+    if (applied.boolean_mixed) {
+      result = boolean_mixed_if_type(node, enclosing_datatype(node));
+      if (const auto refused = boolean_mixed_if_refused(node, applied, types[1].type, types[2].type))
+        error(code::kTypeBooleanMixed, ctx, node, *refused);
+    }
     // §3.4: "mapMissingTo, defaultValue (xs:string) parsed as the Apply's
     // result type".
     if (const auto mm = attr(node, "mapMissingTo")) {

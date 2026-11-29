@@ -463,7 +463,33 @@ void rule_cases() {
                   derived("v", "string", call("+", call("if", ref("b") + ref("x") + ref("b")) + ref("x")),
                           "categorical")),
          {"E-TYPE-BOOLEAN-MIXED", "E-TYPE-BOOLEAN-MIXED"});
-  expect("integer-param", "Functions.html: \"a double expression can not be implicitly cast as an integer\"",
+  {
+    // P6.70 (B75, decision (35b)): an OutputField without dataType, or the
+    // condition of an if, does not take the value as a string either; the
+    // engine refuses each with the same message (boolean_mixed_if_refused).
+    const std::string p70 =
+        "Functions.html: boolean \"can not be mixed with other types\" \"without explicitly defining the expected "
+        "output dataType\" (P6.70, B75)";
+    const auto output = [](const std::string& expression) {
+      return pmml(kNum, regression(kMining, "<Output><OutputField name=\"o\" feature=\"transformedValue\">" +
+                                                expression + "</OutputField></Output>"));
+    };
+    const std::string untyped = output(call("if", ref("b") + ref("s") + ref("b")));
+    const auto if_line = static_cast<std::uint32_t>(
+        1 + std::count(untyped.begin(), untyped.begin() + untyped.find("<Apply function=\"if\""), '\n'));
+    expect("p6.70-if-boolean-mixed-untyped-output", p70, untyped, {"E-TYPE-BOOLEAN-MIXED", "W-OUTPUT-NO-DATATYPE"});
+    engine_message("p6.70-if-boolean-mixed-untyped-output-message", untyped, if_line,
+                   "THEN is string and ELSE is boolean: no common type (Functions.html: boolean \"can not be mixed "
+                   "with other types\" \"without explicitly defining the expected output dataType\", and no string "
+                   "position defines it here; Q7; D7, P6.21, P6.70)",
+                   "E-TYPE-BOOLEAN-MIXED");
+    expect("p6.70-if-boolean-mixed-condition", p70,
+           output(call("if", call("if", ref("b") + ref("x") + ref("b")) + ref("s") + ref("s"))),
+           {"E-TYPE-BOOLEAN-MIXED", "W-OUTPUT-NO-DATATYPE"});
+    expect("p6.70-if-boolean-mixed-untyped-output-no-mix", p70, output(call("if", ref("b") + ref("s") + ref("x"))),
+           {"W-OUTPUT-NO-DATATYPE"});
+  }
+  expect("integer-param","Functions.html: \"a double expression can not be implicitly cast as an integer\"",
          in_model(derived("u", "string", call("substring", ref("s") + ref("x") + constant("2")), "categorical")),
          {"E-TYPE-PARAM"});
   expect("narrowing-derived", "§2.6, Q2: an integer DerivedField over a double (B17)",

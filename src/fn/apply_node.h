@@ -58,6 +58,7 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -250,6 +251,22 @@ class ApplyNode : public Expression {
       const cpmml::bind::StaticType type = cpmml::bind::expression_type(condition);
       if (type && *type != TypeId::Boolean)
         throw cpmml::ParsingException(cpmml::bind::if_condition_message(apply, *type));
+      // P6.70 (B75, decision (35b)): THEN and ELSE of a boolean and another
+      // type, where no string position defines the output dataType, are a
+      // load error in the binder's words (bind::boolean_mixed_if_refused);
+      // before, the mix was cast as a double (a string's pool code, the
+      // boolean's 1.0 / 0.0).
+      {
+        std::vector<cpmml::bind::StaticType> types{type};
+        for (pugi::xml_node branch = condition.next_sibling(); branch; branch = branch.next_sibling())
+          if (branch.type() == pugi::node_element && std::strcmp(branch.name(), "Extension") != 0)
+            types.push_back(cpmml::bind::expression_type(branch));
+        if (types.size() == 3)
+          if (const auto refused = cpmml::bind::boolean_mixed_if_refused(
+                  apply.xml(), cpmml::bind::apply_result_type(sig, types), types[1], types[2]))
+            throw cpmml::ParsingException(std::string(cpmml::bind::code::kTypeBooleanMixed) + ": " +
+                                          cpmml::bind::apply_label(apply, "if") + ": " + *refused);
+      }
       // P4.7 (B24): an `if` of type string casts a number or boolean branch
       // to string (adapter::if_then_else_text).
       if (cpmml::bind::expression_type(apply) == TypeId::String) {

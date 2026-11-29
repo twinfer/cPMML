@@ -257,6 +257,24 @@ git clone https://github.com/AmadeusITGroup/cPMML.git && cd cPMML && install.bat
 
 ## Changelog
 
+### Changed: these documents no longer load (an `if` that mixes a boolean with a string or a number)
+
+An `if` whose THEN and ELSE are a boolean and a string or a number no longer
+loads (E-TYPE-BOOLEAN-MIXED, `Apply "if" in RegressionModel: THEN is string
+and ELSE is boolean: no common type ...`) unless its value is taken as a
+string: Functions.html says boolean dataTypes "can not be mixed with other
+types in a defined function without explicitly defining the expected output
+dataType". The previous release cast the mix as a number, so an OutputField
+without dataType over `if(b, s, bb)` wrote `-1.0` for the string and `1.0` /
+`0.0` for the boolean, and a number field read `true` as `1.0`. The refused
+positions are an OutputField without dataType, a number or boolean
+DerivedField or OutputField, an argument of arithmetic, of a comparison, of
+`not`, `and`, `or`, the condition of an `if`, and the branch of an outer
+`if` that is not taken as a string. Where the value is taken as a string (a
+string DerivedField or OutputField, `concat`, a string parameter such as
+`uppercase` or `stringLength`) the `if` is a string, as before, its boolean
+branch written `true` / `false`. The binder's report gives the same message.
+
 ### Changed: NeuralNetwork outputs invert descending normalizations; a normalization without an inverse no longer loads
 
 A NeuralOutput whose `NormContinuous` (its own, or that of a DerivedField the
