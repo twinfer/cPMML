@@ -7185,6 +7185,223 @@ static void datafield_value_properties() {
   CHECK(differ == 0);
 }
 
+// Design item P6.66 (decision (31b); B119, B120, B121, B145, B146): the
+// nodes a NeuralNetwork's Cons and NeuralOutputs name, one rule for the
+// engine and the binder's report (bind::neural_topology; test/bind_report.cc
+// p6.66-*). NeuralNetwork.html: "The neuron identified by from may be part
+// of any layer"; "an output neuron is defined by a Neuron"; "NN-NEURON-IDs of
+// all nodes must be unique across the combined set of NeuralInput and Neuron
+// nodes. The from attributes of connections and NeuralOutputs refer to these
+// identifiers". Scores hand-computed from the spec, JPMML 1.7.7 alike.
+static void neural_network_layers() {
+  // A regression network over x1, x2 (NeuralInputs i1, i2) predicting y from
+  // the neuron `output`.
+  const auto net = [](const std::string& layers, const std::string& output) {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+<DataDictionary><DataField name="x1" optype="continuous" dataType="double"/><DataField name="x2" optype="continuous" dataType="double"/><DataField name="y" optype="continuous" dataType="double"/></DataDictionary>
+<NeuralNetwork functionName="regression" activationFunction="identity">
+<MiningSchema><MiningField name="x1"/><MiningField name="x2"/><MiningField name="y" usageType="target"/></MiningSchema>
+<NeuralInputs><NeuralInput id="i1"><DerivedField optype="continuous" dataType="double"><FieldRef field="x1"/></DerivedField></NeuralInput><NeuralInput id="i2"><DerivedField optype="continuous" dataType="double"><FieldRef field="x2"/></DerivedField></NeuralInput></NeuralInputs>
+)" + layers + R"(<NeuralOutputs><NeuralOutput outputNeuron=")" + output +
+           R"("><DerivedField optype="continuous" dataType="double"><FieldRef field="y"/></DerivedField></NeuralOutput></NeuralOutputs></NeuralNetwork></PMML>)";
+  };
+  const auto neuron = [](const std::string& id, const std::vector<std::pair<std::string, std::string>>& cons,
+                         const std::string& bias = "0") {
+    std::string s = "<Neuron id=\"" + id + "\" bias=\"" + bias + "\">";
+    for (const auto& [from, weight] : cons) s += "<Con from=\"" + from + "\" weight=\"" + weight + "\"/>";
+    return s + "</Neuron>";
+  };
+  const auto layer = [](const std::string& neurons, const std::string& attributes = "") {
+    return "<NeuralLayer" + attributes + ">" + neurons + "</NeuralLayer>\n";
+  };
+  // h1 = 2 x1 + 0.5, h2 = 0.25 - x2.
+  const std::string l1 = layer(neuron("h1", {{"i1", "2"}}, "0.5") + neuron("h2", {{"i2", "-1"}}, "0.25"));
+  const auto y = [](cpmml::Model& model, const char* x1, const char* x2) {
+    return model.evaluate(cpmml::Input{{"x1", x1}, {"x2", x2}}).as_double();
+  };
+  const auto near = [](double a, double b) { return std::abs(a - b) <= 1e-12 * std::max(1.0, std::abs(b)); };
+  // B119: a Con from a NeuralInput past the first layer counts (it was
+  // dropped: 2.5 - 5.25 + 0.125 = -2.625 at (1, 2)).
+  {
+    cpmml::Model model = load(net(l1 + layer(neuron("o", {{"h1", "1"}, {"h2", "3"}, {"i2", "10"}}, "0.125")), "o"));
+    CHECK(y(model, "1", "2") == 17.375);  // 2.5 + 3 (-1.75) + 10 (2) + 0.125
+    CHECK(y(model, "-3", "0.5") == -1.125);
+  }
+  // B119: a Con from a layer before the previous one (o reads h2 of layer 1).
+  {
+    cpmml::Model model = load(net(l1 + layer(neuron("g", {{"h1", "1"}})) + layer(neuron("o", {{"g", "2"}, {"h2", "100"}})), "o"));
+    CHECK(y(model, "1", "2") == -170.0);  // 2 (2.5) + 100 (-1.75); it was 5
+    CHECK(y(model, "-3", "0.5") == -36.0);
+  }
+  // B119 through activations: tanh, logistic, then identity over g, h2, i1.
+  {
+    cpmml::Model model = load(net(
+        layer(neuron("h1", {{"i1", "0.5"}, {"i2", "-0.25"}}, "0.1") + neuron("h2", {{"i2", "0.75"}}, "-0.2"),
+              " activationFunction=\"tanh\"") +
+            layer(neuron("g", {{"h1", "1.5"}, {"h2", "-0.5"}}, "0.3"), " activationFunction=\"logistic\"") +
+            layer(neuron("o", {{"g", "2"}, {"h2", "1"}, {"i1", "-0.75"}}, "0.05")),
+        "o"));
+    for (const auto& [x1, x2] : {std::pair{1.0, 2.0}, std::pair{-3.0, 0.5}}) {
+      const double h1 = std::tanh(0.5 * x1 - 0.25 * x2 + 0.1), h2 = std::tanh(0.75 * x2 - 0.2);
+      const double g = 1 / (1 + std::exp(-(1.5 * h1 - 0.5 * h2 + 0.3)));
+      CHECK(near(y(model, std::to_string(x1).c_str(), std::to_string(x2).c_str()), 2 * g + h2 - 0.75 * x1 + 0.05));
+    }
+  }
+  // B119, radialBasis: a Con from an earlier level adds its coordinate (r
+  // reads h1, h2 and i2; altitude 2, fan-in 3, width 1.5).
+  {
+    cpmml::Model model = load(net(
+        l1 + layer(R"(<Neuron id="r" width="1.5"><Con from="h1" weight="1"/><Con from="h2" weight="0"/><Con from="i2" weight="3"/></Neuron>)",
+                   " activationFunction=\"radialBasis\" altitude=\"2\""),
+        "r"));
+    const double z = ((2.5 - 1) * (2.5 - 1) + 1.75 * 1.75 + (2.0 - 3) * (2.0 - 3)) / (2 * 1.5 * 1.5);
+    CHECK(near(y(model, "1", "2"), std::exp(3 * std::log(2.0) - z)));
+  }
+  // B120: an output neuron of a hidden layer is read (it read 0.0).
+  {
+    cpmml::Model model = load(net(l1 + layer(neuron("o", {{"h1", "1"}})), "h2"));
+    CHECK(y(model, "1", "2") == -1.75);
+    CHECK(y(model, "-3", "0.5") == -0.25);
+  }
+  // B120 through a selectAll segment (Segment::predict, predict_raw), a
+  // classification network whose outputs are layer 1's (softmax).
+  {
+    const std::string segment = R"(<NeuralNetwork functionName="classification" activationFunction="identity">
+<MiningSchema><MiningField name="x1"/><MiningField name="c" usageType="target"/></MiningSchema>
+<NeuralInputs><NeuralInput id="i1"><DerivedField optype="continuous" dataType="double"><FieldRef field="x1"/></DerivedField></NeuralInput></NeuralInputs>
+<NeuralLayer normalizationMethod="softmax"><Neuron id="n0" bias="0"><Con from="i1" weight="1"/></Neuron><Neuron id="n1" bias="0.5"><Con from="i1" weight="0"/></Neuron></NeuralLayer>
+<NeuralLayer><Neuron id="o" bias="0"><Con from="n0" weight="1"/></Neuron></NeuralLayer>
+<NeuralOutputs><NeuralOutput outputNeuron="n0"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="c" value="a"/></DerivedField></NeuralOutput>
+<NeuralOutput outputNeuron="n1"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="c" value="b"/></DerivedField></NeuralOutput></NeuralOutputs></NeuralNetwork>)";
+    const std::string document = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+<DataDictionary><DataField name="x1" optype="continuous" dataType="double"/><DataField name="c" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/></DataField></DataDictionary>
+<MiningModel functionName="classification"><MiningSchema><MiningField name="x1"/><MiningField name="c" usageType="target"/></MiningSchema>
+<Segmentation multipleModelMethod="selectAll"><Segment><True/>)" +
+                                 segment + R"(</Segment></Segmentation></MiningModel></PMML>)";
+    cpmml::Model model = load(document);
+    CHECK(model.evaluate(cpmml::Input{{"x1", "2"}}).as_string() == "[a]");   // (2, 0.5): it was a tie of 0.0s
+    CHECK(model.evaluate(cpmml::Input{{"x1", "-1"}}).as_string() == "[b]");  // (-1, 0.5): it was [a]
+  }
+  // A class probability of a hidden simplemax layer is +0, as the output
+  // layer's (D91): (0, -2) / -2 gives P(a) 0.0, not -0.0 (JPMML 1.7.7 0.0,
+  // `p6zc/p6_66_neuralnetwork_layers/probe/hid_simplemax_zero`).
+  {
+    const std::string document = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+<DataDictionary><DataField name="x1" optype="continuous" dataType="double"/><DataField name="c" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/></DataField></DataDictionary>
+<NeuralNetwork functionName="classification" activationFunction="identity">
+<MiningSchema><MiningField name="x1"/><MiningField name="c" usageType="target"/></MiningSchema>
+<Output><OutputField name="pa" feature="probability" value="a" dataType="double"/></Output>
+<NeuralInputs><NeuralInput id="i1"><DerivedField optype="continuous" dataType="double"><FieldRef field="x1"/></DerivedField></NeuralInput></NeuralInputs>
+<NeuralLayer normalizationMethod="simplemax"><Neuron id="n0" bias="0"><Con from="i1" weight="1"/></Neuron><Neuron id="n1" bias="-2"><Con from="i1" weight="0"/></Neuron></NeuralLayer>
+<NeuralLayer><Neuron id="o" bias="0"><Con from="n0" weight="1"/></Neuron></NeuralLayer>
+<NeuralOutputs><NeuralOutput outputNeuron="n0"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="c" value="a"/></DerivedField></NeuralOutput>
+<NeuralOutput outputNeuron="n1"><DerivedField optype="categorical" dataType="string"><NormDiscrete field="c" value="b"/></DerivedField></NeuralOutput></NeuralOutputs></NeuralNetwork></PMML>)";
+    cpmml::Model model = load(document);
+    const auto result = model.evaluate(cpmml::Input{{"x1", "0"}});
+    CHECK(result.as_string() == "b");
+    CHECK(result.num_outputs().count("pa") && result.num_outputs().at("pa") == 0 &&
+          !std::signbit(result.num_outputs().at("pa")));
+  }
+  // The load errors, each the binder's report's message too.
+  const std::string recurrent =
+      ": a recurrent connection, whose activation a record does not have when the neuron is computed "
+      "(NeuralNetwork.html: \"All output activations for neurons in some layer L are evaluated before computation "
+      "proceeds to the next layer L+1. Note that this allows for recurrent networks where outputs of neurons in "
+      "layer L+i can be used as input in layer L where L+i > L. The model does not define a specific evaluation "
+      "order for neurons within a layer\"; P6.66, B119)";
+  const std::string ids =
+      " (NeuralNetwork.html: \"NN-NEURON-IDs of all nodes must be unique across the combined set of NeuralInput and "
+      "Neuron nodes\"; one node per id: P6.66, B146)";
+  const std::string refer = "(NeuralNetwork.html: \"The from attributes of connections and NeuralOutputs refer to "
+                            "these identifiers\"; P6.66, ";
+  CHECK(load_error(net(l1 + layer(neuron("o", {{"h1", "1"}, {"zz", "5"}})), "o")) ==
+        "E-NEURON-REF-UNKNOWN: NeuralNetwork: Con 2 of Neuron \"o\" (Neuron 1 of NeuralLayer 2), from \"zz\", names "
+        "no NeuralInput or Neuron of the model " + refer + "B119)");
+  CHECK(load_error(net(l1 + layer(neuron("g", {{"h1", "1"}}) + neuron("o", {{"g", "2"}})), "o")) ==
+        "E-NEURON-REF-INVALID: NeuralNetwork: Con 1 of Neuron \"o\" (Neuron 2 of NeuralLayer 2), from \"g\", names "
+        "Neuron 1 of NeuralLayer 2, of its own layer" + recurrent);
+  CHECK(load_error(net(l1 + layer(neuron("o", {{"h1", "1"}, {"o", "1"}})), "o")) ==
+        "E-NEURON-REF-INVALID: NeuralNetwork: Con 2 of Neuron \"o\" (Neuron 1 of NeuralLayer 2), from \"o\", names "
+        "Neuron 1 of NeuralLayer 2, of its own layer" + recurrent);
+  CHECK(load_error(net(layer(neuron("h1", {{"i1", "2"}, {"o", "1"}})) + layer(neuron("o", {{"h1", "1"}})), "o")) ==
+        "E-NEURON-REF-INVALID: NeuralNetwork: Con 2 of Neuron \"h1\" (Neuron 1 of NeuralLayer 1), from \"o\", names "
+        "Neuron 1 of NeuralLayer 2, of a later layer" + recurrent);
+  // B145: two Cons from one node (the later weight overwrote the earlier;
+  // JPMML 1.7.7 sums them, D116).
+  CHECK(load_error(net(l1 + layer(neuron("o", {{"h1", "1"}, {"h2", "2"}, {"h1", "3"}})), "o")) ==
+        "E-KEY-DUPLICATE: NeuralNetwork: Cons 1 and 3 of Neuron \"o\" (Neuron 1 of NeuralLayer 2) both come from "
+        "\"h1\", two weights of one connection (NeuralNetwork.html: \"Given a fixed neuron j, and Wi representing the "
+        "weight on the connection from neuron i\"; one weight per connection: P6.66, B145)");
+  // B146: one id twice (in one layer the base build wrote past the weights).
+  CHECK(load_error(net(layer(neuron("h1", {{"i1", "2"}}) + neuron("h1", {{"i2", "-1"}})) + layer(neuron("o", {{"h1", "1"}})), "o")) ==
+        "E-KEY-DUPLICATE: NeuralNetwork: Neuron 1 of NeuralLayer 1 and Neuron 2 of NeuralLayer 1 have one id \"h1\"" + ids);
+  CHECK(load_error(net(l1 + layer(neuron("h1", {{"h2", "1"}})), "h1")) ==
+        "E-KEY-DUPLICATE: NeuralNetwork: Neuron 1 of NeuralLayer 1 and Neuron 1 of NeuralLayer 2 have one id \"h1\"" + ids);
+  CHECK(load_error(net(layer(neuron("i2", {{"i1", "2"}})) + layer(neuron("o", {{"i2", "1"}})), "o")) ==
+        "E-KEY-DUPLICATE: NeuralNetwork: NeuralInput 2 and Neuron 1 of NeuralLayer 1 have one id \"i2\"" + ids);
+  // B120: an outputNeuron naming no node, or a NeuralInput.
+  CHECK(load_error(net(l1 + layer(neuron("o", {{"h1", "1"}})), "zz")) ==
+        "E-NEURON-REF-UNKNOWN: NeuralNetwork: NeuralOutput 1's outputNeuron \"zz\" names no Neuron of the model " +
+            refer + "B120)");
+  CHECK(load_error(net(l1 + layer(neuron("o", {{"h1", "1"}})), "i2")) ==
+        "E-NEURON-REF-INVALID: NeuralNetwork: NeuralOutput 1's outputNeuron \"i2\" names NeuralInput 2, not a Neuron "
+        "(NeuralNetwork.html: \"While the activation of an input neuron is defined by the value of the corresponding "
+        "input field, the activation of an output neuron is computed by the activation function. Therefore, an "
+        "output neuron is defined by a Neuron\"; P6.66, B120)");
+  // A required attribute absent is refused first, as before P6.66.
+  CHECK(contains(load_error(net(l1 + layer("<Neuron bias=\"0\"><Con from=\"zz\" weight=\"1\"/></Neuron>"), "h1")),
+                 "required attribute id"));
+  CHECK(contains(load_error(net(l1 + layer("<Neuron id=\"o\"><Con weight=\"1\"/></Neuron>"), "o")),
+                 "required attribute from"));
+
+  // B121 (D95 (a) amended): a classification network's NormDiscrete output
+  // of a field that is no target (here the input x, value b, neuron 3) is no
+  // class of y; neuron 3 stays in the softmax. y's outputs a and b: x, -x.
+  const auto classification = [](const std::string& outputs, const std::string& target = "<MiningField name=\"y\" usageType=\"target\"/>") {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+<DataDictionary><DataField name="x" optype="continuous" dataType="double"/><DataField name="y" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/><Value value="c"/></DataField></DataDictionary>
+<NeuralNetwork functionName="classification" activationFunction="identity" normalizationMethod="softmax">
+<MiningSchema><MiningField name="x"/>)" + target + R"(</MiningSchema>
+<Output><OutputField name="pb" feature="probability" value="b" dataType="double"/><OutputField name="pc" feature="probability" value="c" dataType="double"/></Output>
+<NeuralInputs><NeuralInput id="0"><DerivedField optype="continuous" dataType="double"><FieldRef field="x"/></DerivedField></NeuralInput></NeuralInputs>
+<NeuralLayer><Neuron id="1" bias="0"><Con from="0" weight="1"/></Neuron><Neuron id="2" bias="0"><Con from="0" weight="-1"/></Neuron><Neuron id="3" bias="0"><Con from="0" weight="2"/></Neuron></NeuralLayer>
+<NeuralOutputs>)" + outputs + R"(</NeuralOutputs></NeuralNetwork></PMML>)";
+  };
+  const auto out = [](const char* neuron, const char* field, const char* value) {
+    return std::string(R"(<NeuralOutput outputNeuron=")") + neuron +
+           R"("><DerivedField optype="categorical" dataType="string"><NormDiscrete field=")" + field + R"(" value=")" +
+           value + R"("/></DerivedField></NeuralOutput>)";
+  };
+  const std::string ya = out("1", "y", "a"), yb = out("2", "y", "b");
+  const double sum = std::exp(1.0) + std::exp(-1.0) + std::exp(2.0);  // at x = 1
+  for (const char* field : {"x", "zz"}) {
+    // The value b of x: y's P(b) stays neuron 2's (it was neuron 3's, the
+    // later entry of class b); c: no class of y (it was the prediction).
+    for (const char* value : {"b", "c"}) {
+      cpmml::Model model = load(classification(ya + yb + out("3", field, value)));
+      const auto result = model.evaluate(cpmml::Input{{"x", "1"}});
+      CHECK(result.as_string() == "a");
+      CHECK(result.num_outputs().count("pb") && near(result.num_outputs().at("pb"), std::exp(-1.0) / sum));
+      CHECK(result.num_outputs().count("pc") && result.num_outputs().at("pc") == 0.0);
+    }
+  }
+  // Every output of a field that is no target: y has no prediction
+  // (W-NEURAL-TARGET-NO-OUTPUT, D95 (b)).
+  CHECK(load(classification(out("1", "x", "a") + out("2", "x", "b"))).evaluate(cpmml::Input{{"x", "1"}}).empty());
+  // Without a target MiningField every output stays the target's (D95 (a)).
+  CHECK(load(classification(ya + yb + out("3", "x", "c"), "")).evaluate(cpmml::Input{{"x", "1"}}).as_string() == "c");
+  // An output of a field that is no target still needs its required
+  // outputNeuron (pmml-4-4.xsd: use="required"), refused as before P6.66.
+  CHECK(contains(load_error(classification(
+                     ya + yb +
+                     R"(<NeuralOutput><DerivedField optype="categorical" dataType="string"><NormDiscrete field="x" value="c"/></DerivedField></NeuralOutput>)")),
+                 "NeuralOutput: required attribute outputNeuron is missing"));
+}
+
 // Design item P6.65 (decision (30a)): one place per value in an ordinal
 // field's order. DataDictionary.html: "For ordinal fields, if a sequence of
 // Value elements is given, the sequence defines the ascending order on the
@@ -7353,6 +7570,7 @@ int main() {
   nan_key_messages();
   datafield_value_properties();
   ordinal_value_places();
+  neural_network_layers();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;

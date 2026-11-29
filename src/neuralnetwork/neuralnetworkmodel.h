@@ -9,8 +9,9 @@
 
 #include <Eigen/Dense>
 #include <algorithm>
+#include <cstddef>
+#include <stdexcept>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include "bind/load_scope.h"
@@ -54,10 +55,29 @@ class NeuralNetworkModel : public InternalModel {
     Eigen::VectorXd altitudes;  // [n_neurons], RBF only
     Eigen::VectorXd fan_ins;    // [n_neurons], RBF only: number of Con elements
     std::vector<std::string> output_ids;
+    // Design item P6.66 (B119): the Cons from a level before the previous
+    // one (a NeuralInput past the first layer, a Neuron of an earlier layer
+    // than the previous), in document order: `weights` holds the previous
+    // level's only. NeuralNetwork.html: "The neuron identified by from may be
+    // part of any layer".
+    struct Skip {
+      Eigen::Index neuron;  // row in this layer
+      std::size_t level;    // 0 the NeuralInputs, l the l-th layer
+      Eigen::Index index;   // the node's position in its level
+      double weight;        // RBF: the centre's coordinate
+    };
+    std::vector<Skip> skips;
   };
 
   struct NeuralOutput {
     std::string output_neuron;
+    // Design item P6.66 (B120): the layer (from 1) that holds the output
+    // neuron and its position there (bind::neural_topology).
+    std::size_t level = 0;
+    Eigen::Index index = 0;
+    // A class probability of a hidden simplemax layer: its zero is +0, as
+    // the output layer's (forward_pass, D91).
+    bool positive_zero = false;
     std::string target_category;
     // Inverse of a NormContinuous on the NeuralOutput DerivedField: the network
     // works in normalized space, the prediction must come back in target scale.
@@ -103,8 +123,11 @@ class NeuralNetworkModel : public InternalModel {
   };
   std::vector<OtherTarget> other_targets;
 
-  // Prebuilt: output neuron id → index in last layer output vector
-  std::unordered_map<std::string, size_t> output_id_to_idx;
+  // Design item P6.66 (B119, B120): a record keeps the activations of every
+  // level before the last (forward_pass `levels`) when a Con reads one of
+  // them past the next layer or a NeuralOutput reads a layer other than the
+  // last; otherwise only the last layer's, as before.
+  bool keeps_levels = false;
 
   // --- Constructors ---
 
@@ -119,8 +142,9 @@ class NeuralNetworkModel : public InternalModel {
         default_altitude(node.get_double_attribute("altitude", 1.0)),
         model_normalization(read_enum(node, "normalizationMethod", NN_NORMALIZATION_TABLE, NeuralNormalization::NONE)) {
     parse_neural_inputs(node.get_child("NeuralInputs"), indexer);
-    parse_layers(node);
-    parse_neural_outputs(node, node.get_child("NeuralOutputs"), data_dictionary);
+    const cpmml::bind::NeuralTopology topology = read_topology(node);
+    parse_layers(node, topology);
+    parse_neural_outputs(node, node.get_child("NeuralOutputs"), data_dictionary, topology);
     finish_other_targets(node, indexer);
 
     if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION)
@@ -134,11 +158,19 @@ class NeuralNetworkModel : public InternalModel {
         other.classes.push_back(other.name);
     }
 
-    // Build output lookup map (avoid rebuilding per score call)
-    if (!layers.empty()) {
-      const auto& last_ids = layers.back().output_ids;
-      for (size_t i = 0; i < last_ids.size(); i++) output_id_to_idx[last_ids[i]] = i;
+    for (const Layer& layer : layers) keeps_levels = keeps_levels || !layer.skips.empty();
+    if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION) {
+      const auto mark = [this](NeuralOutput& no) {
+        no.positive_zero =
+            no.level != layers.size() && layers[no.level - 1].normalization == NeuralNormalization::SIMPLEMAX;
+      };
+      std::for_each(neural_outputs.begin(), neural_outputs.end(), mark);
+      for (OtherTarget& other : other_targets) std::for_each(other.outputs.begin(), other.outputs.end(), mark);
     }
+    const auto before_last = [this](const NeuralOutput& no) { return no.level != layers.size(); };
+    keeps_levels = keeps_levels || std::any_of(neural_outputs.begin(), neural_outputs.end(), before_last);
+    for (const OtherTarget& other : other_targets)
+      keeps_levels = keeps_levels || std::any_of(other.outputs.begin(), other.outputs.end(), before_last);
   }
 
   // --- Scoring ---
@@ -163,19 +195,23 @@ class NeuralNetworkModel : public InternalModel {
   // activations (other_targets, P6.46).
   inline std::unique_ptr<InternalScore> score_raw(const Sample& sample) const override {
     Eigen::VectorXd out;
-    const bool activated = neural_input_values(sample, out) && forward_pass(out);
+    std::vector<Eigen::VectorXd> levels;
+    std::vector<Eigen::VectorXd>* const kept = keeps_levels ? &levels : nullptr;
+    const bool activated = neural_input_values(sample, out) && forward_pass(out, kept);
     std::unique_ptr<InternalScore> score = activated && !neural_outputs.empty()
-                                               ? decode(out, neural_outputs, classes)
+                                               ? decode(out, kept, neural_outputs, classes)
                                                : std::make_unique<InternalScore>();
     if (!other_targets.empty()) [[unlikely]]
-      score->targets = decode_others(activated ? &out : nullptr);
+      score->targets = decode_others(activated ? &out : nullptr, kept);
     return score;
   }
 
   inline std::string predict_raw(const Sample& sample) const override {
     Eigen::VectorXd out;
-    if (neural_outputs.empty() || !neural_input_values(sample, out) || !forward_pass(out)) return "";
-    std::vector<double> scores = collect_scores(out, neural_outputs);
+    std::vector<Eigen::VectorXd> levels;
+    std::vector<Eigen::VectorXd>* const kept = keeps_levels ? &levels : nullptr;
+    if (neural_outputs.empty() || !neural_input_values(sample, out) || !forward_pass(out, kept)) return "";
+    std::vector<double> scores = collect_scores(out, kept, neural_outputs);
 
     if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION) {
       size_t best = std::max_element(scores.begin(), scores.end()) - scores.begin();
@@ -186,14 +222,16 @@ class NeuralNetworkModel : public InternalModel {
   }
 
  private:
-  // The prediction of one target from the last layer's activations `out`:
+  // The prediction of one target from the last layer's activations `out`
+  // (and the earlier levels' `levels`, when the model keeps them):
   // its outputs' activations, denormalized; the class of the first largest
   // one (classification, NeuralNetwork.html: "If there is no unique neuron
   // with maximal activation then the predicted value is the first output
   // neuron with maximal activation") or the first output's value.
-  inline std::unique_ptr<InternalScore> decode(const Eigen::VectorXd& out, const std::vector<NeuralOutput>& outputs,
+  inline std::unique_ptr<InternalScore> decode(const Eigen::VectorXd& out, const std::vector<Eigen::VectorXd>* levels,
+                                               const std::vector<NeuralOutput>& outputs,
                                                const std::vector<std::string>& target_classes) const {
-    std::vector<double> scores = collect_scores(out, outputs);
+    std::vector<double> scores = collect_scores(out, levels, outputs);
     if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION) {
       size_t best = std::max_element(scores.begin(), scores.end()) - scores.begin();
       return std::make_unique<RegressionScore>(target_classes[best], scores[best], target_classes, scores);
@@ -212,7 +250,8 @@ class NeuralNetworkModel : public InternalModel {
   // ones the displayValue, whether the network is scored on its own or as a
   // segment (JPMML 1.7.7 reports a segment's displayValue in its own
   // OutputFields).
-  std::shared_ptr<InternalScore::Targets> decode_others(const Eigen::VectorXd* out) const {
+  std::shared_ptr<InternalScore::Targets> decode_others(const Eigen::VectorXd* out,
+                                                       const std::vector<Eigen::VectorXd>* levels) const {
     auto targets = std::make_shared<InternalScore::Targets>();
     targets->others.reserve(other_targets.size());
     for (const OtherTarget& other : other_targets) {
@@ -220,9 +259,10 @@ class NeuralNetworkModel : public InternalModel {
         targets->others.emplace_back();
         continue;
       }
-      std::shared_ptr<InternalScore> score = out && !other.outputs.empty()
-                                                 ? std::shared_ptr<InternalScore>(decode(*out, other.outputs, other.classes))
-                                                 : std::make_shared<InternalScore>();
+      std::shared_ptr<InternalScore> score =
+          out && !other.outputs.empty()
+              ? std::shared_ptr<InternalScore>(decode(*out, levels, other.outputs, other.classes))
+              : std::make_shared<InternalScore>();
       other.target(*score, true);
       present_as(*score, other.shown, other.shown_kind, other.cast, other.name);
       targets->others.push_back(std::move(score));
@@ -241,16 +281,35 @@ class NeuralNetworkModel : public InternalModel {
     }
   }
 
-  void parse_layers(const XmlNode& model_node) {
-    // prev_id_to_idx: maps each neuron id in the previous "level" to its
-    // column index in the weight matrix of the next layer.
-    std::unordered_map<std::string, size_t> prev_id_to_idx;
-    for (size_t i = 0; i < neural_inputs.size(); i++) prev_id_to_idx[neural_inputs[i].id] = i;
+  // Design item P6.66 (decision (31b)): the node each Con and NeuralOutput
+  // names, by the rule the binder's report reads too (bind::neural_topology:
+  // ids unique, a Con from a NeuralInput or a Neuron of an earlier layer, an
+  // outputNeuron a Neuron of any layer); its load error is thrown as
+  // "<code>: <message>". A Neuron without id or a Con without from is
+  // refused here first, in the order parse_layers read them before P6.66.
+  static cpmml::bind::NeuralTopology read_topology(const XmlNode& model_node) {
+    cpmml::bind::NeuralTopology topology = cpmml::bind::neural_topology(model_node.xml());
+    if (topology.error)
+      throw cpmml::ParsingException(std::string(topology.error->code) + ": " + topology.error->message);
+    if (!topology.complete) {
+      for (const auto& layer_node : model_node.get_childs("NeuralLayer"))
+        for (const auto& neuron : layer_node.get_childs("Neuron")) {
+          neuron.required_attribute("id");
+          for (const auto& con : neuron.get_childs("Con")) con.required_attribute("from");
+        }
+      throw std::logic_error("P6.66: a NeuralNetwork topology without an error and incomplete");
+    }
+    return topology;
+  }
 
+  void parse_layers(const XmlNode& model_node, const cpmml::bind::NeuralTopology& topology) {
+    // The previous level's size: the columns of the next layer's weights.
+    size_t prev_n = neural_inputs.size();
+
+    size_t l = 0;
     for (const auto& layer_node : model_node.get_childs("NeuralLayer")) {
       auto neuron_nodes = layer_node.get_childs("Neuron");
       const size_t n = neuron_nodes.size();
-      const size_t prev_n = prev_id_to_idx.size();
 
       const NeuralActivationType act = read_enum(layer_node, "activationFunction", ACTIVATION_FUNCTION_TABLE,
                                                  default_activation);
@@ -267,30 +326,37 @@ class NeuralNetworkModel : public InternalModel {
       Eigen::VectorXd altitudes = Eigen::VectorXd::Constant(n, layer_altitude);
       Eigen::VectorXd fan_ins = Eigen::VectorXd::Zero(n);
       std::vector<std::string> output_ids;
-      std::unordered_map<std::string, size_t> curr_id_to_idx;
+      std::vector<Layer::Skip> skips;
 
       for (size_t i = 0; i < n; i++) {
         const auto& neuron = neuron_nodes[i];
         std::string nid = neuron.required_attribute("id");
         output_ids.push_back(nid);
-        curr_id_to_idx[nid] = i;
 
         if (neuron.exists_attribute("bias")) b[i] = neuron.required_double_attribute("bias");
         widths[i] = neuron.get_double_attribute("width", layer_width);
         altitudes[i] = neuron.get_double_attribute("altitude", layer_altitude);
 
+        // P6.66 (B119): every Con counts, from the previous level (`W`) or
+        // an earlier one (`skips`); before P6.66 a Con from any other level
+        // was dropped silently (its fan-in still counted).
+        size_t c = 0;
         for (const auto& con : neuron.get_childs("Con")) {
-          const std::string from = con.required_attribute("from");
-          const auto it = prev_id_to_idx.find(from);
-          if (it != prev_id_to_idx.end()) W(i, it->second) = con.required_double_attribute("weight");
+          const cpmml::bind::NeuronAt at = topology.cons[l][i][c++];
+          const double weight = con.required_double_attribute("weight");
+          if (at.level == l)
+            W(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(at.index)) = weight;
+          else
+            skips.push_back({static_cast<Eigen::Index>(i), at.level, static_cast<Eigen::Index>(at.index), weight});
           fan_ins[i] += 1.0;
         }
       }
 
       const bool radial_basis = act == NeuralActivationType::RADIALBASIS;
       layers.push_back({std::move(W), std::move(b), act, thr, norm, radial_basis, std::move(widths),
-                        std::move(altitudes), std::move(fan_ins), std::move(output_ids)});
-      prev_id_to_idx = std::move(curr_id_to_idx);
+                        std::move(altitudes), std::move(fan_ins), std::move(output_ids), std::move(skips)});
+      prev_n = n;
+      l++;
     }
   }
 
@@ -308,7 +374,7 @@ class NeuralNetworkModel : public InternalModel {
   // load check the document never met before) is neither decoded nor
   // checked.
   void parse_neural_outputs(const XmlNode& model_node, const XmlNode& outputs_node,
-                            const DataDictionary& data_dictionary) {
+                            const DataDictionary& data_dictionary, const cpmml::bind::NeuralTopology& topology) {
     const pugi::xml_node model = model_node.xml();
     const std::vector<pugi::xml_node> targets = cpmml::bind::target_mining_fields(model.child("MiningSchema"));
     if (targets.size() > 1) {
@@ -328,12 +394,25 @@ class NeuralNetworkModel : public InternalModel {
     std::vector<std::size_t> discrete_targets;
     std::vector<std::string_view> discrete_fields, discrete_written;
     std::vector<std::string> discrete_read;
+    std::size_t position = 0;
     for (const auto& no : outputs_node.get_childs("NeuralOutput")) {
+      const cpmml::bind::NeuronAt at = topology.outputs[position++];
       const std::size_t k = cpmml::bind::neural_output_target(model, no.xml());
+      // P6.66 (B121, D95 (a) amended): a classification output of a field
+      // that is no target is no class of any target (W-NEURAL-OUTPUT-UNUSED).
+      // Its outputNeuron is required all the same (pmml-4-4.xsd:
+      // use="required"): refused as before P6.66, before it is skipped.
+      if (k == cpmml::bind::kNeuralOutputUnused) {
+        no.required_attribute("outputNeuron");
+        continue;
+      }
       if (k > 0 && !other_targets[k - 1].predicted) continue;
       const std::string& name = k == 0 ? mining_schema.target.name : other_targets[k - 1].name;
       NeuralOutput output;
       output.output_neuron = no.required_attribute("outputNeuron");
+      // P6.66 (B120): the neuron's layer, whichever it is (bind::neural_topology).
+      output.level = at.level;
+      output.index = static_cast<Eigen::Index>(at.index);
 
       XmlNode df = no.get_child("DerivedField");
       if (df.exists_child("NormDiscrete")) {
@@ -447,9 +526,17 @@ class NeuralNetworkModel : public InternalModel {
 
   // Replaces x, the NeuralInput activations, by the last layer's outputs.
   // Returns false when a layer's normalization is undefined (simplemax over
-  // a sum of 0 or not finite): the record has no prediction.
-  bool forward_pass(Eigen::VectorXd& x) const {
+  // a sum of 0 or not finite): the record has no prediction. `levels`
+  // (non-null when the model keeps_levels) receives the activations of
+  // every level before the last: [0] the NeuralInputs, [l] the l-th layer's
+  // (P6.66).
+  bool forward_pass(Eigen::VectorXd& x, std::vector<Eigen::VectorXd>* levels) const {
     const bool classification = mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION;
+    if (levels) {
+      levels->clear();
+      levels->reserve(layers.size());
+      levels->push_back(x);
+    }
     // Layer-by-layer forward pass
     for (const auto& layer : layers) {
       Eigen::VectorXd pre(layer.weights.rows());
@@ -457,15 +544,29 @@ class NeuralNetworkModel : public InternalModel {
       if (layer.radial_basis) {
         // RBF neurons: the Con weights are the coordinates of the centre, not
         // a linear combination, and the neuron output is a Gaussian of the
-        // distance to it, scaled by altitude^fanIn.
+        // distance to it, scaled by altitude^fanIn. P6.66 (B119): a Con from
+        // an earlier level adds its coordinate's squared difference, after
+        // the previous level's (NeuralNetwork.html: "Z = (Sum_i (output(i) -
+        // W_i)^2) / (2 * width^2)").
+        for (Eigen::Index j = 0; j < layer.weights.rows(); j++)
+          pre[j] = (layer.weights.row(j).transpose() - x).squaredNorm();
+        for (const Layer::Skip& skip : layer.skips) {
+          const double d = (*levels)[skip.level][skip.index] - skip.weight;
+          pre[skip.neuron] += d * d;
+        }
         for (Eigen::Index j = 0; j < layer.weights.rows(); j++) {
-          const double squared_distance = (layer.weights.row(j).transpose() - x).squaredNorm();
+          const double squared_distance = pre[j];
           const double width = layer.widths[j];
           pre[j] = std::pow(layer.altitudes[j], layer.fan_ins[j]) *
                    std::exp(-squared_distance / (2.0 * width * width));
         }
       } else {
         pre = layer.weights * x + layer.biases;
+        // P6.66 (B119): "Z = Sum( W_i * output(i) ) + bias" over every Con;
+        // a Con from an earlier level is added after the previous level's
+        // sum and the bias (a network without such a Con sums as before).
+        for (const Layer::Skip& skip : layer.skips)
+          pre[skip.neuron] += skip.weight * (*levels)[skip.level][skip.index];
         for (Eigen::Index j = 0; j < pre.size(); j++)
           pre[j] = apply_activation(pre[j], layer.activation, layer.threshold);
       }
@@ -506,23 +607,24 @@ class NeuralNetworkModel : public InternalModel {
         }
       }
 
+      if (levels && &layer != &layers.back()) levels->push_back(pre);
       x = std::move(pre);
     }
 
     return true;
   }
 
-  std::vector<double> collect_scores(const Eigen::VectorXd& out, const std::vector<NeuralOutput>& outputs) const {
+  // Each output's activation, denormalized: its neuron's, in the last layer
+  // (`out`) or an earlier one (`levels`; P6.66, B120: before P6.66 an output
+  // neuron outside the last layer read 0.0, silently). Every outputNeuron
+  // names a Neuron (bind::neural_topology).
+  std::vector<double> collect_scores(const Eigen::VectorXd& out, const std::vector<Eigen::VectorXd>* levels,
+                                     const std::vector<NeuralOutput>& outputs) const {
     std::vector<double> scores;
     scores.reserve(outputs.size());
     for (const auto& no : outputs) {
-      const auto it = output_id_to_idx.find(no.output_neuron);
-      if (it == output_id_to_idx.end()) {
-        scores.push_back(0.0);
-        continue;
-      }
-
-      scores.push_back(denormalize(no, out[static_cast<Eigen::Index>(it->second)]));
+      const double activation = no.level == layers.size() ? out[no.index] : (*levels)[no.level][no.index];
+      scores.push_back(denormalize(no, no.positive_zero && activation == 0 ? 0.0 : activation));
     }
     return scores;
   }

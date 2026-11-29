@@ -154,6 +154,22 @@ inline constexpr std::string_view kAssociationRefUnknown = "E-ASSOCIATION-REF-UN
 // "classification other any ERROR". JPMML 1.7.7 scores logit as each
 // table's logistic over their sum and refuses the other four (D102).
 inline constexpr std::string_view kNormalizationLinkCategorical = "E-NORMALIZATION-LINK-CATEGORICAL";
+// Design item P6.66 (decision (31b), B119, B120): a NeuralNetwork Con@from or
+// NeuralOutput@outputNeuron naming no NeuralInput or Neuron of its model
+// (NeuralNetwork.html: "The from attributes of connections and NeuralOutputs
+// refer to these identifiers"). Before P6.66 such a Con was dropped and such
+// an output read 0.0, silently. The engine raises it at load
+// (bind::neural_topology), the binder's report gives the same message.
+inline constexpr std::string_view kNeuronRefUnknown = "E-NEURON-REF-UNKNOWN";
+// Design item P6.66: a NeuralNetwork reference to a node it may not name: a
+// Con@from naming a Neuron of its own layer or of a later one (a recurrent
+// connection: NeuralNetwork.html, "All output activations for neurons in
+// some layer L are evaluated before computation proceeds to the next layer
+// L+1", "The model does not define a specific evaluation order for neurons
+// within a layer"; a record has no activation of a later layer yet), or a
+// NeuralOutput@outputNeuron naming a NeuralInput ("an output neuron is
+// defined by a Neuron"). Engine and report alike (bind::neural_topology).
+inline constexpr std::string_view kNeuronRefInvalid = "E-NEURON-REF-INVALID";
 
 // Q3: a name not in the model's scope, resolved in an enclosing one.
 inline constexpr std::string_view kScopeImplicit = "W-SCOPE-IMPLICIT";
@@ -287,6 +303,17 @@ inline constexpr std::string_view kNeuralTargetUnexposed = "W-NEURAL-TARGET-UNEX
 // message says which. A warning: such documents load (JPMML 1.7.7 refuses
 // them).
 inline constexpr std::string_view kNeuralTargetNoOutput = "W-NEURAL-TARGET-NO-OUTPUT";
+// Design item P6.66 (B121, D95 (a) amended): in a classification
+// NeuralNetwork with a target MiningField, a NeuralOutput whose NormDiscrete
+// names a field that is no target of the model (an input, a DerivedField, an
+// unknown name). NeuralNetwork.html: an output neuron's activation "is
+// compared with the normalized values of the corresponding target fields";
+// the output normalizes that other field, so it is no class of any target:
+// it is left out of every target's classes (its neuron still takes part in
+// its layer's normalization). Before P6.66 it was a class of the model's
+// target, its value merging silently with a class of the same text. A
+// warning: such documents load (JPMML 1.7.7 alike).
+inline constexpr std::string_view kNeuralOutputUnused = "W-NEURAL-OUTPUT-UNUSED";
 // A prefixed element outside an Extension whose namespace is not a PMML
 // namespace, or whose prefix is not declared (design item P6.49,
 // utils/xml_namespace.h). Namespaces in XML 1.0 §1: an element's name is its

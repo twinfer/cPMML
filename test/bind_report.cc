@@ -2430,6 +2430,146 @@ void rule_cases() {
         expect("p6.65-derived-ordinal-unused", rule, pmml(kNum, regression(kMining, lt(k))), {});
       }
     }
+    // ---- Design item P6.66 (decision (31b); B119, B120, B121, B145, B146):
+    // the nodes a NeuralNetwork's Cons and NeuralOutputs name. The engine's
+    // load errors (NeuralNetworkModel::read_topology) are reported by their
+    // rule and message (bind::neural_topology, Binder::report_neural_topology)
+    // at the element they name; the engine's side and the scores:
+    // test/strict_parse.cc neural_network_layers.
+    {
+      const std::string rule =
+          "NeuralNetwork.html: \"The neuron identified by from may be part of any layer\"; \"an output neuron is "
+          "defined by a Neuron\"; NN-NEURON-IDs unique (P6.66)";
+      // Each Neuron on its own line; h1, h2 in layer 1 over i1, i2.
+      const auto net = [](const std::string& layers, const std::string& output) {
+        return pmml(field("x1", "double") + field("x2", "double") + field("y", "double"),
+                    "<NeuralNetwork functionName=\"regression\" activationFunction=\"identity\">\n<MiningSchema>" +
+                        mf("x1") + mf("x2") + mf("y", "usageType=\"target\"") +
+                        "</MiningSchema>\n<NeuralInputs>\n<NeuralInput id=\"i1\"><DerivedField optype=\"continuous\" "
+                        "dataType=\"double\"><FieldRef field=\"x1\"/></DerivedField></NeuralInput>\n"
+                        "<NeuralInput id=\"i2\"><DerivedField optype=\"continuous\" dataType=\"double\"><FieldRef "
+                        "field=\"x2\"/></DerivedField></NeuralInput>\n</NeuralInputs>\n" +
+                        layers + "<NeuralOutputs>\n<NeuralOutput outputNeuron=\"" + output +
+                        "\"><DerivedField optype=\"continuous\" dataType=\"double\"><FieldRef "
+                        "field=\"y\"/></DerivedField></NeuralOutput>\n</NeuralOutputs>\n</NeuralNetwork>\n");
+      };
+      const auto neuron = [](const std::string& id, const std::vector<std::pair<std::string, std::string>>& cons) {
+        std::string n = "<Neuron id=\"" + id + "\" bias=\"0\">";
+        for (const auto& [from, weight] : cons) n += "<Con from=\"" + from + "\" weight=\"" + weight + "\"/>";
+        return n + "</Neuron>\n";
+      };
+      const auto layer = [](const std::string& neurons) { return "<NeuralLayer>\n" + neurons + "</NeuralLayer>\n"; };
+      const auto line_of = [](const std::string& d, const std::string& needle) {
+        return static_cast<std::uint32_t>(1 + std::count(d.begin(), d.begin() + d.find(needle), '\n'));
+      };
+      const std::string l1 = layer(neuron("h1", {{"i1", "2"}}) + neuron("h2", {{"i2", "-1"}}));
+      const std::string recurrent =
+          ": a recurrent connection, whose activation a record does not have when the neuron is computed "
+          "(NeuralNetwork.html: \"All output activations for neurons in some layer L are evaluated before computation "
+          "proceeds to the next layer L+1. Note that this allows for recurrent networks where outputs of neurons in "
+          "layer L+i can be used as input in layer L where L+i > L. The model does not define a specific evaluation "
+          "order for neurons within a layer\"; P6.66, B119)";
+      const std::string ids =
+          " (NeuralNetwork.html: \"NN-NEURON-IDs of all nodes must be unique across the combined set of NeuralInput "
+          "and Neuron nodes\"; one node per id: P6.66, B146)";
+      const std::string refer = "(NeuralNetwork.html: \"The from attributes of connections and NeuralOutputs refer "
+                                "to these identifiers\"; P6.66, ";
+      const struct {
+        const char* name;
+        std::string doc;
+        std::string at;  // the text of the element's line
+        const char* code;
+        std::string message;
+      } errors[] = {
+          {"p6.66-con-unknown", net(l1 + layer(neuron("o", {{"h1", "1"}, {"zz", "5"}})), "o"), "<Neuron id=\"o\"",
+           "E-NEURON-REF-UNKNOWN",
+           "NeuralNetwork: Con 2 of Neuron \"o\" (Neuron 1 of NeuralLayer 2), from \"zz\", names no NeuralInput or "
+           "Neuron of the model " + refer + "B119)"},
+          {"p6.66-con-own-layer", net(l1 + layer(neuron("g", {{"h1", "1"}}) + neuron("o", {{"g", "2"}})), "o"),
+           "<Neuron id=\"o\"", "E-NEURON-REF-INVALID",
+           "NeuralNetwork: Con 1 of Neuron \"o\" (Neuron 2 of NeuralLayer 2), from \"g\", names Neuron 1 of "
+           "NeuralLayer 2, of its own layer" + recurrent},
+          {"p6.66-con-self", net(l1 + layer(neuron("o", {{"o", "1"}})), "o"), "<Neuron id=\"o\"",
+           "E-NEURON-REF-INVALID",
+           "NeuralNetwork: Con 1 of Neuron \"o\" (Neuron 1 of NeuralLayer 2), from \"o\", names Neuron 1 of "
+           "NeuralLayer 2, of its own layer" + recurrent},
+          {"p6.66-con-later-layer", net(layer(neuron("h1", {{"i1", "2"}, {"o", "1"}})) + layer(neuron("o", {{"h1", "1"}})), "o"),
+           "<Neuron id=\"h1\"", "E-NEURON-REF-INVALID",
+           "NeuralNetwork: Con 2 of Neuron \"h1\" (Neuron 1 of NeuralLayer 1), from \"o\", names Neuron 1 of "
+           "NeuralLayer 2, of a later layer" + recurrent},
+          {"p6.66-con-twice", net(l1 + layer(neuron("o", {{"h1", "1"}, {"h2", "2"}, {"h1", "3"}})), "o"),
+           "<Neuron id=\"o\"", "E-KEY-DUPLICATE",
+           "NeuralNetwork: Cons 1 and 3 of Neuron \"o\" (Neuron 1 of NeuralLayer 2) both come from \"h1\", two "
+           "weights of one connection (NeuralNetwork.html: \"Given a fixed neuron j, and Wi representing the weight "
+           "on the connection from neuron i\"; one weight per connection: P6.66, B145)"},
+          {"p6.66-id-twice-in-layer", net(layer(neuron("h1", {{"i1", "2"}}) + neuron("h1", {{"i2", "1"}})) + layer(neuron("o", {{"h1", "1"}})), "o"),
+           "<Neuron id=\"h1\" bias=\"0\"><Con from=\"i2\"", "E-KEY-DUPLICATE",
+           "NeuralNetwork: Neuron 1 of NeuralLayer 1 and Neuron 2 of NeuralLayer 1 have one id \"h1\"" + ids},
+          {"p6.66-id-twice-in-layers", net(l1 + layer(neuron("h2", {{"h1", "1"}})), "h1"),
+           "<Neuron id=\"h2\" bias=\"0\"><Con from=\"h1\"", "E-KEY-DUPLICATE",
+           "NeuralNetwork: Neuron 2 of NeuralLayer 1 and Neuron 1 of NeuralLayer 2 have one id \"h2\"" + ids},
+          {"p6.66-id-of-input", net(layer(neuron("i1", {{"i2", "2"}})) + layer(neuron("o", {{"i1", "1"}})), "o"),
+           "<Neuron id=\"i1\"", "E-KEY-DUPLICATE",
+           "NeuralNetwork: NeuralInput 1 and Neuron 1 of NeuralLayer 1 have one id \"i1\"" + ids},
+          {"p6.66-output-unknown", net(l1, "zz"), "<NeuralOutput ", "E-NEURON-REF-UNKNOWN",
+           "NeuralNetwork: NeuralOutput 1's outputNeuron \"zz\" names no Neuron of the model " + refer + "B120)"},
+          {"p6.66-output-input", net(l1, "i2"), "<NeuralOutput ", "E-NEURON-REF-INVALID",
+           "NeuralNetwork: NeuralOutput 1's outputNeuron \"i2\" names NeuralInput 2, not a Neuron (NeuralNetwork.html: "
+           "\"While the activation of an input neuron is defined by the value of the corresponding input field, the "
+           "activation of an output neuron is computed by the activation function. Therefore, an output neuron is "
+           "defined by a Neuron\"; P6.66, B120)"},
+      };
+      for (const auto& e : errors) {
+        expect(e.name, rule, e.doc, {e.code});
+        engine_message(e.name, e.doc, line_of(e.doc, e.at), e.message, e.code);
+      }
+      // These load: a Con from an input or a layer before the previous one,
+      // an output neuron of a hidden layer.
+      expect("p6.66-skip-input", rule, net(l1 + layer(neuron("o", {{"h1", "1"}, {"i2", "1"}})), "o"), {});
+      expect("p6.66-skip-layer", rule,
+             net(l1 + layer(neuron("g", {{"h1", "1"}})) + layer(neuron("o", {{"g", "1"}, {"h2", "1"}})), "o"), {});
+      expect("p6.66-output-hidden", rule, net(l1 + layer(neuron("o", {{"h1", "1"}})), "h2"), {});
+      // B121: a classification output of a field that is no target is left
+      // out (W-NEURAL-OUTPUT-UNUSED), also when its value is a class of y
+      // (before P6.66 a silent second entry of class b); with every output
+      // left out the target has none (W-NEURAL-TARGET-NO-OUTPUT).
+      const auto cls = [](const std::string& outputs) {
+        return pmml(field("x", "double") + field("y", "string", "categorical", "<Value value=\"a\"/><Value value=\"b\"/>"),
+                    "<NeuralNetwork functionName=\"classification\" activationFunction=\"identity\">\n<MiningSchema>" +
+                        mf("x") + mf("y", "usageType=\"target\"") +
+                        "</MiningSchema>\n<NeuralInputs><NeuralInput id=\"0\"><DerivedField optype=\"continuous\" "
+                        "dataType=\"double\"><FieldRef field=\"x\"/></DerivedField></NeuralInput></NeuralInputs>\n"
+                        "<NeuralLayer><Neuron id=\"1\" bias=\"0\"><Con from=\"0\" weight=\"1\"/></Neuron>"
+                        "<Neuron id=\"2\" bias=\"0\"><Con from=\"0\" weight=\"-1\"/></Neuron>"
+                        "<Neuron id=\"3\" bias=\"0\"><Con from=\"0\" weight=\"2\"/></Neuron></NeuralLayer>\n"
+                        "<NeuralOutputs>\n" + outputs + "</NeuralOutputs>\n</NeuralNetwork>\n");
+      };
+      const auto nd = [](const char* neuron, const char* f, const char* v) {
+        return std::string("<NeuralOutput outputNeuron=\"") + neuron +
+               "\"><DerivedField optype=\"categorical\" dataType=\"string\"><NormDiscrete field=\"" + f +
+               "\" value=\"" + v + "\"/></DerivedField></NeuralOutput>\n";
+      };
+      const std::string unused_rule = "NeuralNetwork.html: outputs of \"the corresponding target fields\" (P6.66, B121)";
+      {
+        const std::string d = cls(nd("1", "y", "a") + nd("2", "y", "b") + nd("3", "x", "b"));
+        // The binder's typing reads value b against the double input x too.
+        expect("p6.66-output-not-target", unused_rule, d, {"E-VALUE-MALFORMED", "W-NEURAL-OUTPUT-UNUSED"});
+        engine_message("p6.66-output-not-target-message", d, line_of(d, "<NeuralOutput outputNeuron=\"3\""),
+                       "outputNeuron \"3\" normalizes field \"x\", which is no target of the model: its "
+                       "value is no class of any target, and the output is left out of the prediction "
+                       "(NeuralNetwork.html: \"the computed activation of the output neurons is compared with the "
+                       "normalized values of the corresponding target fields\"; P6.66, B121, D95)",
+                       "W-NEURAL-OUTPUT-UNUSED");
+      }
+      expect("p6.66-output-unknown-field", unused_rule, cls(nd("1", "y", "a") + nd("2", "y", "b") + nd("3", "zz", "c")),
+             {"E-SCOPE-UNRESOLVED", "W-NEURAL-OUTPUT-UNUSED"});
+      expect("p6.66-output-none-target", unused_rule, cls(nd("1", "x", "a") + nd("2", "x", "b")),
+             {"E-VALUE-MALFORMED", "E-VALUE-MALFORMED", "W-NEURAL-OUTPUT-UNUSED", "W-NEURAL-OUTPUT-UNUSED",
+              "W-NEURAL-TARGET-NO-OUTPUT"});
+      // A topology error comes first: the engine stops at it, before the
+      // NeuralOutputs' classes (here y's class a twice).
+      expect("p6.66-topology-first", unused_rule, cls(nd("1", "y", "a") + nd("9", "y", "a")), {"E-NEURON-REF-UNKNOWN"});
+    }
     {
       const std::string doc = pmml(R"P(<DataField name="x" optype="categorical" dataType="string"></DataField>
 <DataField name="z" optype="continuous" dataType="double"></DataField>

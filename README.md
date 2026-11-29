@@ -257,6 +257,30 @@ git clone https://github.com/AmadeusITGroup/cPMML.git && cd cPMML && install.bat
 
 ## Changelog
 
+### Changed: NeuralNetwork connections and outputs are read from every layer; malformed networks no longer load
+
+A NeuralNetwork `Con` may come from a `NeuralInput` or a `Neuron` of any
+earlier layer, and its weight now counts (NeuralNetwork.html: "The neuron
+identified by from may be part of any layer"); such a Con was dropped
+silently unless it came from the previous layer. A `NeuralOutput` whose
+`outputNeuron` is a neuron of a hidden layer now reads that neuron's
+activation; it read 0.0. Scores of such networks change to the spec's (and
+JPMML's) values. In a classification network, a NeuralOutput whose
+`NormDiscrete` names a field that is not a target of the model (an input,
+for instance) is no longer read as a class of the target, where its value
+could replace the target's own class of the same name; it is left out, with
+the load warning W-NEURAL-OUTPUT-UNUSED (its neuron still takes part in its
+layer's softmax or simplemax).
+
+These documents no longer load: a Con `from`, or an `outputNeuron`, that
+names no NeuralInput or Neuron (E-NEURON-REF-UNKNOWN); a Con from a neuron of
+its own layer or of a later layer, a recurrent connection the spec gives no
+evaluation order for (E-NEURON-REF-INVALID); an `outputNeuron` naming a
+NeuralInput ("an output neuron is defined by a Neuron", E-NEURON-REF-INVALID);
+two Cons of one Neuron from one node, which kept only the later weight, and
+one id given to two nodes (NeuralInputs and Neurons), which could crash the
+load (E-KEY-DUPLICATE). The binder's report gives the same messages.
+
 ### Changed: these documents no longer load (an ordinal field's Values list one value twice)
 
 An ordinal field whose valid Values list one value twice no longer loads

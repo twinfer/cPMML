@@ -596,11 +596,29 @@ inline std::string_view neural_output_field(pugi::xml_node neural_output) {
   return {};
 }
 
+// neural_output_target's answer for a NeuralOutput that decodes no target
+// (design item P6.66, B121).
+inline constexpr std::size_t kNeuralOutputUnused = static_cast<std::size_t>(-1);
+
 // The position, among the NeuralNetwork `model`'s target MiningFields
 // (target_mining_fields, P6.48), of the target a NeuralOutput decodes: the
 // target its field names; 0, the model's target, for an output that names
 // no field or a field that is no target of the model, as every output was
-// the target's before P6.46 (a network with one target is scored as before).
+// the target's before P6.46 (a network with one target is scored as before),
+// except as follows. Design item P6.66 (B121, D95 (a) amended): in a
+// classification network with a target MiningField, an output whose
+// NormDiscrete names a field that is no target of the model (an input x, a
+// DerivedField, any other name) decodes no target, kNeuralOutputUnused:
+// NeuralNetwork.html, "the computed activation of the output neurons is
+// compared with the normalized values of the corresponding target fields",
+// "each instance of Neuron which represent an output neuron, is additionally
+// connected to a normalized field"; that output normalizes the other field,
+// so its value is no class of the model's target (before P6.66 it was one,
+// and merged silently with a class of the same text). JPMML 1.7.7 alike
+// (`p6zc/p6_66_neuralnetwork_layers/probe/c_input`, `c_unknown`,
+// `c_derived`, `f_input`). A network without a target MiningField keeps
+// every output its target's (its NormDiscrete fields name the target the
+// document does not list).
 inline std::size_t neural_output_target(pugi::xml_node model, pugi::xml_node neural_output) {
   const std::string_view field = neural_output_field(neural_output);
   if (field.empty()) return 0;
@@ -611,7 +629,199 @@ inline std::size_t neural_output_target(pugi::xml_node model, pugi::xml_node neu
     if (field == mf.attribute("name").value()) return k;
     k++;
   }
+  if (k > 0 && std::string_view(model.attribute("functionName").value()) == "classification" &&
+      neural_output.child("DerivedField").child("NormDiscrete"))
+    return kNeuralOutputUnused;
   return 0;
+}
+
+// ---------------------------------------------------------------- neural topology (P6.66)
+//
+// Design item P6.66 (decision (31b), B119, B120, B145, B146): which node each
+// Con@from and each NeuralOutput@outputNeuron of a NeuralNetwork names, ONE
+// rule read by the engine (NeuralNetworkModel::read_topology, which throws
+// "<code>: <message>") and the binder's report (Binder::report_neural_topology,
+// the same code and message at `node`'s line). A node is at a level: 0 the
+// NeuralInputs, l the l-th NeuralLayer; `index` its position there, from 0.
+// NeuralNetwork.html:
+//  - "NN-NEURON-IDs of all nodes must be unique across the combined set of
+//    NeuralInput and Neuron nodes. The from attributes of connections and
+//    NeuralOutputs refer to these identifiers": an id twice is
+//    E-KEY-DUPLICATE (decision (14w): before P6.66 a Con named one of the two
+//    silently, and two Neurons of one id in one layer wrote past the layer's
+//    weight matrix, B146); a reference naming no node is
+//    E-NEURON-REF-UNKNOWN (before: the Con dropped, the output 0.0, silently);
+//  - "The neuron identified by from may be part of any layer" and "All
+//    output activations for neurons in some layer L are evaluated before
+//    computation proceeds to the next layer L+1": a Con from a NeuralInput
+//    or a Neuron of any earlier layer is read, its weight counting (B119:
+//    before P6.66 only the previous level's were read, the others dropped
+//    silently); "Note that this allows for recurrent networks where outputs
+//    of neurons in layer L+i can be used as input in layer L where L+i > L.
+//    The model does not define a specific evaluation order for neurons within
+//    a layer": a Con from its own layer or a later one has no activation for
+//    the record yet (the spec defines no earlier state), so it is
+//    E-NEURON-REF-INVALID (before: dropped silently);
+//  - "Given a fixed neuron j, and Wi representing the weight on the
+//    connection from neuron i": two Cons of one Neuron from one node give
+//    that connection two weights, E-KEY-DUPLICATE (decision (14w); before
+//    P6.66 the later weight overwrote the earlier silently, B145);
+//  - "Therefore, an output neuron is defined by a Neuron": an outputNeuron
+//    is read from whatever layer holds it (B120: before P6.66 only the last
+//    layer's were read, any other 0.0 silently); one naming a NeuralInput is
+//    E-NEURON-REF-INVALID.
+// The checks run in document order: the ids, then each layer's Cons, then
+// the NeuralOutputs. A Neuron without its required id or a Con without its
+// required from makes `complete` false and stops the reading: the engine
+// refuses it first (XmlNode::required_attribute). A NeuralOutput without
+// outputNeuron is at level kNeuralOutputUnused.
+struct NeuronAt {
+  std::size_t level = 0;
+  std::size_t index = 0;
+};
+struct NeuralTopology {
+  bool complete = true;
+  std::vector<std::vector<std::vector<NeuronAt>>> cons;  // [layer][neuron][Con], the node each Con is from
+  std::vector<NeuronAt> outputs;                         // per NeuralOutput, in document order
+  struct Error {
+    std::string_view code;
+    std::string message;
+    pugi::xml_node node;
+  };
+  std::optional<Error> error;
+};
+inline NeuralTopology neural_topology(pugi::xml_node model) {
+  NeuralTopology t;
+  struct Node {
+    NeuronAt at;
+    pugi::xml_node element;
+    std::size_t serial = 0;  // its place among all nodes, from 0
+  };
+  std::unordered_map<std::string_view, Node> nodes;
+  const auto describe = [](const NeuronAt& at) {
+    return at.level == 0 ? "NeuralInput " + std::to_string(at.index + 1)
+                         : "Neuron " + std::to_string(at.index + 1) + " of NeuralLayer " + std::to_string(at.level);
+  };
+  const auto fail = [&t](std::string_view code, pugi::xml_node node, std::string message) {
+    t.error = NeuralTopology::Error{code, "NeuralNetwork: " + std::move(message), node};
+    return t;
+  };
+  const auto add = [&](pugi::xml_node element, const NeuronAt& at) -> bool {
+    const pugi::xml_attribute id = element.attribute("id");
+    if (!id) {
+      t.complete = false;
+      return false;
+    }
+    const auto [it, inserted] = nodes.emplace(id.value(), Node{at, element, nodes.size()});
+    if (inserted) return true;
+    t.error = NeuralTopology::Error{
+        code::kKeyDuplicate,
+        "NeuralNetwork: " + describe(it->second.at) + " and " + describe(at) + " have one id " +
+            detail::quoted_escaped(id.value()) +
+            " (NeuralNetwork.html: \"NN-NEURON-IDs of all nodes must be unique across the combined set of "
+            "NeuralInput and Neuron nodes\"; one node per id: P6.66, B146)",
+        element};
+    return false;
+  };
+  std::vector<std::vector<pugi::xml_node>> layers;
+  {
+    std::size_t i = 0;
+    for (pugi::xml_node ni : model.child("NeuralInputs").children("NeuralInput"))
+      if (!add(ni, {0, i++})) return t;
+  }
+  for (pugi::xml_node layer : model.children("NeuralLayer")) {
+    layers.emplace_back();
+    std::size_t i = 0;
+    for (pugi::xml_node neuron : layer.children("Neuron")) {
+      layers.back().push_back(neuron);
+      if (!add(neuron, {layers.size(), i++})) return t;
+    }
+  }
+  t.cons.resize(layers.size());
+  // A repeated Con is found by stamping each node with the last Neuron that
+  // has a Con from it (`stamp`, the Neuron's place among all Neurons plus 1)
+  // and the Con's place there (`stamp_con`): linear in the Cons, where a scan
+  // of a Neuron's earlier Cons would be quadratic in its fan-in (the rule of
+  // decision (29b)). Messages are built only when a check fails.
+  std::vector<std::size_t> stamp(nodes.size(), 0), stamp_con(nodes.size(), 0);
+  std::size_t neuron_serial = 0;
+  for (std::size_t l = 0; l < layers.size(); l++) {
+    const std::size_t level = l + 1;
+    for (std::size_t j = 0; j < layers[l].size(); j++) {
+      const pugi::xml_node neuron = layers[l][j];
+      const std::size_t neuron_stamp = ++neuron_serial;
+      std::vector<NeuronAt>& cons = t.cons[l].emplace_back();
+      for (pugi::xml_node con : neuron.children("Con")) {
+        const pugi::xml_attribute from = con.attribute("from");
+        if (!from) {
+          t.complete = false;
+          return t;
+        }
+        const auto con_who = [&] {
+          return "Con " + std::to_string(cons.size() + 1) + " of Neuron " +
+                 detail::quoted_escaped(neuron.attribute("id").value()) + " (" + describe({level, j}) + "), from " +
+                 detail::quoted_escaped(from.value()) + ",";
+        };
+        const auto it = nodes.find(from.value());
+        if (it == nodes.end())
+          return fail(code::kNeuronRefUnknown, con,
+                      con_who() +
+                          " names no NeuralInput or Neuron of the model (NeuralNetwork.html: \"The from attributes of "
+                          "connections and NeuralOutputs refer to these identifiers\"; P6.66, B119)");
+        const NeuronAt at = it->second.at;
+        if (at.level >= level)
+          return fail(code::kNeuronRefInvalid, con,
+                      con_who() + " names " + describe(at) + ", " +
+                          (at.level == level ? std::string("of its own layer") : std::string("of a later layer")) +
+                          ": a recurrent connection, whose activation a record does not have when the neuron is "
+                          "computed (NeuralNetwork.html: \"All output activations for neurons in some layer L are "
+                          "evaluated before computation proceeds to the next layer L+1. Note that this allows for "
+                          "recurrent networks where outputs of neurons in layer L+i can be used as input in layer L "
+                          "where L+i > L. The model does not define a specific evaluation order for neurons within a "
+                          "layer\"; P6.66, B119)");
+        const std::size_t serial = it->second.serial;
+        if (stamp[serial] == neuron_stamp)
+          return fail(code::kKeyDuplicate, con,
+                      "Cons " + std::to_string(stamp_con[serial] + 1) + " and " + std::to_string(cons.size() + 1) +
+                          " of Neuron " + detail::quoted_escaped(neuron.attribute("id").value()) + " (" +
+                          describe({level, j}) + ") both come from " + detail::quoted_escaped(from.value()) +
+                          ", two weights of one connection (NeuralNetwork.html: \"Given a fixed neuron j, and Wi "
+                          "representing the weight on the connection from neuron i\"; one weight per connection: "
+                          "P6.66, B145)");
+        stamp[serial] = neuron_stamp;
+        stamp_con[serial] = cons.size();
+        cons.push_back(at);
+      }
+    }
+  }
+  std::size_t o = 0;
+  for (pugi::xml_node no : model.child("NeuralOutputs").children("NeuralOutput")) {
+    ++o;
+    const pugi::xml_attribute neuron = no.attribute("outputNeuron");
+    if (!neuron) {
+      // Required: the engine refuses it where it reads the output (an
+      // output of a target it does not predict is never read).
+      t.outputs.push_back({kNeuralOutputUnused, 0});
+      continue;
+    }
+    const auto who = [&] {
+      return "NeuralOutput " + std::to_string(o) + "'s outputNeuron " + detail::quoted_escaped(neuron.value());
+    };
+    const auto it = nodes.find(neuron.value());
+    if (it == nodes.end())
+      return fail(code::kNeuronRefUnknown, no,
+                  who() + " names no Neuron of the model (NeuralNetwork.html: \"The from attributes of connections "
+                        "and NeuralOutputs refer to these identifiers\"; P6.66, B120)");
+    if (it->second.at.level == 0)
+      return fail(code::kNeuronRefInvalid, no,
+                  who() + " names " + describe(it->second.at) +
+                      ", not a Neuron (NeuralNetwork.html: \"While the activation of an input neuron is defined by "
+                      "the value of the corresponding input field, the activation of an output neuron is computed "
+                      "by the activation function. Therefore, an output neuron is defined by a Neuron\"; P6.66, "
+                      "B120)");
+    t.outputs.push_back(it->second.at);
+  }
+  return t;
 }
 
 // The Target applied to the prediction of `name`, a target MiningField of a
@@ -4753,8 +4963,22 @@ class Binder {
     const std::vector<pugi::xml_node> targets = target_mining_fields(model.child("MiningSchema"));
     const bool classification = std::string_view(model.attribute("functionName").value()) == "classification";
     std::vector<std::size_t> outputs(std::max<std::size_t>(targets.size(), 1), 0);
-    for (pugi::xml_node no : model.child("NeuralOutputs").children("NeuralOutput"))
-      outputs[neural_output_target(model, no)]++;
+    for (pugi::xml_node no : model.child("NeuralOutputs").children("NeuralOutput")) {
+      const std::size_t k = neural_output_target(model, no);
+      if (k == kNeuralOutputUnused) {
+        // P6.66 (B121, D95 (a) amended): an output of a field that is no target.
+        // Without its required outputNeuron the engine refuses it first.
+        if (!no.attribute("outputNeuron")) continue;
+        warning(code::kNeuralOutputUnused, ctx, no,
+                "outputNeuron " + detail::quoted_escaped(no.attribute("outputNeuron").value()) +
+                    " normalizes field " + detail::quoted_escaped(neural_output_field(no)) +
+                    ", which is no target of the model: its value is no class of any target, and the output is left "
+                    "out of the prediction (NeuralNetwork.html: \"the computed activation of the output neurons is "
+                    "compared with the normalized values of the corresponding target fields\"; P6.66, B121, D95)");
+        continue;
+      }
+      outputs[k]++;
+    }
     for (std::size_t k = 0; k < outputs.size(); k++) {
       const std::string name = k < targets.size() ? targets[k].attribute("name").value() : std::string();
       if (k > 0) {
@@ -5204,7 +5428,10 @@ class Binder {
       if (const pugi::xml_node root = model.child("Node")) report_score_distributions(ctx, model, root);
     }
     if (name == "GeneralRegressionModel") report_pcells(ctx, model);
-    if (name == "NeuralNetwork") report_neural_outputs(ctx, model);
+    if (name == "NeuralNetwork") {
+      // P6.66: the engine reads the layers (parse_layers) before the outputs.
+      if (!report_neural_topology(ctx, model)) report_neural_outputs(ctx, model);
+    }
     if (name == "SupportVectorMachineModel") report_svm_machines(ctx, model);
     if (name == "NaiveBayesModel") report_bayes_entries(ctx, model);
   }
@@ -5329,6 +5556,16 @@ class Binder {
     }
   }
 
+  // NeuralNetwork (parse_layers, P6.66): the engine's topology load error,
+  // its code and message at the element it names (bind::neural_topology);
+  // true when it reported one.
+  bool report_neural_topology(const Ctx& ctx, pugi::xml_node model) {
+    const NeuralTopology t = neural_topology(model);
+    if (!t.error) return false;
+    error(t.error->code, ctx, t.error->node, t.error->message);
+    return true;
+  }
+
   // NeuralNetwork (parse_neural_outputs): the NeuralOutputs with a
   // NormDiscrete of a target the network decodes (a withheld other target,
   // W-NEURAL-TARGET-UNEXPOSED, is not read: neural_predicts).
@@ -5341,7 +5578,8 @@ class Binder {
     std::vector<std::size_t> target;
     std::vector<std::string> read;
     for (pugi::xml_node no : model.child("NeuralOutputs").children("NeuralOutput")) {
-      const std::size_t k = targets.size() > 1 ? neural_output_target(model, no) : 0;
+      const std::size_t k = neural_output_target(model, no);
+      if (k == kNeuralOutputUnused) continue;  // P6.66: no class of any target (B121)
       if (k > 0 && !neural_predicts(model, names[k])) continue;
       const pugi::xml_node nd = no.child("DerivedField").child("NormDiscrete");
       if (!nd) continue;
