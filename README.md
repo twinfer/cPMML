@@ -257,6 +257,31 @@ git clone https://github.com/AmadeusITGroup/cPMML.git && cd cPMML && install.bat
 
 ## Changelog
 
+### Changed: NeuralNetwork outputs read their target through aliases and invert every normalization; linear neurons read their own connections only
+
+A NeuralOutput whose `NormContinuous` or `NormDiscrete` names a DerivedField
+that is an alias of the target (`<FieldRef field="y"/>`, or a chain of such
+aliases) now predicts that target, as a `FieldRef` output through the same
+alias already did; the previous release left it out, so the target could get
+no prediction. A `NormDiscrete` of an alias of the target is a class of the
+target, so beside the target's own output of the same value it names that
+class twice and the document no longer loads (E-KEY-DUPLICATE).
+
+An output that reaches its target through a DerivedField whose expression is
+a `NormContinuous` of the target (`<FieldRef field="d"/>`, d a NormContinuous
+of y) is now denormalized by that NormContinuous's inverse (NeuralNetwork.html:
+"the scoring procedure must apply the inverse of the normalization"); before,
+the neuron's activation was the prediction. When the chain holds several
+normalizations (the output's own NormContinuous of such a d, for instance)
+their inverses are applied one after the other, the output's own first.
+
+A Neuron with a linear sum (any activation function but radialBasis) that has
+no `Con` from some neuron of the previous layer now sums over its own Cons
+only. Before, it read that neuron with the weight 0, so an infinite activation
+there (an input of 1e308 times a weight of 10, or `INF`) made the network
+predict NaN. Networks whose neurons have a finite input, or a Con from every
+neuron of the previous layer, score exactly as before.
+
 ### Changed: a NeuralNetwork output of a field that is not a target is left out; radialBasis neurons read their own connections only
 
 A NeuralOutput whose `NormContinuous`, `FieldRef` or `NormDiscrete` names a

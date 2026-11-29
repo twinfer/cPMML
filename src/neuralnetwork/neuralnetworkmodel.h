@@ -9,9 +9,12 @@
 
 #include <Eigen/Dense>
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "bind/load_scope.h"
@@ -78,8 +81,21 @@ class NeuralNetworkModel : public InternalModel {
     // units, W_i are the coordinates of the center stored in Con elements in
     // place of the weights". Before P6.67 a partial neuron read each node it
     // has no Con from at the coordinate 0.
-    std::vector<char> partial;  // [n_neurons], radialBasis only; empty: none
+    std::vector<char> partial;  // [n_neurons]; empty: none
     std::vector<Skip> centres;
+    // Design item P6.68 (B150, decision (33c)): a Neuron of a linear sum (any
+    // activation but radialBasis) that has no Con from some node of the
+    // previous level is partial too; its Cons from the previous level are
+    // also in `cons`, in document order (its row of `weights` and `skips`
+    // stay as before). NeuralNetwork.html: "Z = Sum( W_i * output(i) ) +
+    // bias", "W_i representing the weight on the connection from neuron i":
+    // the sum is over the neuron's connections. The row of `weights` holds 0
+    // where no Con is, which adds a zero for a finite activation, so a
+    // previous level whose activations are all finite keeps the matrix
+    // product, bit for bit; one with an infinite or NaN activation gave 0 *
+    // inf = NaN there, so a partial neuron then sums its own `cons`
+    // (forward_pass). Before P6.68 it did so for every record.
+    std::vector<Skip> cons;
   };
 
   struct NeuralOutput {
@@ -96,6 +112,20 @@ class NeuralNetworkModel : public InternalModel {
     // works in normalized space, the prediction must come back in target scale.
     std::vector<double> norm;
     std::vector<double> orig;
+    // Design item P6.68 (B149, decision (33b)): the NormContinuous elements
+    // of the field chain the output reads its target through
+    // (bind::neural_output_reads, D118), the output's own first: `norm` and
+    // `orig` are the first one's, `then` the later ones', inverted after it
+    // in that order (NeuralNetwork.html: "the scoring procedure must apply the
+    // inverse of the normalization in order to map the neuron activation to
+    // a value in the original domain"). Before P6.68 only the output's own
+    // was inverted: a FieldRef of a DerivedField d = NormContinuous of y gave
+    // the activation as the prediction.
+    struct Linear {
+      std::vector<double> norm;
+      std::vector<double> orig;
+    };
+    std::vector<Linear> then;
   };
 
   // --- Members ---
@@ -350,6 +380,7 @@ class NeuralNetworkModel : public InternalModel {
       const bool radial_basis = act == NeuralActivationType::RADIALBASIS;
       std::vector<char> partial;
       std::vector<Layer::Skip> centres;
+      std::vector<Layer::Skip> cons;
 
       for (size_t i = 0; i < n; i++) {
         const auto& neuron = neuron_nodes[i];
@@ -365,12 +396,13 @@ class NeuralNetworkModel : public InternalModel {
         // was dropped silently (its fan-in still counted).
         // P6.67 (B147): a radialBasis neuron without a Con from every node of
         // the previous level (bind::neural_topology: no node twice) is
-        // partial: all its Cons go to `centres`.
+        // partial: all its Cons go to `centres`. P6.68 (B150): a linear one
+        // too: its Cons from the previous level go to `cons` as well.
         const std::vector<cpmml::bind::NeuronAt>& ats = topology.cons[l][i];
         const bool is_partial =
-            radial_basis && static_cast<size_t>(std::count_if(ats.begin(), ats.end(), [l](const cpmml::bind::NeuronAt& at) {
-                              return at.level == l;
-                            })) != prev_n;
+            static_cast<size_t>(std::count_if(ats.begin(), ats.end(), [l](const cpmml::bind::NeuronAt& at) {
+              return at.level == l;
+            })) != prev_n;
         if (is_partial) {
           partial.resize(n, 0);
           partial[i] = 1;
@@ -380,19 +412,21 @@ class NeuralNetworkModel : public InternalModel {
           const cpmml::bind::NeuronAt at = ats[c++];
           const double weight = con.required_double_attribute("weight");
           const Layer::Skip entry{static_cast<Eigen::Index>(i), at.level, static_cast<Eigen::Index>(at.index), weight};
-          if (is_partial)
+          if (is_partial && radial_basis) {
             centres.push_back(entry);
-          else if (at.level == l)
+          } else if (at.level == l) {
             W(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(at.index)) = weight;
-          else
+            if (is_partial) cons.push_back(entry);
+          } else {
             skips.push_back(entry);
+          }
           fan_ins[i] += 1.0;
         }
       }
 
       layers.push_back({std::move(W), std::move(b), act, thr, norm, radial_basis, std::move(widths),
                         std::move(altitudes), std::move(fan_ins), std::move(output_ids), std::move(skips),
-                        std::move(partial), std::move(centres)});
+                        std::move(partial), std::move(centres), std::move(cons)});
       prev_n = n;
       l++;
     }
@@ -449,6 +483,8 @@ class NeuralNetworkModel : public InternalModel {
       }
       if (k > 0 && !other_targets[k - 1].predicted) continue;
       const std::string& name = k == 0 ? mining_schema.target.name : other_targets[k - 1].name;
+      // P6.68 (D118 amended, B149): the field chain the output reads.
+      const cpmml::bind::NeuralOutputReads reads = cpmml::bind::neural_output_reads(model, no.xml(), targets);
       NeuralOutput output;
       output.output_neuron = no.required_attribute("outputNeuron");
       // P6.66 (B120): the neuron's layer, whichever it is (bind::neural_topology).
@@ -463,16 +499,26 @@ class NeuralNetworkModel : public InternalModel {
         output.target_category = k == 0 ? cpmml::bind::target_category_text(nd, nd.required_attribute("value"))
                                         : cpmml::bind::target_category_text(nd, nd.required_attribute("value"), name);
         discrete_targets.push_back(k);
-        discrete_fields.emplace_back(nd.xml().attribute("field").value());
+        discrete_fields.push_back(reads.reached);
         discrete_written.emplace_back(nd.xml().attribute("value").value());
         discrete_read.push_back(output.target_category);
       } else {
         output.target_category = name;
-        if (df.exists_child("NormContinuous"))
-          for (const auto& linear_norm : df.get_child("NormContinuous").get_childs("LinearNorm")) {
-            output.orig.push_back(linear_norm.required_double_attribute("orig"));
-            output.norm.push_back(linear_norm.required_double_attribute("norm"));
+        // P6.68 (B149): every NormContinuous of the chain, the output's own
+        // first (before P6.68 the output's own only).
+        for (std::size_t i = 0; i < reads.norms.size(); i++) {
+          NeuralOutput::Linear linear;
+          for (const auto& linear_norm : XmlNode(reads.norms[i]).get_childs("LinearNorm")) {
+            linear.orig.push_back(linear_norm.required_double_attribute("orig"));
+            linear.norm.push_back(linear_norm.required_double_attribute("norm"));
           }
+          if (i == 0) {
+            output.orig = std::move(linear.orig);
+            output.norm = std::move(linear.norm);
+          } else {
+            output.then.push_back(std::move(linear));
+          }
+        }
       }
 
       (k == 0 ? neural_outputs : other_targets[k - 1].outputs).push_back(std::move(output));
@@ -480,8 +526,9 @@ class NeuralNetworkModel : public InternalModel {
     // P6.39 (B106, D84): one NeuralOutput per class of each target field.
     // Each output neuron's activation is one probability, keyed by its class:
     // two outputs of one class gave it the last one's while a softmax layer
-    // counted both. The outputs are grouped by NormDiscrete@field
-    // (NeuralNetwork.html: "the corresponding target fields"): two targets
+    // counted both. The outputs are grouped by the field their NormDiscrete
+    // reaches (NormDiscrete@field, an alias of it followed, P6.68, D118;
+    // NeuralNetwork.html: "the corresponding target fields"): two targets
     // may share a class text (y1 and y2 both {a, b}), which is no duplicate.
     // Each group is compared by its field's dataType (the model's target's,
     // else the DataField's; a field of neither is compared by text).
@@ -613,6 +660,17 @@ class NeuralNetworkModel : public InternalModel {
         }
       } else {
         pre = layer.weights * x + layer.biases;
+        // P6.68 (B150): over a previous level with an activation that is not
+        // finite, a partial neuron sums its own Cons, in document order, from
+        // 0, then its bias, where the product read the node it has no Con
+        // from with the weight 0 (0 * inf = NaN).
+        if (!layer.partial.empty() && !x.allFinite()) [[unlikely]] {
+          for (Eigen::Index j = 0; j < pre.size(); j++)
+            if (layer.partial[static_cast<size_t>(j)]) pre[j] = 0.0;
+          for (const Layer::Skip& con : layer.cons) pre[con.neuron] += con.weight * x[con.index];
+          for (Eigen::Index j = 0; j < pre.size(); j++)
+            if (layer.partial[static_cast<size_t>(j)]) pre[j] += layer.biases[j];
+        }
         // P6.66 (B119): "Z = Sum( W_i * output(i) ) + bias" over every Con;
         // a Con from an earlier level is added after the previous level's
         // sum and the bias (a network without such a Con sums as before).
@@ -683,20 +741,30 @@ class NeuralNetworkModel : public InternalModel {
   // Piecewise-linear inverse of the NeuralOutput NormContinuous: maps a value
   // from network space back to target scale, extrapolating from the nearest
   // segment outside the mapped range (NormContinuous outliers="asIs").
+  // P6.68 (B149): then each later NormContinuous of the output's chain, by
+  // the same rule.
   static double denormalize(const NeuralOutput& output, const double value) {
-    if (output.norm.size() < 2) return value;
+    const double first = invert(output.norm, output.orig, value);
+    if (output.then.empty()) [[likely]]
+      return first;
+    double v = first;
+    for (const NeuralOutput::Linear& linear : output.then) v = invert(linear.norm, linear.orig, v);
+    return v;
+  }
+
+  static double invert(const std::vector<double>& norm, const std::vector<double>& orig, const double value) {
+    if (norm.size() < 2) return value;
 
     size_t segment = 0;
-    for (size_t i = 0; i + 1 < output.norm.size(); i++) {
+    for (size_t i = 0; i + 1 < norm.size(); i++) {
       segment = i;
-      if (value < output.norm[i + 1]) break;
+      if (value < norm[i + 1]) break;
     }
 
-    const double span = output.norm[segment + 1] - output.norm[segment];
-    if (span == 0.0) return output.orig[segment];
+    const double span = norm[segment + 1] - norm[segment];
+    if (span == 0.0) return orig[segment];
 
-    return output.orig[segment] +
-           (value - output.norm[segment]) / span * (output.orig[segment + 1] - output.orig[segment]);
+    return orig[segment] + (value - norm[segment]) / span * (orig[segment + 1] - orig[segment]);
   }
 };
 

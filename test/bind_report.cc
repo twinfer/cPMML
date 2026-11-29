@@ -2573,6 +2573,41 @@ void rule_cases() {
           "field=\"x\"/></DerivedField></NeuralOutput>\n";
       expect("p6.67-classification-fieldref-input", unused_rule, cls(fr3 + nd("1", "y", "a") + nd("2", "y", "b")),
              {"W-NEURAL-OUTPUT-UNUSED"});
+      {
+        // P6.68 (decision (33a), D118 amended): a NormDiscrete of an alias d
+        // of y is a class of y (before P6.68 left out with
+        // W-NEURAL-OUTPUT-UNUSED); beside y's own output of that class it
+        // names it twice, the engine's E-KEY-DUPLICATE (P6.39, decision
+        // (14w)); a NormDiscrete of an alias of x is left out.
+        const auto aliased = [&](const char* of, const std::string& outputs) {
+          std::string d = cls(outputs);
+          d.replace(d.find("<NeuralInputs>"), 0,
+                    std::string("<LocalTransformations><DerivedField name=\"d\" optype=\"categorical\" "
+                                "dataType=\"string\"><FieldRef field=\"") +
+                        of + "\"/></DerivedField></LocalTransformations>\n");
+          return d;
+        };
+        const std::string p68 = "NeuralNetwork.html: \"the corresponding target fields\" (P6.68, D118)";
+        expect("p6.68-classification-norm-of-alias", p68, aliased("y", nd("1", "d", "a") + nd("2", "y", "b")), {});
+        const std::string twice = aliased("y", nd("1", "d", "a") + nd("2", "y", "a"));
+        expect("p6.68-classification-norm-of-alias-twice", p68, twice, {"E-KEY-DUPLICATE"});
+        engine_message("p6.68-classification-norm-of-alias-twice-message", twice,
+                       line_of(twice, "<NeuralOutput outputNeuron=\"2\""),
+                       "NeuralNetwork: NeuralOutputs of field \"y\" 1 and 2 name class \"a\" twice (NeuralNetwork.html: "
+                       "\"the scoring procedure must apply the inverse of the normalization in order to map the neuron "
+                       "activation to a value in the original domain\", and the inverse of two NormDiscrete outputs of "
+                       "one value of one target field maps two activations onto one class; one entry per class: P6.39, "
+                       "D84)");
+        const std::string of_x = aliased("x", nd("1", "d", "a") + nd("2", "y", "b"));
+        expect("p6.68-classification-norm-of-alias-input", p68, of_x, {"W-NEURAL-OUTPUT-UNUSED"});
+        engine_message("p6.68-classification-norm-of-alias-input-message", of_x,
+                       line_of(of_x, "<NeuralOutput outputNeuron=\"1\""),
+                       "outputNeuron \"1\" normalizes field \"d\", a DerivedField of field \"x\", which is no target "
+                       "of the model: its value is no class of any target, and the output is left out of the prediction "
+                       "(NeuralNetwork.html: \"the computed activation of the output neurons is compared with the "
+                       "normalized values of the corresponding target fields\"; P6.66, B121, D95)",
+                       "W-NEURAL-OUTPUT-UNUSED");
+      }
       // A topology error comes first: the engine stops at it, before the
       // NeuralOutputs' classes (here y's class a twice).
       expect("p6.66-topology-first", unused_rule, cls(nd("1", "y", "a") + nd("9", "y", "a")), {"E-NEURON-REF-UNKNOWN"});
@@ -2861,11 +2896,67 @@ void rule_cases() {
             nn(y_only, "<NeuralOutputs>" + out("2", "d") + out("1", "y") + "</NeuralOutputs>\n", lt("d", "<FieldRef field=\"x\"/>"));
         expect("p6.67-regression-chain-input", p67, d, {"W-NEURAL-OUTPUT-UNUSED"});
         engine_message("p6.67-regression-chain-message", d, line_of(d, "<NeuralOutputs>"),
-                       "outputNeuron \"2\" reads field \"d\", through DerivedField \"d\" field \"x\", which is no "
+                       "outputNeuron \"2\" reads field \"d\", a DerivedField of field \"x\", which is no "
                        "target of the model: the output predicts no target and is left out of every target's "
                        "prediction (NeuralNetwork.html: \"For scoring the normalization for the target field is used "
                        "to denormalize the predicted value in the output neuron\"; P6.67, B148, D95)",
                        "W-NEURAL-OUTPUT-UNUSED");
+      }
+      {
+        // P6.68 (decision (33a), D118 amended): the field of an output's
+        // NormContinuous is followed through aliases too (before P6.68 a
+        // NormContinuous of d was left out, with no output of y left), and
+        // (33b, B149) a FieldRef of a NormContinuous of y decodes y; (33d)
+        // the message names each field once.
+        const std::string p68 =
+            "NeuralNetwork.html: \"the scoring procedure must apply the inverse of the normalization\" (P6.68, "
+            "D118, B149)";
+        const std::string alias_y = lt("d", "<FieldRef field=\"y\"/>");
+        expect("p6.68-norm-of-alias-target", p68, nn(y_only, "<NeuralOutputs>" + nc("1", "d") + "</NeuralOutputs>\n", alias_y),
+               {});
+        expect("p6.68-fieldref-of-norm-target", p68,
+               nn(y_only, "<NeuralOutputs>" + out("1", "d") + "</NeuralOutputs>\n",
+                  lt("d", "<NormContinuous field=\"y\"><LinearNorm orig=\"0\" norm=\"0\"/><LinearNorm orig=\"20\" "
+                          "norm=\"1\"/></NormContinuous>")),
+               {});
+        expect("p6.68-norm-of-norm-target", p68,
+               nn(y_only, "<NeuralOutputs>" + nc("1", "d") + "</NeuralOutputs>\n",
+                  lt("d", "<NormContinuous field=\"y\"><LinearNorm orig=\"0\" norm=\"0\"/><LinearNorm orig=\"20\" "
+                          "norm=\"1\"/></NormContinuous>")),
+               {});
+        const std::string tail =
+            ", which is no target of the model: the output predicts no target and is left out of every target's "
+            "prediction (NeuralNetwork.html: \"For scoring the normalization for the target field is used to "
+            "denormalize the predicted value in the output neuron\"; P6.67, B148, D95)";
+        {
+          const std::string d =
+              nn(y_only, "<NeuralOutputs>" + nc("2", "d") + out("1", "y") + "</NeuralOutputs>\n", lt("d", "<FieldRef field=\"x\"/>"));
+          expect("p6.68-norm-of-alias-input", p68, d, {"W-NEURAL-OUTPUT-UNUSED"});
+          engine_message("p6.68-norm-of-alias-input-message", d, line_of(d, "<NeuralOutputs>"),
+                         "outputNeuron \"2\" reads field \"d\", a DerivedField of field \"x\"" + tail,
+                         "W-NEURAL-OUTPUT-UNUSED");
+        }
+        {
+          const std::string two =
+              "<LocalTransformations><DerivedField name=\"e\" optype=\"continuous\" dataType=\"double\"><FieldRef "
+              "field=\"x\"/></DerivedField><DerivedField name=\"d\" optype=\"continuous\" dataType=\"double\">"
+              "<FieldRef field=\"e\"/></DerivedField></LocalTransformations>\n";
+          const std::string d = nn(y_only, "<NeuralOutputs>" + out("2", "d") + out("1", "y") + "</NeuralOutputs>\n", two);
+          expect("p6.68-chain-two-input", p68, d, {"W-NEURAL-OUTPUT-UNUSED"});
+          engine_message("p6.68-chain-two-input-message", d, line_of(d, "<NeuralOutputs>"),
+                         "outputNeuron \"2\" reads field \"d\", which through DerivedField \"e\" reads field \"x\"" + tail,
+                         "W-NEURAL-OUTPUT-UNUSED");
+        }
+        {
+          const std::string d =
+              nn(y_only, "<NeuralOutputs>" + out("2", "d") + out("1", "y") + "</NeuralOutputs>\n",
+                 lt("d", "<Apply function=\"+\"><FieldRef field=\"y\"/><Constant>1</Constant></Apply>"));
+          expect("p6.68-chain-apply", p68, d, {"W-NEURAL-OUTPUT-UNUSED"});
+          engine_message("p6.68-chain-apply-message", d, line_of(d, "<NeuralOutputs>"),
+                         "outputNeuron \"2\" reads field \"d\", a DerivedField whose expression the output does not "
+                         "read through" + tail,
+                         "W-NEURAL-OUTPUT-UNUSED");
+        }
       }
       // Without a target MiningField every output stays the target's (D95
       // (a)): no W-NEURAL-OUTPUT-UNUSED (y, outside the MiningSchema, is read
