@@ -1,6 +1,6 @@
 # Binder report-mode baseline (test/bind_report.cc, docs/design/typed-core.md §3.7).
 # Regenerate with: bind_report.exe <source-dir> --update
-# documents: 756
+# documents: 759
 # E-REQUIRED: 1
 # E-SCOPE-UNRESOLVED: 1
 # E-TYPE-PARAM: 5
@@ -15,7 +15,7 @@
 # W-NAME-SHADOWS-MININGFIELD: 9
 # W-NAME-SHADOWS-TD: 5
 # W-NAMESPACE-NOT-PMML: 1
-# W-NEURAL-OUTPUT-UNUSED: 1
+# W-NEURAL-OUTPUT-UNUSED: 5
 # W-NEURAL-TARGET-NO-OUTPUT: 3
 # W-ORDINAL-STRING-NO-VALUES: 2
 # W-OUTLIERS-NOT-NUMERIC: 3
@@ -440,6 +440,10 @@ test/data/model/fix_nested_string_in_number_slot_uppercase.zip:47	W-CAST-NARROWI
 test/data/model/fix_nn_chain_second_target.zip:13	W-SCOPE-IMPLICIT	1	MiningModel	MiningField "y1": field "y1" is not in this model's scope; it is a DataField of the document (FieldScope.html: "Within a model element, all data must flow in through its MiningSchema"; accepted as a pass-through, Q3)
 test/data/model/fix_nn_chain_second_target.zip:13	W-SCOPE-IMPLICIT	1	MiningModel	MiningField "y2": field "y2" is not in this model's scope; it is a DataField of the document (FieldScope.html: "Within a model element, all data must flow in through its MiningSchema"; accepted as a pass-through, Q3)
 test/data/model/fix_nn_model_target_no_output_priors.zip:5	W-NEURAL-TARGET-NO-OUTPUT	1	NeuralNetwork	MiningField "y1": no NeuralOutput decodes the model's target "y1": the network gives it no prediction; its Target's priors apply (NeuralNetwork.html: "For scoring the normalization for the target field is used to denormalize the predicted value in the output neuron"; Targets.html: priorProbability "is used if the prediction logic itself did not produce a result", "The attribute defaultValue is the counterpart of prior probabilities for continuous fields"; P6.46, D95, decision (20))
+test/data/model/fix_nn_output_input_classification.zip:31	W-NEURAL-OUTPUT-UNUSED	1	NeuralNetwork	NeuralOutput: outputNeuron "o3" reads field "x1", which is no target of the model: the output predicts no target and is left out of every target's prediction (NeuralNetwork.html: "For scoring the normalization for the target field is used to denormalize the predicted value in the output neuron"; P6.67, B148, D95)
+test/data/model/fix_nn_output_input_classification.zip:34	W-NEURAL-OUTPUT-UNUSED	1	NeuralNetwork	NeuralOutput: outputNeuron "o4" reads field "x2", which is no target of the model: the output predicts no target and is left out of every target's prediction (NeuralNetwork.html: "For scoring the normalization for the target field is used to denormalize the predicted value in the output neuron"; P6.67, B148, D95)
+test/data/model/fix_nn_output_input_regression.zip:34	W-NEURAL-OUTPUT-UNUSED	1	NeuralNetwork	NeuralOutput: outputNeuron "o3" reads field "x1", which is no target of the model: the output predicts no target and is left out of every target's prediction (NeuralNetwork.html: "For scoring the normalization for the target field is used to denormalize the predicted value in the output neuron"; P6.67, B148, D95)
+test/data/model/fix_nn_output_input_regression.zip:35	W-NEURAL-OUTPUT-UNUSED	1	NeuralNetwork	NeuralOutput: outputNeuron "o2" reads field "d", through DerivedField "d" field "x2", which is no target of the model: the output predicts no target and is left out of every target's prediction (NeuralNetwork.html: "For scoring the normalization for the target field is used to denormalize the predicted value in the output neuron"; P6.67, B148, D95)
 test/data/model/fix_nn_output_not_target.zip:32	W-NEURAL-OUTPUT-UNUSED	1	NeuralNetwork	NeuralOutput: outputNeuron "3" normalizes field "s", which is no target of the model: its value is no class of any target, and the output is left out of the prediction (NeuralNetwork.html: "the computed activation of the output neurons is compared with the normalized values of the corresponding target fields"; P6.66, B121, D95)
 test/data/model/fix_nn_target_no_output_default.zip:5	W-NEURAL-TARGET-NO-OUTPUT	1	NeuralNetwork	MiningField "y2": no NeuralOutput decodes target "y2": the network gives it no prediction; its Target's defaultValue applies (NeuralNetwork.html: "For scoring the normalization for the target field is used to denormalize the predicted value in the output neuron"; Targets.html: priorProbability "is used if the prediction logic itself did not produce a result", "The attribute defaultValue is the counterpart of prior probabilities for continuous fields"; P6.46, D95, decision (20))
 test/data/model/fix_nn_target_no_output_priors.zip:5	W-NEURAL-TARGET-NO-OUTPUT	1	NeuralNetwork	MiningField "y2": no NeuralOutput decodes target "y2": the network gives it no prediction; its Target's priors apply (NeuralNetwork.html: "For scoring the normalization for the target field is used to denormalize the predicted value in the output neuron"; Targets.html: priorProbability "is used if the prediction logic itself did not produce a result", "The attribute defaultValue is the counterpart of prior probabilities for continuous fields"; P6.46, D95, decision (20))

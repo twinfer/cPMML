@@ -7402,6 +7402,162 @@ static void neural_network_layers() {
                  "NeuralOutput: required attribute outputNeuron is missing"));
 }
 
+// Design item P6.67 (decision (32b), (32c); B148, B147). (32b): a
+// NeuralOutput whose field is no target of the model (NormContinuous,
+// FieldRef, NormDiscrete; a FieldRef of a DerivedField read as that
+// DerivedField) predicts no target, regression as classification
+// (bind::neural_output_target, W-NEURAL-OUTPUT-UNUSED; NeuralNetwork.html:
+// "For scoring the normalization for the target field is used to denormalize
+// the predicted value in the output neuron"); before P6.67 it was the model
+// target's, and the first output its prediction. (32c): a radialBasis
+// Neuron's distance is taken over its own Cons only (NeuralNetwork.html: "Z
+// = (Sum_i (output(i)-W_i)^2)/(2*width^2) where the sum is taken over all
+// input units, W_i are the coordinates of the center stored in Con
+// elements", f "the number of other units feeding into that unit"); before
+// P6.67 a node it has no Con from was read at the coordinate 0. Scores
+// hand-computed from the spec, JPMML 1.7.7 alike (probes
+// p6zd/p6_67_neural_regression_unused_rbf_cons).
+static void neural_regression_unused_rbf_cons() {
+  // Over x1, x2 (i1, i2): o1 = 2 x1 + 0.5, o2 = -x2 + 0.25, o3 = x1 + x2.
+  const auto doc = [](const std::string& function, const std::string& fields, const std::string& targets,
+                      const std::string& outputs, const std::string& extra = "", const std::string& output = "") {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+<DataDictionary><DataField name="x1" optype="continuous" dataType="double"/><DataField name="x2" optype="continuous" dataType="double"/>)" +
+           fields + R"(</DataDictionary>
+<NeuralNetwork functionName=")" + function + R"(" activationFunction="identity">
+<MiningSchema><MiningField name="x1"/><MiningField name="x2"/>)" + targets + "</MiningSchema>\n" + output + extra +
+           R"(<NeuralInputs><NeuralInput id="i1"><DerivedField optype="continuous" dataType="double"><FieldRef field="x1"/></DerivedField></NeuralInput><NeuralInput id="i2"><DerivedField optype="continuous" dataType="double"><FieldRef field="x2"/></DerivedField></NeuralInput></NeuralInputs>
+<NeuralLayer><Neuron id="o1" bias="0.5"><Con from="i1" weight="2"/></Neuron><Neuron id="o2" bias="0.25"><Con from="i2" weight="-1"/></Neuron><Neuron id="o3"><Con from="i1" weight="1"/><Con from="i2" weight="1"/></Neuron></NeuralLayer>
+<NeuralOutputs>)" + outputs + R"(</NeuralOutputs></NeuralNetwork></PMML>)";
+  };
+  const auto fr = [](const char* neuron, const char* field) {
+    return std::string(R"(<NeuralOutput outputNeuron=")") + neuron +
+           R"("><DerivedField optype="continuous" dataType="double"><FieldRef field=")" + field +
+           R"("/></DerivedField></NeuralOutput>)";
+  };
+  const auto nc = [](const char* neuron, const char* field) {
+    return std::string(R"(<NeuralOutput outputNeuron=")") + neuron +
+           R"("><DerivedField optype="continuous" dataType="double"><NormContinuous field=")" + field +
+           R"("><LinearNorm orig="0" norm="0"/><LinearNorm orig="10" norm="1"/></NormContinuous></DerivedField></NeuralOutput>)";
+  };
+  const auto nd = [](const char* neuron, const char* field, const char* value) {
+    return std::string(R"(<NeuralOutput outputNeuron=")") + neuron +
+           R"("><DerivedField optype="categorical" dataType="string"><NormDiscrete field=")" + field + R"(" value=")" +
+           value + R"("/></DerivedField></NeuralOutput>)";
+  };
+  const std::string y = R"(<DataField name="y" optype="continuous" dataType="double"/>)";
+  const std::string ty = R"(<MiningField name="y" usageType="target"/>)";
+  const cpmml::Input at{{"x1", "1"}, {"x2", "2"}};  // o1 2.5, o2 -1.75, o3 3
+  // An output of an input first: y is o1's (it was o2's, 10 o3 = 30, -1.75).
+  for (const std::string& first : {nc("o3", "x1"), fr("o2", "x2"), nd("o2", "x1", "a")})
+    CHECK(load(doc("regression", y, ty, first + fr("o1", "y"))).evaluate(at).as_double() == 2.5);
+  // An unknown field, and a FieldRef of a DerivedField reading x1 (the TD's,
+  // the model's LocalTransformations'): left out.
+  CHECK(load(doc("regression", y, ty, fr("o2", "zz") + fr("o1", "y"))).evaluate(at).as_double() == 2.5);
+  const std::string td_x1 =
+      R"(<TransformationDictionary><DerivedField name="d" optype="continuous" dataType="double"><FieldRef field="x1"/></DerivedField></TransformationDictionary>)";
+  {
+    std::string d = doc("regression", y, ty, fr("o2", "d") + fr("o1", "y"));
+    d.replace(d.find("<NeuralNetwork"), 0, td_x1 + "\n");
+    CHECK(load(d).evaluate(at).as_double() == 2.5);
+  }
+  const std::string lt = [](const char* expression) {
+    return std::string(R"(<LocalTransformations><DerivedField name="d" optype="continuous" dataType="double">)") +
+           expression + "</DerivedField></LocalTransformations>\n";
+  }(R"(<NormContinuous field="x1"><LinearNorm orig="0" norm="0"/><LinearNorm orig="10" norm="1"/></NormContinuous>)");
+  CHECK(load(doc("regression", y, ty, fr("o2", "d") + fr("o1", "y"), lt)).evaluate(at).as_double() == 2.5);
+  // A chain of aliases to y decodes y, as before (o1 read as is).
+  const std::string lt_y =
+      R"(<LocalTransformations><DerivedField name="d" optype="continuous" dataType="double"><FieldRef field="y"/></DerivedField><DerivedField name="e" optype="continuous" dataType="double"><FieldRef field="d"/></DerivedField></LocalTransformations>)";
+  CHECK(load(doc("regression", y, ty, fr("o1", "d"), lt_y)).evaluate(at).as_double() == 2.5);
+  CHECK(load(doc("regression", y, ty, fr("o1", "e"), lt_y)).evaluate(at).as_double() == 2.5);
+  // Every output of an input: y has no prediction (D95 (b), W-NEURAL-TARGET-NO-OUTPUT).
+  CHECK(load(doc("regression", y, ty, nc("o3", "x1"))).evaluate(at).empty());
+  // Without a target MiningField every output stays the target's (D95 (a)):
+  // the first, 10 o3.
+  CHECK(load(doc("regression", y, "", nc("o3", "x1") + fr("o1", "y"))).evaluate(at).as_double() == 30.0);
+  // Two regression targets, an output of x1 first: y1 o1's (it was 30), y2 o2's.
+  {
+    const std::string y12 = R"(<DataField name="y1" optype="continuous" dataType="double"/><DataField name="y2" optype="continuous" dataType="double"/>)";
+    const std::string t12 = R"(<MiningField name="y1" usageType="target"/><MiningField name="y2" usageType="target"/>)";
+    const auto result = load(doc("regression", y12, t12, nc("o3", "x1") + fr("o2", "y2") + fr("o1", "y1"))).evaluate(at);
+    CHECK(result.as_double() == 2.5);
+    CHECK(result.target("y2").as_double() == -1.75);
+    // Every output of an input: neither has a prediction.
+    const auto none = load(doc("regression", y12, t12, nc("o3", "x1") + fr("o2", "x2"))).evaluate(at);
+    CHECK(none.empty() && none.target("y2").empty());
+  }
+  // Classification: a NormContinuous or FieldRef output of x1 is no class
+  // (it was a class named "y", the prediction at (1, 2): o3 = 3 > o1).
+  {
+    const std::string cy =
+        R"(<DataField name="y" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/></DataField>)";
+    for (const std::string& other : {nc("o3", "x1"), fr("o3", "x1")}) {
+      const auto result = load(doc("classification", cy, ty, other + nd("o1", "y", "a") + nd("o2", "y", "b"))).evaluate(at);
+      CHECK(result.as_string() == "a");
+      CHECK(result.distribution().size() == 2);
+    }
+    // One categorical and one continuous target, an output of x1 beside
+    // y1's: y1 a (it was "y1"); y2 has no output (no prediction).
+    const std::string fields = cy.substr(0, cy.find("name=\"y\"")) + "name=\"y1\"" +
+                               cy.substr(cy.find("name=\"y\"") + 8) +
+                               R"(<DataField name="y2" optype="continuous" dataType="double"/>)";
+    const std::string targets = R"(<MiningField name="y1" usageType="target"/><MiningField name="y2" usageType="target"/>)";
+    const auto mixed = load(doc("classification", fields, targets, nd("o1", "y1", "a") + nd("o2", "y1", "b") + nc("o3", "x1"))).evaluate(at);
+    CHECK(mixed.as_string() == "a");
+    CHECK(mixed.target("y2").empty());
+    // A FieldRef of a DerivedField aliasing the second target y2 decodes y2
+    // (D118); in a classification network that is no NormDiscrete, so y2 is
+    // not predicted (W-NEURAL-TARGET-UNEXPOSED, D95 (c)), by the same reading
+    // (bind::neural_output_reads) in the binder's check.
+    {
+      const std::string cats = R"(<DataField name="y1" optype="categorical" dataType="string"><Value value="a"/><Value value="b"/></DataField><DataField name="y2" optype="categorical" dataType="string"><Value value="a"/></DataField>)";
+      const std::string alias =
+          R"(<LocalTransformations><DerivedField name="d" optype="categorical" dataType="string"><FieldRef field="y2"/></DerivedField></LocalTransformations>)";
+      const auto chained =
+          load(doc("classification", cats, targets, nd("o1", "y1", "a") + nd("o2", "y1", "b") + fr("o3", "d"), alias)).evaluate(at);
+      CHECK(chained.as_string() == "a");
+      CHECK(chained.target("y2").empty());
+    }
+    // A regression network, y1 continuous and y2 categorical: y1 o1's (it was 30).
+    const std::string rfields = R"(<DataField name="y1" optype="continuous" dataType="double"/><DataField name="y2" optype="categorical" dataType="string"><Value value="a"/></DataField>)";
+    CHECK(load(doc("regression", rfields, targets, nc("o3", "x1") + fr("o1", "y1") + nd("o2", "y2", "a"))).evaluate(at).as_double() == 2.5);
+  }
+
+  // (32c) B147: radialBasis over its own Cons. Layer 1: h1 = 2 x1 + 0.5,
+  // h2 = -x2 + 0.25; r reads h1 only (altitude 2, width 1.5, f 1): Z = (h1 -
+  // 1)^2 / 4.5 (it added h2^2).
+  const auto rbf = [&](const std::string& cons, const std::string& more = "") {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+<DataDictionary><DataField name="x1" optype="continuous" dataType="double"/><DataField name="x2" optype="continuous" dataType="double"/>)" +
+           y + R"(</DataDictionary>
+<NeuralNetwork functionName="regression" activationFunction="identity">
+<MiningSchema><MiningField name="x1"/><MiningField name="x2"/>)" + ty + R"(</MiningSchema>
+<NeuralInputs><NeuralInput id="i1"><DerivedField optype="continuous" dataType="double"><FieldRef field="x1"/></DerivedField></NeuralInput><NeuralInput id="i2"><DerivedField optype="continuous" dataType="double"><FieldRef field="x2"/></DerivedField></NeuralInput></NeuralInputs>
+<NeuralLayer><Neuron id="h1" bias="0.5"><Con from="i1" weight="2"/></Neuron><Neuron id="h2" bias="0.25"><Con from="i2" weight="-1"/></Neuron></NeuralLayer>
+<NeuralLayer activationFunction="radialBasis" altitude="2"><Neuron id="r" width="1.5">)" + cons + "</Neuron>" + more +
+           R"(</NeuralLayer>
+<NeuralOutputs><NeuralOutput outputNeuron="r"><DerivedField optype="continuous" dataType="double"><FieldRef field="y"/></DerivedField></NeuralOutput></NeuralOutputs></NeuralNetwork></PMML>)";
+  };
+  const auto near_rel = [](double a, double b) { return std::abs(a - b) <= 1e-14 * std::abs(b); };
+  CHECK(near_rel(load(rbf(R"(<Con from="h1" weight="1"/>)")).evaluate(at).as_double(),
+                 2 * std::exp(-(1.5 * 1.5) / 4.5)));
+  // With a Con from the input i2 too (f 2): Z = ((h1 - 1)^2 + (x2 - 2)^2) / 4.5.
+  CHECK(near_rel(load(rbf(R"(<Con from="h1" weight="1"/><Con from="i2" weight="2"/>)")).evaluate(at).as_double(),
+                 4 * std::exp(-(1.5 * 1.5) / 4.5)));
+  CHECK(near_rel(load(rbf(R"(<Con from="i2" weight="3"/><Con from="h1" weight="1"/>)")).evaluate(at).as_double(),
+                 4 * std::exp(-(1.5 * 1.5 + 1.0) / 4.5)));
+  // A neuron with only a skip Con, and one with none (Z 0, f 0: 1) beside a
+  // full one in its layer (the full one sums as before).
+  CHECK(near_rel(load(rbf(R"(<Con from="i1" weight="3"/>)")).evaluate(at).as_double(), 2 * std::exp(-4.0 / 4.5)));
+  CHECK(load(rbf("", R"(<Neuron id="f" width="1"><Con from="h1" weight="0"/><Con from="h2" weight="0"/></Neuron>)")).evaluate(at).as_double() == 1.0);
+  // Every node of the previous level: as before P6.66 (h2 at its centre 0).
+  CHECK(near_rel(load(rbf(R"(<Con from="h1" weight="1"/><Con from="h2" weight="0"/>)")).evaluate(at).as_double(),
+                 4 * std::exp(-(1.5 * 1.5 + 1.75 * 1.75) / 4.5)));
+}
+
 // Design item P6.65 (decision (30a)): one place per value in an ordinal
 // field's order. DataDictionary.html: "For ordinal fields, if a sequence of
 // Value elements is given, the sequence defines the ascending order on the
@@ -7571,6 +7727,7 @@ int main() {
   datafield_value_properties();
   ordinal_value_places();
   neural_network_layers();
+  neural_regression_unused_rbf_cons();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;

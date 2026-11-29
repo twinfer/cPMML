@@ -67,6 +67,19 @@ class NeuralNetworkModel : public InternalModel {
       double weight;        // RBF: the centre's coordinate
     };
     std::vector<Skip> skips;
+    // Design item P6.67 (B147, decision (32c)): a radialBasis Neuron that
+    // has no Con from some node of the previous level ("partial") takes its
+    // squared distance over its own Cons only, every one of them (the
+    // previous level's and the earlier levels') in `centres`, in document
+    // order, and none in `skips`; a radialBasis Neuron with a Con from every
+    // node of the previous level keeps the row of `weights` and `skips`, as
+    // before P6.67 (bit for bit). NeuralNetwork.html: "Z = (Sum_i
+    // (output(i)-W_i)^2) / (2*width^2) where the sum is taken over all input
+    // units, W_i are the coordinates of the center stored in Con elements in
+    // place of the weights". Before P6.67 a partial neuron read each node it
+    // has no Con from at the coordinate 0.
+    std::vector<char> partial;  // [n_neurons], radialBasis only; empty: none
+    std::vector<Skip> centres;
   };
 
   struct NeuralOutput {
@@ -158,7 +171,14 @@ class NeuralNetworkModel : public InternalModel {
         other.classes.push_back(other.name);
     }
 
-    for (const Layer& layer : layers) keeps_levels = keeps_levels || !layer.skips.empty();
+    // P6.67: a partial radialBasis neuron's Cons from an earlier level are in
+    // `centres` (the p-th layer, from 0, reads level p as its previous one).
+    for (size_t p = 0; p < layers.size(); p++) {
+      const Layer& layer = layers[p];
+      keeps_levels = keeps_levels || !layer.skips.empty() ||
+                     std::any_of(layer.centres.begin(), layer.centres.end(),
+                                 [p](const Layer::Skip& centre) { return centre.level != p; });
+    }
     if (mining_function.value == MiningFunction::MiningFunctionType::CLASSIFICATION) {
       const auto mark = [this](NeuralOutput& no) {
         no.positive_zero =
@@ -327,6 +347,9 @@ class NeuralNetworkModel : public InternalModel {
       Eigen::VectorXd fan_ins = Eigen::VectorXd::Zero(n);
       std::vector<std::string> output_ids;
       std::vector<Layer::Skip> skips;
+      const bool radial_basis = act == NeuralActivationType::RADIALBASIS;
+      std::vector<char> partial;
+      std::vector<Layer::Skip> centres;
 
       for (size_t i = 0; i < n; i++) {
         const auto& neuron = neuron_nodes[i];
@@ -340,21 +363,36 @@ class NeuralNetworkModel : public InternalModel {
         // P6.66 (B119): every Con counts, from the previous level (`W`) or
         // an earlier one (`skips`); before P6.66 a Con from any other level
         // was dropped silently (its fan-in still counted).
+        // P6.67 (B147): a radialBasis neuron without a Con from every node of
+        // the previous level (bind::neural_topology: no node twice) is
+        // partial: all its Cons go to `centres`.
+        const std::vector<cpmml::bind::NeuronAt>& ats = topology.cons[l][i];
+        const bool is_partial =
+            radial_basis && static_cast<size_t>(std::count_if(ats.begin(), ats.end(), [l](const cpmml::bind::NeuronAt& at) {
+                              return at.level == l;
+                            })) != prev_n;
+        if (is_partial) {
+          partial.resize(n, 0);
+          partial[i] = 1;
+        }
         size_t c = 0;
         for (const auto& con : neuron.get_childs("Con")) {
-          const cpmml::bind::NeuronAt at = topology.cons[l][i][c++];
+          const cpmml::bind::NeuronAt at = ats[c++];
           const double weight = con.required_double_attribute("weight");
-          if (at.level == l)
+          const Layer::Skip entry{static_cast<Eigen::Index>(i), at.level, static_cast<Eigen::Index>(at.index), weight};
+          if (is_partial)
+            centres.push_back(entry);
+          else if (at.level == l)
             W(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(at.index)) = weight;
           else
-            skips.push_back({static_cast<Eigen::Index>(i), at.level, static_cast<Eigen::Index>(at.index), weight});
+            skips.push_back(entry);
           fan_ins[i] += 1.0;
         }
       }
 
-      const bool radial_basis = act == NeuralActivationType::RADIALBASIS;
       layers.push_back({std::move(W), std::move(b), act, thr, norm, radial_basis, std::move(widths),
-                        std::move(altitudes), std::move(fan_ins), std::move(output_ids), std::move(skips)});
+                        std::move(altitudes), std::move(fan_ins), std::move(output_ids), std::move(skips),
+                        std::move(partial), std::move(centres)});
       prev_n = n;
       l++;
     }
@@ -364,7 +402,10 @@ class NeuralNetworkModel : public InternalModel {
   // its field names (bind::neural_output_target: NeuralNetwork.html, "the
   // computed activation of the output neurons is compared with the
   // normalized values of the corresponding target fields"; an output of no
-  // field or of a field that is no target is the model's target's): the
+  // field, or any output of a network without a target MiningField, is the
+  // model's target's; P6.66 (B121) and P6.67 (B148): in a network with a
+  // target MiningField, an output of a field that is no target decodes
+  // none, classification or regression, and is skipped): the
   // model's target's are neural_outputs, which its prediction is decoded
   // from, each other target's its OtherTarget's. They were all decoded as the
   // target's: two targets y1, y2 of classes a, b gave y1 four classes, the
@@ -398,8 +439,8 @@ class NeuralNetworkModel : public InternalModel {
     for (const auto& no : outputs_node.get_childs("NeuralOutput")) {
       const cpmml::bind::NeuronAt at = topology.outputs[position++];
       const std::size_t k = cpmml::bind::neural_output_target(model, no.xml());
-      // P6.66 (B121, D95 (a) amended): a classification output of a field
-      // that is no target is no class of any target (W-NEURAL-OUTPUT-UNUSED).
+      // P6.66 (B121), P6.67 (B148; D95 (a) amended): an output of a field
+      // that is no target predicts no target (W-NEURAL-OUTPUT-UNUSED).
       // Its outputNeuron is required all the same (pmml-4-4.xsd:
       // use="required"): refused as before P6.66, before it is skipped.
       if (k == cpmml::bind::kNeuralOutputUnused) {
@@ -549,10 +590,20 @@ class NeuralNetworkModel : public InternalModel {
         // the previous level's (NeuralNetwork.html: "Z = (Sum_i (output(i) -
         // W_i)^2) / (2 * width^2)").
         for (Eigen::Index j = 0; j < layer.weights.rows(); j++)
-          pre[j] = (layer.weights.row(j).transpose() - x).squaredNorm();
+          pre[j] = layer.partial.empty() || !layer.partial[static_cast<size_t>(j)]
+                       ? (layer.weights.row(j).transpose() - x).squaredNorm()
+                       : 0.0;
         for (const Layer::Skip& skip : layer.skips) {
           const double d = (*levels)[skip.level][skip.index] - skip.weight;
           pre[skip.neuron] += d * d;
+        }
+        // P6.67 (B147): a partial neuron over its own Cons only, in document
+        // order, from 0, the previous level's read from `x`.
+        for (const Layer::Skip& centre : layer.centres) {
+          const double d =
+              (static_cast<size_t>(&layer - layers.data()) == centre.level ? x : (*levels)[centre.level])[centre.index] -
+              centre.weight;
+          pre[centre.neuron] += d * d;
         }
         for (Eigen::Index j = 0; j < layer.weights.rows(); j++) {
           const double squared_distance = pre[j];

@@ -600,39 +600,100 @@ inline std::string_view neural_output_field(pugi::xml_node neural_output) {
 // (design item P6.66, B121).
 inline constexpr std::size_t kNeuralOutputUnused = static_cast<std::size_t>(-1);
 
+inline std::vector<pugi::xml_node> target_mining_fields(pugi::xml_node mining_schema);  // below
+
+// Design item P6.67 (decision (32b)): the field a NeuralOutput reads, as
+// neural_output_target identifies its target by. `named`: the field its
+// DerivedField's NormDiscrete, NormContinuous or FieldRef names
+// (neural_output_field). `reached`: the field the output normalizes; the
+// named one, except that an output whose DerivedField is a FieldRef of a
+// DerivedField (the model's LocalTransformations, an enclosing model's, the
+// TransformationDictionary: the innermost of the name) is that DerivedField
+// read as the output's own, as the engine reads a FieldRef output as the
+// value of the field it names: its NormDiscrete, NormContinuous or FieldRef
+// field, a FieldRef followed again (a chain of aliases); a DerivedField of
+// another expression (Apply, ...) reaches itself. JPMML 1.7.7 follows one
+// FieldRef to a DerivedField (`p6zd/p6_67_neural_regression_unused_rbf_cons/
+// probe2/ch_alias_y`, `ch_nc_y`; `probe3/ch_nc_x1_first`: d = NormContinuous
+// of x1 is left out) and refuses two (`probe3/ch_two_hops`), a NormContinuous
+// of a DerivedField (`probe3/nc_of_d`) and an Apply (`probe3/ch_apply_y`).
+// `via` the DerivedField of the last FieldRef followed, empty when none.
+struct NeuralOutputReads {
+  std::string_view named, reached, via;
+};
+
+// The DerivedField `name` visible from the model element `model`: its
+// LocalTransformations, an enclosing model's, then the TransformationDictionary.
+inline pugi::xml_node neural_visible_derived_field(pugi::xml_node model, std::string_view name) {
+  pugi::xml_node top = model;
+  for (pugi::xml_node m = model; m && m.type() == pugi::node_element; m = m.parent()) {
+    top = m;
+    for (pugi::xml_node df : m.child("LocalTransformations").children("DerivedField"))
+      if (name == df.attribute("name").value()) return df;
+  }
+  for (pugi::xml_node df : top.child("TransformationDictionary").children("DerivedField"))
+    if (name == df.attribute("name").value()) return df;
+  return {};
+}
+
+inline NeuralOutputReads neural_output_reads(pugi::xml_node model, pugi::xml_node neural_output,
+                                             const std::vector<pugi::xml_node>& targets) {
+  NeuralOutputReads r;
+  r.named = r.reached = neural_output_field(neural_output);
+  const auto is_target = [&](std::string_view f) {
+    for (pugi::xml_node mf : targets)
+      if (f == mf.attribute("name").value()) return true;
+    return false;
+  };
+  if (r.named.empty() || !neural_output.child("DerivedField").child("FieldRef")) return r;
+  // A bound on the hops: a cycle of DerivedFields (refused elsewhere) ends here.
+  for (int hop = 0; hop < 1024 && !is_target(r.reached); hop++) {
+    const pugi::xml_node df = neural_visible_derived_field(model, r.reached);
+    if (!df) break;
+    r.via = df.attribute("name").value();
+    pugi::xml_node e = df.first_child();
+    while (e && (e.type() != pugi::node_element || std::string_view(e.name()) == "Extension")) e = e.next_sibling();
+    const std::string_view kind = e ? std::string_view(e.name()) : std::string_view();
+    if (kind != "NormDiscrete" && kind != "NormContinuous" && kind != "FieldRef") break;
+    r.reached = e.attribute("field").value();
+    if (kind != "FieldRef") break;
+  }
+  return r;
+}
+
 // The position, among the NeuralNetwork `model`'s target MiningFields
 // (target_mining_fields, P6.48), of the target a NeuralOutput decodes: the
-// target its field names; 0, the model's target, for an output that names
-// no field or a field that is no target of the model, as every output was
-// the target's before P6.46 (a network with one target is scored as before),
-// except as follows. Design item P6.66 (B121, D95 (a) amended): in a
-// classification network with a target MiningField, an output whose
-// NormDiscrete names a field that is no target of the model (an input x, a
-// DerivedField, any other name) decodes no target, kNeuralOutputUnused:
-// NeuralNetwork.html, "the computed activation of the output neurons is
-// compared with the normalized values of the corresponding target fields",
-// "each instance of Neuron which represent an output neuron, is additionally
-// connected to a normalized field"; that output normalizes the other field,
-// so its value is no class of the model's target (before P6.66 it was one,
-// and merged silently with a class of the same text). JPMML 1.7.7 alike
+// target the field it reads names (neural_output_reads); 0, the model's
+// target, for an output that names no field, and for every output of a
+// network without a target MiningField (its fields name the target the
+// document does not list), as every output was the target's before P6.46.
+// Design items P6.66 (B121) and P6.67 (decision (32b), B148; D95 (a)
+// amended): in a network with a target MiningField, an output whose field
+// is no target of the model (an input x, a DerivedField, any other name),
+// classification or regression, NormDiscrete, NormContinuous or FieldRef,
+// decodes no target, kNeuralOutputUnused: NeuralNetwork.html, "each instance
+// of Neuron which represent an output neuron, is additionally connected to a
+// normalized field", "For scoring the normalization for the target field is
+// used to denormalize the predicted value in the output neuron", "the
+// computed activation of the output neurons is compared with the normalized
+// values of the corresponding target fields": that output normalizes the
+// other field, so it predicts no target (before P6.66 a classification one
+// was a class of the model's target, merging silently with a class of the
+// same text; before P6.67 a regression one, or a NormContinuous or FieldRef
+// one of a classification network, was the model target's, the first output
+// its prediction and a class named after the target). JPMML 1.7.7 alike
 // (`p6zc/p6_66_neuralnetwork_layers/probe/c_input`, `c_unknown`,
-// `c_derived`, `f_input`). A network without a target MiningField keeps
-// every output its target's (its NormDiscrete fields name the target the
-// document does not list).
+// `c_derived`, `f_input`; `p6zd/p6_67_neural_regression_unused_rbf_cons/
+// probe/r_first_input`, `r_first_input_fr`, `r2_input`, `r_derived_first`,
+// `c_nc_input`, `c_fr_input_first`; it refuses a network where that leaves a
+// target no output, D95 (b)).
 inline std::size_t neural_output_target(pugi::xml_node model, pugi::xml_node neural_output) {
-  const std::string_view field = neural_output_field(neural_output);
-  if (field.empty()) return 0;
-  std::size_t k = 0;
-  for (pugi::xml_node mf : model.child("MiningSchema").children("MiningField")) {
-    const std::string_view usage = mf.attribute("usageType").value();
-    if (usage != "target" && usage != "predicted") continue;
-    if (field == mf.attribute("name").value()) return k;
-    k++;
-  }
-  if (k > 0 && std::string_view(model.attribute("functionName").value()) == "classification" &&
-      neural_output.child("DerivedField").child("NormDiscrete"))
-    return kNeuralOutputUnused;
-  return 0;
+  const std::vector<pugi::xml_node> targets = target_mining_fields(model.child("MiningSchema"));
+  const NeuralOutputReads reads = neural_output_reads(model, neural_output, targets);
+  if (reads.reached.empty() || targets.empty()) return 0;
+  for (std::size_t k = 0; k < targets.size(); k++)
+    if (reads.reached == targets[k].attribute("name").value()) return k;
+  return kNeuralOutputUnused;
 }
 
 // ---------------------------------------------------------------- neural topology (P6.66)
@@ -4966,15 +5027,31 @@ class Binder {
     for (pugi::xml_node no : model.child("NeuralOutputs").children("NeuralOutput")) {
       const std::size_t k = neural_output_target(model, no);
       if (k == kNeuralOutputUnused) {
-        // P6.66 (B121, D95 (a) amended): an output of a field that is no target.
-        // Without its required outputNeuron the engine refuses it first.
+        // P6.66 (B121), P6.67 (B148; D95 (a) amended): an output of a field
+        // that is no target. Without its required outputNeuron the engine
+        // refuses it first.
         if (!no.attribute("outputNeuron")) continue;
+        const std::string neuron = "outputNeuron " + detail::quoted_escaped(no.attribute("outputNeuron").value());
+        if (classification && no.child("DerivedField").child("NormDiscrete")) {
+          warning(code::kNeuralOutputUnused, ctx, no,
+                  neuron + " normalizes field " + detail::quoted_escaped(neural_output_field(no)) +
+                      ", which is no target of the model: its value is no class of any target, and the output is "
+                      "left out of the prediction (NeuralNetwork.html: \"the computed activation of the output "
+                      "neurons is compared with the normalized values of the corresponding target fields\"; P6.66, "
+                      "B121, D95)");
+          continue;
+        }
+        const NeuralOutputReads reads = neural_output_reads(model, no, targets);
+        const std::string reached =
+            reads.via.empty() ? std::string()
+                              : ", through DerivedField " + detail::quoted_escaped(reads.via) +
+                                    (reads.reached == reads.via ? std::string(" (no field it normalizes)")
+                                                                : " field " + detail::quoted_escaped(reads.reached));
         warning(code::kNeuralOutputUnused, ctx, no,
-                "outputNeuron " + detail::quoted_escaped(no.attribute("outputNeuron").value()) +
-                    " normalizes field " + detail::quoted_escaped(neural_output_field(no)) +
-                    ", which is no target of the model: its value is no class of any target, and the output is left "
-                    "out of the prediction (NeuralNetwork.html: \"the computed activation of the output neurons is "
-                    "compared with the normalized values of the corresponding target fields\"; P6.66, B121, D95)");
+                neuron + " reads field " + detail::quoted_escaped(reads.named) + reached +
+                    ", which is no target of the model: the output predicts no target and is left out of every "
+                    "target's prediction (NeuralNetwork.html: \"For scoring the normalization for the target field "
+                    "is used to denormalize the predicted value in the output neuron\"; P6.67, B148, D95)");
         continue;
       }
       outputs[k]++;
@@ -5052,8 +5129,10 @@ class Binder {
   std::string neural_target_conflict(pugi::xml_node model, const std::string& name, const Binding* target,
                                      const bool classification) const {
     std::vector<std::string_view> values;
+    const std::vector<pugi::xml_node> targets = target_mining_fields(model.child("MiningSchema"));
     for (pugi::xml_node no : model.child("NeuralOutputs").children("NeuralOutput")) {
-      if (neural_output_field(no) != name) continue;
+      // P6.67: the target the output decodes (neural_output_reads).
+      if (neural_output_reads(model, no, targets).reached != name) continue;
       const pugi::xml_node nd = no.child("DerivedField").child("NormDiscrete");
       if (!nd) {
         if (classification)

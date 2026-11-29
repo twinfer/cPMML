@@ -2566,6 +2566,13 @@ void rule_cases() {
       expect("p6.66-output-none-target", unused_rule, cls(nd("1", "x", "a") + nd("2", "x", "b")),
              {"E-VALUE-MALFORMED", "E-VALUE-MALFORMED", "W-NEURAL-OUTPUT-UNUSED", "W-NEURAL-OUTPUT-UNUSED",
               "W-NEURAL-TARGET-NO-OUTPUT"});
+      // P6.67 (32b, B148): a NormContinuous or FieldRef output of a field
+      // that is no target is left out too (before P6.67 a class named "y").
+      const std::string fr3 =
+          "<NeuralOutput outputNeuron=\"3\"><DerivedField optype=\"continuous\" dataType=\"double\"><FieldRef "
+          "field=\"x\"/></DerivedField></NeuralOutput>\n";
+      expect("p6.67-classification-fieldref-input", unused_rule, cls(fr3 + nd("1", "y", "a") + nd("2", "y", "b")),
+             {"W-NEURAL-OUTPUT-UNUSED"});
       // A topology error comes first: the engine stops at it, before the
       // NeuralOutputs' classes (here y's class a twice).
       expect("p6.66-topology-first", unused_rule, cls(nd("1", "y", "a") + nd("9", "y", "a")), {"E-NEURON-REF-UNKNOWN"});
@@ -2797,10 +2804,75 @@ void rule_cases() {
            nn(y_z, "<NeuralOutputs>" + out("1", "y") + "</NeuralOutputs>\n"), {"W-NEURAL-TARGET-NO-OUTPUT"});
     expect("neural-no-outputs", nn_rule, nn(mf("x") + mf("y", "usageType=\"target\""), ""),
            {"W-NEURAL-TARGET-NO-OUTPUT"});
-    // An output of a field that is no target is the target's, as before.
+    // P6.67 (decision (32b), B148; D95 (a) amended): an output of a field
+    // that is no target predicts no target (before P6.67 it was the target's);
+    // with it the only output, the target has none.
     expect("neural-output-of-input", nn_rule,
            nn(mf("x") + mf("y", "usageType=\"target\""), "<NeuralOutputs>" + out("1", "x") + "</NeuralOutputs>\n"),
-           {});
+           {"W-NEURAL-OUTPUT-UNUSED", "W-NEURAL-TARGET-NO-OUTPUT"});
+    {
+      // P6.67 (32b): regression outputs of a field that is no target, by
+      // the rule the engine reads (bind::neural_output_target).
+      const std::string p67 =
+          "NeuralNetwork.html: \"For scoring the normalization for the target field is used to denormalize the "
+          "predicted value in the output neuron\" (P6.67, B148)";
+      const std::string y_only = mf("x") + mf("y", "usageType=\"target\"");
+      const auto nc = [](const char* neuron, const char* f) {
+        return std::string("<NeuralOutput outputNeuron=\"") + neuron +
+               "\"><DerivedField optype=\"continuous\" dataType=\"double\"><NormContinuous field=\"" + f +
+               "\"><LinearNorm orig=\"0\" norm=\"0\"/><LinearNorm orig=\"10\" norm=\"1\"/></NormContinuous>"
+               "</DerivedField></NeuralOutput>";
+      };
+      const auto lt = [](const char* name, const std::string& expression) {
+        return std::string("<LocalTransformations><DerivedField name=\"") + name +
+               "\" optype=\"continuous\" dataType=\"double\">" + expression +
+               "</DerivedField></LocalTransformations>\n";
+      };
+      const auto line_of = [](const std::string& d, const std::string& needle) {
+        return static_cast<std::uint32_t>(1 + std::count(d.begin(), d.begin() + d.find(needle), '\n'));
+      };
+      {
+        const std::string d = nn(y_only, "<NeuralOutputs>" + nc("2", "x") + out("1", "y") + "</NeuralOutputs>\n");
+        expect("p6.67-regression-input-first", p67, d, {"W-NEURAL-OUTPUT-UNUSED"});
+        engine_message("p6.67-regression-input-message", d, line_of(d, "<NeuralOutputs>"),
+                       "outputNeuron \"2\" reads field \"x\", which is no target of the model: the output predicts no "
+                       "target and is left out of every target's prediction (NeuralNetwork.html: \"For scoring the "
+                       "normalization for the target field is used to denormalize the predicted value in the output "
+                       "neuron\"; P6.67, B148, D95)",
+                       "W-NEURAL-OUTPUT-UNUSED");
+      }
+      expect("p6.67-regression-two-targets-input", p67,
+             nn(y_z, "<NeuralOutputs>" + nc("2", "x") + out("2", "z") + out("1", "y") + "</NeuralOutputs>\n"),
+             {"W-NEURAL-OUTPUT-UNUSED"});
+      expect("p6.67-regression-two-targets-all-input", p67,
+             nn(y_z, "<NeuralOutputs>" + nc("2", "x") + out("1", "x") + "</NeuralOutputs>\n"),
+             {"W-NEURAL-OUTPUT-UNUSED", "W-NEURAL-OUTPUT-UNUSED", "W-NEURAL-TARGET-NO-OUTPUT",
+              "W-NEURAL-TARGET-NO-OUTPUT"});
+      expect("p6.67-regression-unknown-field", p67,
+             nn(y_only, "<NeuralOutputs>" + out("2", "q") + out("1", "y") + "</NeuralOutputs>\n"),
+             {"E-SCOPE-UNRESOLVED", "W-NEURAL-OUTPUT-UNUSED"});
+      // A FieldRef of a DerivedField reads that DerivedField as its own: a
+      // chain of aliases to the target decodes it, one to an input none.
+      expect("p6.67-regression-chain-target", p67,
+             nn(y_only, "<NeuralOutputs>" + out("1", "d") + "</NeuralOutputs>\n", lt("d", "<FieldRef field=\"y\"/>")),
+             {});
+      {
+        const std::string d =
+            nn(y_only, "<NeuralOutputs>" + out("2", "d") + out("1", "y") + "</NeuralOutputs>\n", lt("d", "<FieldRef field=\"x\"/>"));
+        expect("p6.67-regression-chain-input", p67, d, {"W-NEURAL-OUTPUT-UNUSED"});
+        engine_message("p6.67-regression-chain-message", d, line_of(d, "<NeuralOutputs>"),
+                       "outputNeuron \"2\" reads field \"d\", through DerivedField \"d\" field \"x\", which is no "
+                       "target of the model: the output predicts no target and is left out of every target's "
+                       "prediction (NeuralNetwork.html: \"For scoring the normalization for the target field is used "
+                       "to denormalize the predicted value in the output neuron\"; P6.67, B148, D95)",
+                       "W-NEURAL-OUTPUT-UNUSED");
+      }
+      // Without a target MiningField every output stays the target's (D95
+      // (a)): no W-NEURAL-OUTPUT-UNUSED (y, outside the MiningSchema, is read
+      // as a pass-through, Q3).
+      expect("p6.67-regression-no-target-miningfield", p67,
+             nn(mf("x"), "<NeuralOutputs>" + nc("2", "x") + out("1", "y") + "</NeuralOutputs>\n"), {"W-SCOPE-IMPLICIT"});
+    }
     // The Target of the second target applies to its prediction: no
     // W-TARGET-IGNORED (P6.42 gave it, the model's target being y).
     const std::string both = "<NeuralOutputs>" + out("1", "y") + out("2", "z") + "</NeuralOutputs>\n";

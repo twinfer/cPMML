@@ -257,6 +257,28 @@ git clone https://github.com/AmadeusITGroup/cPMML.git && cd cPMML && install.bat
 
 ## Changelog
 
+### Changed: a NeuralNetwork output of a field that is not a target is left out; radialBasis neurons read their own connections only
+
+A NeuralOutput whose `NormContinuous`, `FieldRef` or `NormDiscrete` names a
+field that is not a target of the model (an input, for instance, or a
+DerivedField that reads one) is now left out of every target's prediction,
+with the load warning W-NEURAL-OUTPUT-UNUSED, in a regression network as in a
+classification one. Before, it was read as an output of the model's target:
+in a regression network the first such output could be the prediction, and in
+a classification network a `NormContinuous` or `FieldRef` output became a
+class named after the target. An output that is a `FieldRef` of a
+DerivedField is read as that DerivedField, so a DerivedField that refers to
+the target still predicts it. When every output of a target is left out, that
+target has no prediction from the network (its Target's priors or
+defaultValue apply when given). A network without a target MiningField reads
+every output as its target's, as before.
+
+A radialBasis Neuron that has no `Con` from some unit of the previous layer
+now takes its distance over its own Cons only (NeuralNetwork.html: the
+centre's coordinates "stored in Con elements"). Before, it read each unit it
+had no Con from at the coordinate 0. Networks whose radialBasis neurons read
+every unit of the previous layer score exactly as before.
+
 ### Changed: NeuralNetwork connections and outputs are read from every layer; malformed networks no longer load
 
 A NeuralNetwork `Con` may come from a `NeuralInput` or a `Neuron` of any
