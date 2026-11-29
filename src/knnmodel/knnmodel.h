@@ -15,6 +15,7 @@
 #include <numeric>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -114,10 +115,10 @@ class NearestNeighborModel : public InternalModel {
   std::vector<size_t> class_train_counts;  // aligned to classes; the spec's first tie-break
   // A training instance read through the MiningSchema whose cell, in a field
   // that reaches a KNNInput, or in the target, is invalid under the default
-  // invalidValueTreatment, returnInvalid (and on the direct path and in the
-  // target an explicit one, D74): the message every record fails with, empty
-  // when there is none (P6.24, B79, D65; P6.33, B80, B89; see
-  // parse_training_instances, direct_cell and training_target).
+  // invalidValueTreatment, returnInvalid, or an explicit one (D74; on the
+  // derived path since P6.71, B90): the message every record fails with,
+  // empty when there is none (P6.24, B79, D65; P6.33, B80, B89; see
+  // parse_training_instances, training_cell and training_target).
   std::string invalid_training;
 
   // --- Constructors ---
@@ -425,53 +426,44 @@ class NearestNeighborModel : public InternalModel {
       ++row_number;
       if (uses_derived_inputs) {
         // Apply LocalTransformations to compute derived features from raw training data.
-        // A cell is the document's own data, not an input: an empty one (no
-        // text, or blanks only on a categorical string field, P6.6) is a
-        // missing value, as it was before P6.8 and as the direct path reads
-        // it. The empty-input rule of P6.8 (B37: "" is the empty string or a
-        // malformed value) is for the caller's inputs only, so a document
-        // that loaded keeps loading.
-        std::unordered_map<std::string, std::string> raw_input;
-        for (const auto& [field, col] : field_to_col) {
-          if (!xml_row.exists_child(col)) continue;
-          std::string text = xml_row.get_child(col).value();
-          const bool empty = mining_schema.contains(field) ? mining_schema[field].input_text(text).empty() : text.empty();
-          if (!empty) raw_input[field] = std::move(text);
-        }
-        Sample train_sample = base_sample;
         // The training instances "will also need to be transformed together
         // with the k-NN input" (KNN.html, InstanceField), and "All data
         // entering a model must pass through the MiningSchema"
-        // (MiningSchema.html), so a cell invalid under the default
-        // invalidValueTreatment takes returnInvalid: "when an invalid input is
+        // (MiningSchema.html): each MiningField's cell (not of usage target
+        // or group, the fields MiningSchema::prepare reads) is read by
+        // training_cell, the direct path's reader (design item P6.71, B90):
+        // a cell is the document's own data, not an input (D54), read as
+        // document text (Value::document, §3.4 K1), so an integer field's
+        // "2.0" is 2, where the input reader (D42) found it malformed and,
+        // under returnInvalid, refused the document; JPMML 1.7.7 loads it
+        // (probe p6zg/p6_71_knn_derived_cells/probe int_20_derived: 1.0, 2.0,
+        // 3.0, 3.0). An empty cell (no text, or blanks only on a categorical
+        // string field, P6.6) is missing, as before (the empty-input rule of
+        // P6.8, B37, is for the caller's inputs only). A cell invalid under
+        // returnInvalid, by default or written (D74, as the direct path),
+        // makes every record an invalid result: "when an invalid input is
         // encountered, the model should return a value indicating an invalid
-        // result has been returned". That input is the document's, part of
-        // every record's computation, so every record is an invalid result
-        // (score, predict and validate); the document still loads, as it did
-        // when the field prepare returns was dropped here and the invalid
-        // value scored as given (P6.24, B79, D65). JPMML 1.7.7 alike: it
+        // result has been returned" (P6.24, B79, D65; JPMML 1.7.7 alike, it
         // loads the document and fails every evaluation, ValueCheckException
-        // "Field "x" cannot accept invalid value 20.0". Only a cell that
+        // "Field "x" cannot accept invalid value 20.0"). Only a cell that
         // reaches a KNNInput (knn_reached) is an input of that computation; a
         // column no KNNInput reads is transformed into nothing the model
-        // scores with, so its invalid cell leaves the result valid, as before
-        // (JPMML 1.7.7 alike when no field of the model reads the column; it
-        // fails every record when a DerivedField that no KNNInput reads does,
-        // D65). An explicit returnInvalid and a malformed cell throw in
-        // prepare, a load error as before; an empty cell is missing (D54).
-        if (mining_schema.prepare(train_sample, raw_input) && invalid_training.empty()) {
-          for (const MiningField* mf : knn_reached) {
-            const auto found = raw_input.find(mf->name);
-            if (found == raw_input.cend() || mf->field_usage_type.value == FieldUsageType::FieldUsageTypeValue::TARGET ||
-                mf->field_usage_type.value == FieldUsageType::FieldUsageTypeValue::GROUP)
-              continue;
-            Value scratch;
-            if (MiningSchema::prepare_field(*mf, scratch, &found->second)) {
-              invalid_training = "Invalid value for field: " + mf->name + " (training instance " +
-                                 std::to_string(row_number) + ", \"" + found->second + "\")";
-              break;
-            }
-          }
+        // scores with, so its invalid cell leaves the result valid (JPMML
+        // 1.7.7 alike when no field of the model reads the column; it fails
+        // every record when a DerivedField that no KNNInput reads does, D65).
+        // A malformed cell under returnInvalid or asIs is a load error, as
+        // before.
+        Sample train_sample = base_sample;
+        for (const auto& mf : mining_schema.miningfields) {
+          if (mf.field_usage_type.value == FieldUsageType::FieldUsageTypeValue::TARGET ||
+              mf.field_usage_type.value == FieldUsageType::FieldUsageTypeValue::GROUP)
+            continue;
+          const auto col = field_to_col.find(mf.name);
+          const std::string text = col != field_to_col.cend() && xml_row.exists_child(col->second)
+                                       ? xml_row.get_child(col->second).value()
+                                       : std::string();
+          const bool reaches = std::find(knn_reached.cbegin(), knn_reached.cend(), &mf) != knn_reached.cend();
+          train_sample[mf.index].value = training_cell(mf, mf.input_text(text), mf.datatype, row_number, reaches);
         }
         if (!transformation_dictionary.empty)
           for (const auto& df_name : derivedfields_dag)
@@ -659,10 +651,23 @@ class NearestNeighborModel : public InternalModel {
                   field->field_usage_type.value == FieldUsageType::FieldUsageTypeValue::GROUP))
       field = nullptr;
     if (!field) return Value::document(text, knn_input_types[i]);
+    return training_cell(*field, text, knn_input_types[i], row_number, true);
+  }
 
-    TreatedCell cell = treat_cell(*field, text, knn_input_types[i]);
-    if (cell.malformed) return Value::document(text, knn_input_types[i]);  // throws, as it always did
-    if (cell.invalid) record_invalid_training(name, row_number, text);
+  // A training cell's value through its MiningField `field`, the one reader
+  // of the direct path (direct_cell) and the derived path
+  // (parse_training_instances; design item P6.71, B90): `text` is the cell
+  // as the field reads it (a categorical string's without its trailing
+  // blanks), read as document text by treat_cell. A cell invalid under
+  // returnInvalid, by default or written, makes every record an invalid
+  // result when the field reaches a KNNInput (`reaches`; D65, D74); text
+  // that is no value of the type under returnInvalid or asIs throws
+  // Value::document's ParsingException, a load error.
+  Value training_cell(const MiningField& field, std::string_view text, const DataType& type, size_t row_number,
+                      bool reaches) {
+    TreatedCell cell = treat_cell(field, text, type);
+    if (cell.malformed) return Value::document(text, type);  // throws, as it always did
+    if (cell.invalid && reaches) record_invalid_training(field.name, row_number, text);
     return std::move(cell.value);
   }
 

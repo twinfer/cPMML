@@ -5512,6 +5512,171 @@ static void knn_direct_training_cells() {
   }
 }
 
+// Design item P6.71 (B90): a NearestNeighborModel whose KNNInputs are
+// DerivedFields (the derived path) reads its training cells as the direct
+// path does, by one reader (knnmodel.h training_cell): a cell is the
+// document's data, not an input (D54), read as document text (Value::document,
+// §3.4 K1, D22), through its MiningField (MiningSchema.html: "All data
+// entering a model must pass through the MiningSchema"; KNN.html,
+// InstanceField: "If a DerivedField is used and isTransformed is false, the
+// training instances will also need to be transformed together with the k-NN
+// input"). Each case is one cell of the second of the training instances
+// (1, 1), (cell, 2), (5, 3) of a field x of the given type (booleans: (false,
+// 1), (cell, 2); strings: (a, 1), (cell, 2), (c, 3) under delta), k = 1, in
+// the direct document (KNNInput x) and the derived one (KNNInput dx =
+// FieldRef x): the two give the same outcome for every query, and that
+// outcome is the expected one, JPMML 1.7.7's unless the case names a D-rule
+// (probes p6zg/p6_71_knn_derived_cells/probe). The base read the derived
+// path's cells by the strict input reader (D42): an integer's "2.0" was a load
+// error there (Invalid value for field x: "2.0" is not a valid integer), and
+// an explicit returnInvalid was a load error where the direct path makes
+// every record an invalid result (D74).
+static void knn_derived_training_cells() {
+  const auto knn = [](bool derived, const std::string& type, const std::string& optype, const std::string& values,
+                      const std::string& attrs, const std::string& cell) {
+    const std::string x = cell == "ABSENT" ? std::string() : "<x>" + cell + "</x>";
+    std::string rows = "<row><x>1</x><y>1</y></row><row>" + x + "<y>2</y></row><row><x>5</x><y>3</y></row>";
+    if (type == "boolean") rows = "<row><x>false</x><y>1</y></row><row>" + x + "<y>2</y></row>";
+    if (type == "string")
+      rows = "<row><x>a</x><y>1</y></row><row>" + x + "<y>2</y></row><row><x>c</x><y>3</y></row>";
+    const std::string compare = type == "string" ? R"( compareFunction="delta")" : "";
+    const std::string lt = derived ? R"(<LocalTransformations><DerivedField name="dx" optype=")" + optype +
+                                         R"(" dataType=")" + type + R"("><FieldRef field="x"/></DerivedField></LocalTransformations>)"
+                                   : std::string();
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+  <DataDictionary>
+    <DataField name="x" optype=")" + optype + R"(" dataType=")" + type + R"(">)" + values + R"(</DataField>
+    <DataField name="y" optype="continuous" dataType="double"/>
+  </DataDictionary>
+  <NearestNeighborModel functionName="regression" numberOfNeighbors="1" continuousScoringMethod="average">
+    <MiningSchema><MiningField name="x")" + attrs + R"(/><MiningField name="y" usageType="target"/></MiningSchema>)" + lt + R"(
+    <TrainingInstances>
+      <InstanceFields><InstanceField field="x" column="x"/><InstanceField field="y" column="y"/></InstanceFields>
+      <InlineTable>)" + rows + R"(</InlineTable>
+    </TrainingInstances>
+    <ComparisonMeasure kind="distance"><euclidean/></ComparisonMeasure>
+    <KNNInputs><KNNInput field=")" + (derived ? "dx" : "x") + R"(")" + compare + R"(/></KNNInputs>
+  </NearestNeighborModel>
+</PMML>)";
+  };
+  // The outcome of a document over `queries`: "LOAD <message>" when it does
+  // not load, else each query's prediction, "INVALID" or "N/A", joined by
+  // blanks.
+  const auto outcome = [](const std::string& doc, const std::vector<std::string>& queries) {
+    const std::string error = load_error(doc);
+    if (!error.empty()) return "LOAD " + error;
+    cpmml::Model model = load(doc);
+    std::string out;
+    for (const std::string& q : queries) {
+      if (!out.empty()) out += ' ';
+      try {
+        const cpmml::Result result = model.evaluate(cpmml::Input{{"x", q}});
+        out += result.empty() ? std::string("N/A") : result.as_string();
+      } catch (const cpmml::InvalidValueException&) {
+        out += "INVALID";
+      }
+    }
+    return out;
+  };
+  struct Case {
+    std::string type, optype, values, attrs, cell, expected;
+  };
+  const std::string iv = R"(<Interval closure="closedClosed" leftMargin="0" rightMargin="10"/>)";
+  const std::string na = R"(<Value value="NA" property="missing"/>)";
+  const std::string abc = R"(<Value value="a"/><Value value="b"/><Value value="c"/>)";
+  const std::string scored = "1.0 2.0 3.0 3.0", replaced = "1.0 1.0 3.0 2.0", invalid = "INVALID INVALID INVALID INVALID";
+  const std::vector<Case> cases = {
+      // An integer's document text is an xs:integer or an xs:double literal
+      // (K1, D22): 2.0, 2e0, " 2 " (whiteSpace collapse), +2 are the integer 2.
+      {"integer", "continuous", "", "", "2.0", scored},
+      {"integer", "continuous", "", "", "2e0", scored},
+      {"integer", "continuous", "", "", " 2 ", scored},
+      {"integer", "continuous", "", "", "+2", scored},
+      {"integer", "continuous", iv, "", "2.0", scored},
+      // 2.5 is read as the double 2.5 (D22; JPMML refuses it: ValueCheckException).
+      {"integer", "continuous", "", "", "2.5", scored},
+      // 20.0 is invalid and takes asValue 9; -1.0 is the marker -1 by value
+      // (P6.4) and takes the replacement 8; 2.0x is no number, asValue 9.
+      {"integer", "continuous", iv, R"( invalidValueTreatment="asValue" invalidValueReplacement="9")", "20.0", replaced},
+      {"integer", "continuous", R"(<Value value="-1" property="missing"/>)", R"( missingValueReplacement="8")", "-1.0",
+       replaced},
+      {"integer", "continuous", "", R"( invalidValueTreatment="asValue" invalidValueReplacement="9")", "2.0x", replaced},
+      // A double literal under asMissing or asValue is read, not replaced
+      // (a document that loaded on base, which replaced it on the derived
+      // path only): 2.0 is 2 (JPMML alike), 2.5 the double 2.5 (D22; JPMML
+      // finds it invalid and replaces it, 1.0 1.0 3.0 2.0). Beside an
+      // Interval [0, 1], 2.0 is outside it: asIs keeps it, an explicit
+      // returnInvalid makes every record invalid; outliers asMissingValues
+      // [0, 1.5] make it missing, 9; " 2E0 " is 2.
+      {"integer", "continuous", "", R"( invalidValueTreatment="asMissing" missingValueReplacement="9")", "2.0", scored},
+      {"integer", "continuous", "", R"( invalidValueTreatment="asValue" invalidValueReplacement="7")", "2.0", scored},
+      {"integer", "continuous", "", R"( invalidValueTreatment="asMissing" missingValueReplacement="9")", "2.5", scored},
+      {"integer", "continuous", "", R"( invalidValueTreatment="asValue" invalidValueReplacement="7")", "2.5", scored},
+      {"integer", "continuous", R"(<Interval closure="closedClosed" leftMargin="0" rightMargin="1"/>)",
+       R"( invalidValueTreatment="asIs")", "2.0", scored},
+      {"integer", "continuous", R"(<Interval closure="closedClosed" leftMargin="0" rightMargin="1"/>)",
+       R"( invalidValueTreatment="returnInvalid")", "2.0", invalid},
+      {"integer", "continuous", "",
+       R"( outliers="asMissingValues" lowValue="0" highValue="1.5" missingValueReplacement="9")", "2.0",
+       "1.0 2.0 2.0 2.0"},
+      {"integer", "continuous", "", "", " 2E0 ", scored},
+      {"double", "continuous", "", "", "2.0E0", scored},
+      {"double", "continuous", "", "", " 2 ", scored},
+      {"float", "continuous", "", "", "2.1", scored},
+      // XSD boolean literals {true, false, 1, 0}; TRUE is none (D42; JPMML
+      // reads it as true and gives 1.0 2.0), so asValue false.
+      {"boolean", "categorical", "", "", "true", "1.0 2.0"},
+      {"boolean", "categorical", "", "", "1", "1.0 2.0"},
+      {"boolean", "categorical", "", R"( invalidValueTreatment="asValue" invalidValueReplacement="false")", "TRUE",
+       "1.0 1.0"},
+      // A categorical string's trailing blanks are not significant (P6.6;
+      // JPMML keeps them, D49): "b " is b, "NA  " the marker; an empty or
+      // blank cell is missing (D54; JPMML refuses it).
+      {"string", "categorical", abc, "", "b ", "1.0 2.0 3.0"},
+      {"string", "categorical", abc, R"( invalidValueTreatment="asValue" invalidValueReplacement="b")", "z",
+       "1.0 2.0 3.0"},
+      {"string", "categorical", abc + na, R"( missingValueReplacement="b")", "NA  ", "1.0 2.0 3.0"},
+      {"string", "categorical", abc, R"( missingValueReplacement="b")", "", "1.0 2.0 3.0"},
+      {"string", "categorical", abc, R"( missingValueReplacement="b")", "   ", "1.0 2.0 3.0"},
+      // Missing cells: a marker, an empty cell (D54; JPMML refuses it), an
+      // absent one, each replaced by 8.
+      {"double", "continuous", na, R"( missingValueReplacement="8")", "NA", replaced},
+      {"double", "continuous", "", R"( missingValueReplacement="8")", "", replaced},
+      {"double", "continuous", "", R"( missingValueReplacement="8")", "ABSENT", replaced},
+      // An invalid cell under each invalidValueTreatment: returnInvalid, by
+      // default or written, makes every record an invalid result (D65, D74);
+      // asIs keeps 20; asValue 9; asMissing the replacement 8.
+      {"double", "continuous", iv, "", "20", invalid},
+      {"double", "continuous", iv, R"( invalidValueTreatment="returnInvalid")", "20", invalid},
+      {"double", "continuous", iv, R"( invalidValueTreatment="asIs")", "20", "1.0 1.0 3.0 3.0"},
+      {"double", "continuous", iv, R"( invalidValueTreatment="asValue" invalidValueReplacement="9")", "20", replaced},
+      {"double", "continuous", iv, R"( invalidValueTreatment="asMissing" missingValueReplacement="8")", "20", replaced},
+      // A malformed cell: a load error under returnInvalid and asIs (P6.24
+      // (a); JPMML fails every evaluation), replaced under asValue, asMissing.
+      {"double", "continuous", "", "", "abc", "LOAD \"abc\" is not a valid double"},
+      {"double", "continuous", "", R"( invalidValueTreatment="asIs")", "abc", "LOAD \"abc\" is not a valid double"},
+      {"double", "continuous", "", R"( invalidValueTreatment="asValue" invalidValueReplacement="9")", "abc", replaced},
+      {"double", "continuous", "", R"( invalidValueTreatment="asMissing" missingValueReplacement="8")", "abc",
+       replaced},
+      // An outlier takes its bound.
+      {"double", "continuous", "", R"( outliers="asExtremeValues" lowValue="0" highValue="4")", "20",
+       "1.0 1.0 2.0 2.0"},
+  };
+  for (const Case& c : cases) {
+    std::vector<std::string> queries = {"0", "2", "4", "8"};
+    if (c.type == "boolean") queries = {"false", "true"};
+    if (c.type == "string") queries = {"a", "b", "c"};
+    const std::string direct = outcome(knn(false, c.type, c.optype, c.values, c.attrs, c.cell), queries);
+    const std::string derived = outcome(knn(true, c.type, c.optype, c.values, c.attrs, c.cell), queries);
+    if (direct != c.expected || derived != c.expected)
+      std::cerr << "  knn cell " << c.type << " \"" << c.cell << "\"" << c.attrs << ": direct " << direct
+                << ", derived " << derived << ", expected " << c.expected << "\n";
+    CHECK(direct == c.expected);
+    CHECK(derived == c.expected);
+  }
+}
+
 // Design item P6.39 (closes B106; D84). One entry per class in every table of
 // a model's classes: two RegressionTables, two ScoreDistributions of a Node,
 // two NeuralOutputs, two TargetValues of a Target or two PCells of one
@@ -8132,6 +8297,7 @@ int main() {
   grm_negative_zero_pcells();
   target_category_blanks();
   knn_direct_training_cells();
+  knn_derived_training_cells();
   one_entry_per_class();
   duplicate_category_merges();
   target_of_prediction();

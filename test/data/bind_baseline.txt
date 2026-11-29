@@ -1,6 +1,6 @@
 # Binder report-mode baseline (test/bind_report.cc, docs/design/typed-core.md §3.7).
 # Regenerate with: bind_report.exe <source-dir> --update
-# documents: 764
+# documents: 767
 # E-REQUIRED: 1
 # E-SCOPE-UNRESOLVED: 1
 # E-TYPE-PARAM: 5
@@ -28,7 +28,7 @@
 # W-TARGET-ATTRIBUTE-UNDECLARED: 3
 # W-TARGET-COLLECTION: 1
 # W-TARGET-IGNORED: 8
-# W-TEXT-WIDENED: 37
+# W-TEXT-WIDENED: 40
 # W-VALUE-NOT-OF-TYPE: 6
 benchmark/data/model/AuditTree.xml:88	W-NAME-SHADOWS-MININGFIELD	1	TreeModel "RPart_Model"	OutputField "as.factor(TARGET_Adjusted)": OutputField name "as.factor(TARGET_Adjusted)" is already a MiningField of this model (FieldScope.html: names "must be unique from any other names in their scope"; accepted, decided 2026-11-18)
 benchmark/data/model/HousingGBTRegressor.xml:55	U-ELEMENT	1	MiningModel	ModelStats: not typed by the binder (statistics and verification data, not used in scoring); 1 occurrence
@@ -405,6 +405,9 @@ test/data/model/fix_forward_ref_output.zip:16	W-FORWARD-REF	1	RegressionModel	Fi
 test/data/model/fix_forward_ref_tree.zip:15	W-FORWARD-REF	1	TreeModel	FieldColumnPair "w" in DerivedField "x": DerivedField "w" is declared after the reference (FieldScope.html: "Forward referencing of fields is not allowed"; accepted, Q4/D12)
 test/data/model/fix_if_string_branch_cast.zip:11	W-CAST-NARROWING	1		DerivedField "n": declares integer over an expression of type string: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_if_string_branch_cast.zip:13	W-CAST-NARROWING	1		DerivedField "n2": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)
+test/data/model/fix_knn_derived_training_integer_text.zip:26	W-TEXT-WIDENED	1	NearestNeighborModel	x: cell <x>="2.0" of integer field "x" is an xs:double literal, read as double (§3.4 rule 2, D22)
+test/data/model/fix_knn_derived_training_integer_text.zip:27	W-TEXT-WIDENED	1	NearestNeighborModel	x: cell <x>="5E0" of integer field "x" is an xs:double literal, read as double (§3.4 rule 2, D22)
+test/data/model/fix_knn_derived_training_integer_text.zip:28	W-TEXT-WIDENED	1	NearestNeighborModel	x: cell <x>="-1.0" of integer field "x" is an xs:double literal, read as double (§3.4 rule 2, D22)
 test/data/model/fix_knn_training_target_malformed.zip:20	E-VALUE-MALFORMED	1	NearestNeighborModel	y: cell <y>="abc" of double field "y" is not a value of that type
 test/data/model/fix_mapmissing_slot_cast.zip:10	W-CAST-NARROWING	1		DerivedField "frs": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)
 test/data/model/fix_mapmissing_slot_cast.zip:11	W-CAST-NARROWING	1		DerivedField "acc": declares double over an expression of type string: the cast can fail at runtime (§2.6, Q2)

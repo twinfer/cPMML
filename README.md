@@ -257,6 +257,29 @@ git clone https://github.com/AmadeusITGroup/cPMML.git && cd cPMML && install.bat
 
 ## Changelog
 
+### Changed: a NearestNeighborModel over DerivedFields reads its training cells as the document's text
+
+A NearestNeighborModel whose KNNInputs are DerivedFields now reads each
+training cell as it reads one of a model whose KNNInputs are the fields
+themselves: as the document's text, through the field's MiningField. An
+integer field's cell `2.0` or `2e0` is the integer 2, where the previous
+release refused the document (`Invalid value for field x: "2.0" is not a
+valid integer`); a cell `-1.0` is the missing value `-1` the DataDictionary
+declares and takes its `missingValueReplacement`. A training cell outside
+its field's Values or Intervals under an explicit
+`invalidValueTreatment="returnInvalid"` now makes every record an invalid
+result, as the default does, where the previous release refused the
+document; in a column that no KNNInput reads, through no DerivedField, it
+leaves the records scored. A cell that is no value of its type (`abc` on a
+double field) under returnInvalid or asIs is still a load error, now with
+the message `"abc" is not a valid double`. One kind of document that loaded
+before scores differently: an integer field's cell with a decimal point or
+an exponent under `invalidValueTreatment="asMissing"` or `"asValue"`, which
+the previous release replaced (by `missingValueReplacement` or
+`invalidValueReplacement`) and which is now read as written, as when the
+KNNInput is the field itself: `2.0` is 2 (as JPMML 1.7.7 reads it), `2.5`
+is the number 2.5 (JPMML 1.7.7 finds it invalid and replaces it).
+
 ### Changed: these documents no longer load (an `if` that mixes a boolean with a string or a number)
 
 An `if` whose THEN and ELSE are a boolean and a string or a number no longer
