@@ -2682,6 +2682,68 @@ void rule_cases() {
         expect("p6.69-norm-not-monotone-unused", p69, reg(nc("x", "0", "2", "1")),
                {"W-NEURAL-OUTPUT-UNUSED", "W-NEURAL-TARGET-NO-OUTPUT"});
       }
+      {
+        // P6.72 (decision (35d), B116): a classification MiningModel with
+        // median is the engine's E-CLASSIFICATION-MEDIAN
+        // (classification_median_refused), at the Segmentation's line;
+        // regression's median, classification's average and a nested
+        // MiningModel's own method are read by their own Segmentation.
+        const auto seg = [](const char* function) {
+          return std::string("<Segment><True/><RegressionModel functionName=\"") + function +
+                 "\"><MiningSchema>" + mf("x") + mf("y", "usageType=\"target\"") +
+                 "</MiningSchema><RegressionTable intercept=\"0\" targetCategory=\"a\"/>"
+                 "<RegressionTable intercept=\"0\" targetCategory=\"b\"/></RegressionModel></Segment>\n";
+        };
+        const auto mining = [&](const char* function, const char* method, const std::string& segments,
+                                const std::string& attributes = "") {
+          return "<MiningModel functionName=\"" + std::string(function) + "\"" + attributes + ">\n<MiningSchema>" +
+                 mf("x") + mf("y", "usageType=\"target\"") + "</MiningSchema>\n<Segmentation multipleModelMethod=\"" +
+                 method + "\">\n" + segments + "</Segmentation>\n</MiningModel>\n";
+        };
+        const std::string classes =
+            field("x", "double") + field("y", "string", "categorical", "<Value value=\"a\"/><Value value=\"b\"/>");
+        const std::string p72 =
+            "MultipleModels.html: median \"applied to the predicted probabilities of target categories\" (P6.72, B116)";
+        const std::string median =
+            pmml(classes, mining("classification", "median", seg("classification") + seg("classification"),
+                                 " modelName=\"med\""));
+        expect("p6.72-classification-median", p72, median, {"E-CLASSIFICATION-MEDIAN"});
+        engine_message("p6.72-classification-median-message", median, line_of(median, "<Segmentation"),
+                       "MiningModel \"med\": multipleModelMethod=\"median\" under functionName=\"classification\" is "
+                       "not implemented: cPMML has no median of the segments' predicted probabilities, and a median "
+                       "of their predicted classes is not the spec's method (MultipleModels.html: \"average, "
+                       "weightedAverage, median, weightedMedian, and max are applied to the predicted probabilities "
+                       "of target categories in each of the models used for the case, then the winning category is "
+                       "selected based on the highest combined probability\"; P6.72, B116)",
+                       "E-CLASSIFICATION-MEDIAN");
+        const std::string inner = "<Segment><True/>" +
+                                  mining("classification", "median", seg("classification"), " modelName=\"inner\"") +
+                                  "</Segment>\n";
+        const std::string nested = pmml(classes, mining("classification", "selectFirst", inner));
+        expect("p6.72-classification-median-nested", p72, nested, {"E-CLASSIFICATION-MEDIAN"});
+        engine_message("p6.72-classification-median-nested-message", nested,
+                       line_of(nested, "<Segmentation multipleModelMethod=\"median\""),
+                       "MiningModel \"inner\": multipleModelMethod=\"median\" under functionName=\"classification\" "
+                       "is not implemented: cPMML has no median of the segments' predicted probabilities, and a "
+                       "median of their predicted classes is not the spec's method (MultipleModels.html: \"average, "
+                       "weightedAverage, median, weightedMedian, and max are applied to the predicted probabilities "
+                       "of target categories in each of the models used for the case, then the winning category is "
+                       "selected based on the highest combined probability\"; P6.72, B116)",
+                       "E-CLASSIFICATION-MEDIAN");
+        expect("p6.72-classification-average", p72,
+               pmml(classes, mining("classification", "average", seg("classification") + seg("classification"))), {});
+        expect("p6.72-classification-median-inside-average", p72,
+               pmml(classes, mining("classification", "median", "<Segment><True/>" +
+                                                                    mining("classification", "average",
+                                                                           seg("classification")) +
+                                                                    "</Segment>\n")),
+               {"E-CLASSIFICATION-MEDIAN"});
+        expect("p6.72-regression-median", p72,
+               pmml(field("x", "double") + field("y", "double"),
+                    mining("regression", "median",
+                           "<Segment><True/>" + regression(mf("x") + mf("y", "usageType=\"target\"")) + "</Segment>\n")),
+               {});
+      }
     }
     {
       const std::string doc = pmml(R"P(<DataField name="x" optype="categorical" dataType="string"></DataField>

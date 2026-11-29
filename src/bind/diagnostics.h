@@ -176,6 +176,14 @@ inline constexpr std::string_view kNeuronRefInvalid = "E-NEURON-REF-INVALID";
 // scoring procedure must apply the inverse of the normalization"). Engine and
 // report alike (binder.h neural_norm_not_monotone).
 inline constexpr std::string_view kNeuralNormNotMonotone = "E-NEURAL-NORM-NOT-MONOTONE";
+// Design item P6.72 (decision (35d), B116): a MiningModel with functionName
+// classification whose Segmentation's multipleModelMethod is median. The spec
+// defines it over the segments' predicted probabilities (MultipleModels.html:
+// "average, weightedAverage, median, weightedMedian, and max are applied to
+// the predicted probabilities of target categories"), which cPMML does not
+// implement (P8.14); before P6.72 the predicted classes were read as numbers.
+// Engine and report alike (binder.h classification_median_refused).
+inline constexpr std::string_view kClassificationMedian = "E-CLASSIFICATION-MEDIAN";
 
 // Q3: a name not in the model's scope, resolved in an enclosing one.
 inline constexpr std::string_view kScopeImplicit = "W-SCOPE-IMPLICIT";

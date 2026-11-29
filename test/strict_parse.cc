@@ -8252,6 +8252,81 @@ static void boolean_mixed_if() {
   }
 }
 
+// Design item P6.72 (B116, decision (35d), decided 2026-11-29 after P6.69):
+// a MiningModel whose functionName is classification and whose
+// multipleModelMethod is median is a load error, E-CLASSIFICATION-MEDIAN, in
+// the engine (MultipleModelMethod's constructor) and the binder's report by
+// one rule and one message (bind::classification_median_refused).
+// MultipleModels.html applies median "to the predicted probabilities of
+// target categories in each of the models used for the case"; base 2482c47
+// read the segments' predicted classes as numbers instead: an integer target
+// predicted the median class with no probability (classes 1, 2, 1 at x = 7
+// gave 1 where JPMML 1.7.7's median of probabilities gives 2), a string
+// target failed every record ('"a" is not a number'). Probes
+// p6zg/p6_72_classification_median/probe (and p6o's med_*). JPMML 1.7.7
+// implements the median of probabilities (D121).
+static void classification_median() {
+  const auto tree = [](const char* low, const char* high) {
+    return std::string(R"(<Segment><True/><TreeModel functionName="classification"><MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema><Node score=")") +
+           low + R"("><True/><Node score=")" + low + R"("><SimplePredicate field="x" operator="lessThan" value="5"/><ScoreDistribution value=")" +
+           low + R"(" recordCount="7" probability="0.7"/><ScoreDistribution value=")" + high +
+           R"(" recordCount="3" probability="0.3"/></Node><Node score=")" + high + R"("><True/><ScoreDistribution value=")" +
+           low + R"(" recordCount="2" probability="0.2"/><ScoreDistribution value=")" + high +
+           R"(" recordCount="8" probability="0.8"/></Node></Node></TreeModel></Segment>)";
+  };
+  const auto doc = [](const std::string& type, const std::string& values, const std::string& model_attributes,
+                      const std::string& method, const std::string& segments, const char* function = "classification") {
+    return R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+<DataDictionary><DataField name="x" optype="continuous" dataType="double"/><DataField name="y" optype="categorical" dataType=")" +
+           type + "\">" + values + R"(</DataField></DataDictionary>
+<MiningModel functionName=")" + function + "\"" + model_attributes +
+           R"(><MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+<Segmentation multipleModelMethod=")" +
+           method + "\">" + segments + "</Segmentation></MiningModel></PMML>";
+  };
+  const std::string strings = R"(<Value value="a"/><Value value="b"/>)";
+  const std::string integers = R"(<Value value="1"/><Value value="2"/>)";
+  const std::string s3 = tree("a", "b") + tree("b", "a") + tree("a", "b");
+  const std::string i3 = tree("1", "2") + tree("2", "1") + tree("1", "2");
+  const std::string message =
+      "multipleModelMethod=\"median\" under functionName=\"classification\" is not implemented: cPMML has no median "
+      "of the segments' predicted probabilities, and a median of their predicted classes is not the spec's method "
+      "(MultipleModels.html: \"average, weightedAverage, median, weightedMedian, and max are applied to the "
+      "predicted probabilities of target categories in each of the models used for the case, then the winning "
+      "category is selected based on the highest combined probability\"; P6.72, B116)";
+  // A string target (base: every record failed) and an integer target
+  // (base: the median class, no probability).
+  CHECK(load_error(doc("string", strings, R"( modelName="med")", "median", s3)) ==
+        "E-CLASSIFICATION-MEDIAN: MiningModel \"med\": " + message);
+  CHECK(load_error(doc("integer", integers, "", "median", i3)) == "E-CLASSIFICATION-MEDIAN: MiningModel: " + message);
+  // A nested classification MiningModel with median, inside a selectFirst one.
+  const std::string nested =
+      R"(<Segment><True/><MiningModel functionName="classification" modelName="inner"><MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema><Segmentation multipleModelMethod="median">)" +
+      s3 + "</Segmentation></MiningModel></Segment>";
+  CHECK(load_error(doc("string", strings, "", "selectFirst", nested)) ==
+        "E-CLASSIFICATION-MEDIAN: MiningModel \"inner\": " + message);
+  // Unchanged: the other classification methods over the same segments, and
+  // weightedMedian's own refusal.
+  CHECK(at_x(doc("string", strings, "", "average", s3), "7") == "b");
+  CHECK(at_x(doc("string", strings, "", "max", s3), "1") == "a");
+  CHECK(at_x(doc("string", strings, "", "majorityVote", s3), "1") == "a");
+  CHECK(load_error(doc("string", strings, "", "weightedMedian", s3)) ==
+        "weightedMedian not supported for this mining function");
+  // Regression keeps its median of predicted values (2 of 1, 2, 4).
+  const auto reg = [](const char* intercept) {
+    return std::string(R"(<Segment><True/><RegressionModel functionName="regression"><MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema><RegressionTable intercept=")") +
+           intercept + R"("/></RegressionModel></Segment>)";
+  };
+  const std::string regression = R"(<?xml version="1.0" encoding="UTF-8"?>
+<PMML xmlns="http://www.dmg.org/PMML-4_4" version="4.4"><Header/>
+<DataDictionary><DataField name="x" optype="continuous" dataType="double"/><DataField name="y" optype="continuous" dataType="double"/></DataDictionary>
+<MiningModel functionName="regression"><MiningSchema><MiningField name="x"/><MiningField name="y" usageType="target"/></MiningSchema>
+<Segmentation multipleModelMethod="median">)" + reg("1") + reg("4") + reg("2") +
+                                 "</Segmentation></MiningModel></PMML>";
+  CHECK(at_x(regression, "0") == "2.0");
+}
+
 int main() {
   segment_scope_fields();
   bound_predicates();
@@ -8315,6 +8390,7 @@ int main() {
   neural_alias_norm_linear_cons();
   neural_invert_descending();
   boolean_mixed_if();
+  classification_median();
 
   if (failures) std::cerr << failures << " check(s) failed\n";
   return failures;

@@ -257,6 +257,23 @@ git clone https://github.com/AmadeusITGroup/cPMML.git && cd cPMML && install.bat
 
 ## Changelog
 
+### Changed: these documents no longer load (a classification MiningModel with `median`)
+
+A MiningModel with `functionName="classification"` whose Segmentation has
+`multipleModelMethod="median"` no longer loads (E-CLASSIFICATION-MEDIAN,
+`MiningModel "m": multipleModelMethod="median" under
+functionName="classification" is not implemented ...`). MultipleModels.html
+applies median "to the predicted probabilities of target categories in each
+of the models used for the case, then the winning category is selected based
+on the highest combined probability"; the previous release read the
+segments' predicted classes as numbers instead and returned their median
+with no probabilities, so an integer target predicted a median class that
+need not be the spec's, and a string target failed every record (`"a" is
+not a number`). A nested MiningModel is refused by its own Segmentation.
+Regression's `median` (of the predicted values) and the other
+classification methods are unchanged. The binder's report gives the same
+message.
+
 ### Changed: a NearestNeighborModel over DerivedFields reads its training cells as the document's text
 
 A NearestNeighborModel whose KNNInputs are DerivedFields now reads each

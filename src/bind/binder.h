@@ -1165,6 +1165,45 @@ inline std::vector<std::string> target_field_names(pugi::xml_node model) {
   return names;
 }
 
+// Design item P6.72 (decision (35d), B116): a MiningModel whose functionName
+// is classification and whose Segmentation's multipleModelMethod is median,
+// ONE rule read by the engine (MultipleModelMethod's constructor, which
+// throws "E-CLASSIFICATION-MEDIAN: <message>") and the binder's report
+// (Binder::report_engine_entries, the same code and message at the
+// Segmentation's line). MultipleModels.html: "Note that average,
+// weightedAverage, median, weightedMedian, and max are applied to the
+// predicted probabilities of target categories in each of the models used for
+// the case, then the winning category is selected based on the highest
+// combined probability"; "median, weightedMedian: if the (weighted) number of
+// models with predicates that resolve to true is an odd integer, consider the
+// model(s) that have the chosen probability, otherwise consider the models
+// that had the probabilities of the winning category closest to the chosen
+// one. Return the average probabilities from those models". cPMML has no
+// median of probabilities: before P6.72 it read the segments' predicted
+// classes as numbers and returned their median with no probabilities (an
+// integer target's classes 1, 2, 1 predicted 1; a string target failed every
+// record, '"a" is not a number'), so the document is refused at load until
+// P8.14 implements the spec's method. Only the MiningModel's own
+// functionName decides: MultipleModels.html, "With the exception of
+// modelChain models, all model elements used inside Segment elements in one
+// MiningModel must have the same MINING-FUNCTION", and a median MiningModel
+// is no modelChain; a nested MiningModel is checked by its own Segmentation.
+// No corpus document has one (P6.72's scan). JPMML 1.7.7 implements the
+// median of probabilities and refuses segments without a distribution
+// (TypeCheckException) (D121).
+inline std::optional<std::string> classification_median_refused(pugi::xml_node mining_model) {
+  if (std::string_view(mining_model.attribute("functionName").value()) != "classification" ||
+      std::string_view(mining_model.child("Segmentation").attribute("multipleModelMethod").value()) != "median")
+    return std::nullopt;
+  const pugi::xml_attribute name = mining_model.attribute("modelName");
+  return "MiningModel" + (name ? " " + detail::quoted_escaped(name.value()) : std::string()) +
+         ": multipleModelMethod=\"median\" under functionName=\"classification\" is not implemented: cPMML has no "
+         "median of the segments' predicted probabilities, and a median of their predicted classes is not the "
+         "spec's method (MultipleModels.html: \"average, weightedAverage, median, weightedMedian, and max are "
+         "applied to the predicted probabilities of target categories in each of the models used for the case, "
+         "then the winning category is selected based on the highest combined probability\"; P6.72, B116)";
+}
+
 // ---------------------------------------------------------------- one entry per key (P6.61)
 //
 // Design item P6.61 (decision (26), decided 2026-11-28 after P6.60): every
@@ -5640,6 +5679,10 @@ class Binder {
     }
     if (name == "SupportVectorMachineModel") report_svm_machines(ctx, model);
     if (name == "NaiveBayesModel") report_bayes_entries(ctx, model);
+    // P6.72 (B116): at the Segmentation's line.
+    if (name == "MiningModel")
+      if (const auto why = classification_median_refused(model))
+        error(code::kClassificationMedian, ctx, model.child("Segmentation"), *why);
   }
 
   // InternalModel::get_target (P6.40, B110): two Targets naming one field,

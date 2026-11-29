@@ -24,6 +24,8 @@
 #include <omp.h>
 #endif
 
+#include "bind/binder.h"
+#include "bind/diagnostics.h"
 #include "core/enum_parser.h"
 #include "core/internal_score.h"
 #include "core/target.h"
@@ -90,7 +92,12 @@ class MultipleModelMethod {
                       const MissingPrediction& missing_prediction, const Classes& classes)
       : value(read_enum(segmentation, "multipleModelMethod", TABLE)),
         missing_prediction(missing_prediction),
-        function(to_function(value, mining_function, missing_prediction, classes)) {}
+        function(to_function(value, mining_function, missing_prediction, classes)) {
+    // P6.72 (decision (35d), B116): no median of classes
+    // (bind::classification_median_refused).
+    if (const auto why = cpmml::bind::classification_median_refused(segmentation.xml().parent()))
+      throw cpmml::ParsingException(std::string(cpmml::bind::code::kClassificationMedian) + ": " + *why);
+  }
 
   // The target field's declared categories, in document order.
   static Classes classes_of(const DataField& target_field) {
@@ -622,11 +629,15 @@ class MultipleModelMethod {
     return values;
   }
 
-  // The median of the segments' predicted values. For classification the spec
-  // takes the median of their probabilities instead ("average,
+  // The median of the segments' predicted values (regression: "The first six
+  // methods are applied to the predicted values of all models for which the
+  // predicate evaluates to true", MultipleModels.html). For classification
+  // the spec takes the median of their probabilities instead ("average,
   // weightedAverage, median, weightedMedian, and max are applied to the
-  // predicted probabilities of target categories", MultipleModels.html);
-  // this one reads the predicted classes as numbers (B116, open).
+  // predicted probabilities of target categories"), which cPMML does not
+  // implement: a classification MiningModel with median is refused at load
+  // (P6.72, B116; the constructor). Every other functionName reaches this
+  // code as before P6.72.
   inline static std::unique_ptr<InternalScore> median(const Sample& sample, const Segments& ensemble,
                                                       const MissingPrediction& mp) {
     auto usable = apply_missing_prediction(evaluate_selected<std::string>(sample, ensemble, predict), mp, false, false);
